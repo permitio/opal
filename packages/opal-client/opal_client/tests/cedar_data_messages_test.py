@@ -28,6 +28,7 @@ from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.cedar_client import CedarClient
 from opal_client.update_retry import store_may_recover
 from opal_common.config import opal_common_config
+from opal_common.fetcher.conditional import CacheValidators
 from opal_common.fetcher.events import FetcherConfig
 from opal_common.http_utils import UnexpectedStatusError
 from opal_common.schemas.data import DataSourceConfig, DataUpdateReport, JsonableValue
@@ -364,6 +365,8 @@ class ServerDefaultData(DataFetcher):
         url: str | None,
         config: FetcherConfig | dict[str, Any] | None = None,
         data: JsonableValue | None = None,
+        *,
+        validators: CacheValidators | None = None,
     ) -> JsonableValue:
         assert url is not None
         self.fetched.append(url)

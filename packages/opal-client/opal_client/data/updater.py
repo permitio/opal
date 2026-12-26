@@ -1627,11 +1627,14 @@ class DataUpdater:
         """
         try:
             if validators is None:
+                # a fetcher of the caller's may override handle_url without validators
                 result = await fetcher.handle_url(
                     url=entry.url, config=entry.config, data=entry.data
                 )
             else:
-                result = await fetcher.handle_url_if_modified(entry.url, entry.config, validators)
+                result = await fetcher.handle_url(
+                    url=entry.url, config=entry.config, data=entry.data, validators=validators
+                )
         except Exception as e:
             msg = (
                 f"Failed to fetch data for entry {redact_url(entry.url)}: "

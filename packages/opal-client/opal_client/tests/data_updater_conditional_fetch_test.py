@@ -4,7 +4,8 @@ The data updater sends the validators of an entry's last fetch. On a 304 it writ
 the policy store and reports the entry saved and not modified. It fetches in full, without
 validators, after a failed fetch or write, once the store restarted, once another update wrote
 over the entry's data, after a reload of all data sources, and after the max age. With the
-setting off, the requests and the writes are the same as before.
+setting off, the requests and the writes are the same as before. A data fetcher of the caller's
+that overrides handle_url sees the conditional fetches too.
 
 It also holds with the rest of the updater: entries are saved in the order their updates came,
 the large-data warning is logged before each save and not for a 304, and a refill of a store
@@ -33,7 +34,7 @@ from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common import retry_waits
 from opal_common.config import opal_common_config
-from opal_common.fetcher.conditional import CacheValidators, NotModified
+from opal_common.fetcher.conditional import CacheValidators, NotModified, ValidatedData
 from opal_common.fetcher.events import FetcherConfig
 from opal_common.schemas.data import (
     DataEntryReport,
@@ -576,7 +577,7 @@ class _OwnFetcher(DataFetcher):
         self.calls = 0
 
     @override
-    async def handle_url(
+    async def handle_url(  # ty: ignore[incompatible-method-override]  # written before validators
         self,
         url: str | None,
         config: FetcherConfig | dict[str, Any] | None = None,
@@ -608,6 +609,45 @@ async def test_a_fetcher_without_validators_keeps_working(config: dict[str, bool
     assert fetcher.calls == 2
     assert all(report.saved and not report.not_modified for report in reports)
     assert len(updater.store.writes) == 2
+
+
+class _RecordingFetcher(DataFetcher):
+    """A caller's own data fetcher that records the validators of each fetch and passes it on."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.validators: list[CacheValidators | None] = []
+
+    @override
+    async def handle_url(
+        self,
+        url: str | None,
+        config: FetcherConfig | dict[str, Any] | None,
+        data: JsonableValue | None,
+        *,
+        validators: CacheValidators | None = None,
+    ) -> JsonableValue | ValidatedData | NotModified | None:
+        self.validators.append(validators)
+        return await super().handle_url(url, config, data, validators=validators)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("http_client")
+async def test_an_override_of_handle_url_sees_the_conditional_fetch(source: Source) -> None:
+    fetcher = _RecordingFetcher()
+    updater = _Updater(Store(instance_id="opa-1"), data_fetcher=fetcher)
+    await fetcher.start()
+    try:
+        first = await updater.update(_entry(source.url))
+        second = await updater.update(_entry(source.url))
+    finally:
+        await updater.stop()
+
+    assert fetcher.validators == [None, CacheValidators(etag=source.etag)]
+    assert source.requests == [None, source.etag]
+    assert (second.fetched, second.saved, second.not_modified) == (True, True, True)
+    assert second.hash == first.hash
+    assert updater.store.writes == [("/users", source.body)]
 
 
 @pytest.mark.asyncio

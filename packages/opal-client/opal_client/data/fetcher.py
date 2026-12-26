@@ -76,11 +76,28 @@ class DataFetcher:
         url: str | None,
         config: FetcherConfig | dict[str, Any] | None,
         data: JsonableValue | None,
-    ) -> JsonableValue | ValidatedData | None:
-        """Helper function wrapping self._engine.handle_url.
+        *,
+        validators: CacheValidators | None = None,
+    ) -> JsonableValue | ValidatedData | NotModified | None:
+        """Returns ``data`` when the update has it inline, or fetches it from ``url``.
 
-        A fetch whose config asks for conditional requests returns ValidatedData: see
-        opal_common.fetcher.conditional.
+        The data updater calls this for every fetch of a data source entry, so a subclass that
+        overrides it sees each one. It passes ``validators`` only for a conditional fetch: an
+        override that is used for entries with conditional requests must take them and pass
+        them on.
+
+        Args:
+            url: where to fetch the data from.
+            config: how to fetch it.
+            data: the data itself, inline: nothing is fetched then.
+            validators: those of the data last fetched from ``url``, for a conditional fetch.
+                Only a config that asks for conditional requests sends them: see
+                opal_common.fetcher.conditional.
+
+        Returns:
+            ``data`` when given, or None for neither data nor url. Otherwise the fetched data: a
+            fetch whose config asks for conditional requests returns it with its validators as
+            ValidatedData, or NotModified while it is the same as when it had ``validators``.
         """
         if data is not None:
             logger.info(
@@ -93,30 +110,10 @@ class DataFetcher:
             logger.error("Invalid data update: no embedded data or URL")
             return None
 
-        logger.info("Fetching data from url: {url}", url=redact_url(url))
-        # ask the engine to get our data
-        return await self._engine.handle_url(url, config=config)
-
-    async def handle_url_if_modified(
-        self,
-        url: str,
-        config: FetcherConfig | dict[str, Any] | None,
-        validators: CacheValidators,
-    ) -> JsonableValue | ValidatedData | NotModified:
-        """Fetches ``url`` with the validators of the data last fetched from it.
-
-        Args:
-            url: where to fetch the data from.
-            config: how to fetch it. Only one that asks for conditional requests sends the
-                validators: see opal_common.fetcher.conditional.
-            validators: those of the data last fetched from ``url``.
-
-        Returns:
-            The data with its validators, or NotModified while it is the same as when it had
-            ``validators``. A fetch provider that does not make conditional requests returns
-            the data alone.
-        """
-        logger.info("Fetching data from url, if modified: {url}", url=redact_url(url))
+        if validators is None:
+            logger.info("Fetching data from url: {url}", url=redact_url(url))
+        else:
+            logger.info("Fetching data from url, if modified: {url}", url=redact_url(url))
         return await self._engine.handle_url(url, config=config, validators=validators)
 
     async def handle_urls(

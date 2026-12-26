@@ -40,6 +40,7 @@ from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common import retry_waits
 from opal_common.config import opal_common_config
+from opal_common.fetcher.conditional import CacheValidators
 from opal_common.fetcher.events import FetcherConfig
 from opal_common.http_utils import UnexpectedStatusError
 from opal_common.schemas.data import (
@@ -89,6 +90,8 @@ class _Sources(DataFetcher):
         url: str | None,
         config: FetcherConfig | dict[str, Any] | None = None,
         data: JsonableValue | None = None,
+        *,
+        validators: CacheValidators | None = None,
     ) -> JsonableValue:
         if data is not None:
             return data
