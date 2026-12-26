@@ -179,7 +179,7 @@ They are taken in any case: `HTTPX` is `httpx`. An empty value gives the default
 
 With `aiohttp` the HTTP fetch provider follows redirects (at most 10, changing the method and body on 301, 302 and 303 as aiohttp does), and sends an entry's (or callback's) headers only to its URL's origin (scheme, host and port): from the first redirect to another origin on, it sends none of them, `Authorization`, `X-Api-Key` and any other header included. A data source that redirects to another origin and needs headers there must be given the final URL. With `httpx` redirects are not followed; a redirect fails the fetch.
 
-The HTTP fetch provider sends no credentials from `~/.netrc` (or the file `NETRC` names) to the hosts entries and callbacks name, with either client: give a data source its credentials in its config's `headers`. Proxies from `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are still used, with a proxy's own `~/.netrc` credentials.
+The HTTP fetch provider sends no credentials from `~/.netrc` (or the file `NETRC` names) to the hosts entries and callbacks name, with either client: give a data source its credentials in its config's `headers`. Proxies from `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are still used. A proxy without credentials in its URL gets its own `~/.netrc` credentials with `aiohttp`; with `httpx` it gets only the credentials in its URL, so a proxy that requires credentials needs them there.
 
 _Added in OPAL v0.7.7_
 
