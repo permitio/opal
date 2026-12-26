@@ -18,13 +18,17 @@ OPA_FILE_EXTENSIONS = [".rego", ".json"]
 
 @dataclass
 class ManifestCase:
-    """What a commit adds to ``local_repo`` (path: contents) and removes; the maker's options."""
+    """What a commit adds to ``local_repo`` (path: contents) and removes; the maker's options.
+
+    ``bundle_starts_with``: the files the full bundle lists first, in that order.
+    """
 
     files: dict[str, str]
     deleted: tuple[str, ...] = ()
     root_manifest_path: str = ".manifest"
     bundle_ignore: tuple[str, ...] | None = None
     in_directories: tuple[str, ...] = (".",)
+    bundle_starts_with: tuple[str, ...] = ()
 
     def maker(self, repo: Repo) -> BundleMaker:
         return BundleMaker(
@@ -52,12 +56,13 @@ def lines(*entries: str) -> str:
     return "\n".join(entries)
 
 
-def policies_in_nested_directories(count: int) -> dict[str, str]:
+def policies_in_nested_directories(count: int) -> ManifestCase:
     """``count`` policies under policies/, and a root .manifest listing them last to first."""
     names = [f"policies/d{i % 3}/p{i}.rego" for i in range(count)]
     files = {name: Helpers.rego_contents(f"app.p{i}") for i, name in enumerate(names)}
-    files[".manifest"] = lines(*reversed(names))
-    return files
+    order = tuple(reversed(names))
+    files[".manifest"] = lines(*order)
+    return ManifestCase(files, bundle_starts_with=order)
 
 
 MANIFEST_CASES = {
@@ -143,7 +148,7 @@ MANIFEST_CASES = {
     ),
     "windows line ends": ManifestCase({".manifest": "rbac.rego\r\nother/abac.rego\r\n"}),
     "an OPA bundle's manifest": ManifestCase({".manifest": '{"revision": "abc", "roots": [""]}'}),
-    "many lines": ManifestCase(policies_in_nested_directories(30)),
+    "many lines": policies_in_nested_directories(30),
 }
 
 
@@ -168,36 +173,23 @@ def test_bundles_are_as_a_walk_per_lookup_made_them(
     root_walks: list[str],
     case: ManifestCase,
 ) -> None:
-    """Same bundles, same order and the same log lines; the manifest's lookups walk no tree."""
+    """Same bundles, same order and the same log lines; the manifest's lookups walk no tree.
+
+    The full bundle lists first the files the manifest names, in its order.
+    """
     base = local_repo.head.commit
     head = case.commit(local_repo)
     maker = case.maker(local_repo)
 
     kept = bundles_and_logs(maker, CommitViewer, base, head)
     assert root_walks == [head.hexsha], "one walk: the full bundle's listing of the files"
+    _, full, _, _ = kept
+    assert full.manifest[: len(case.bundle_starts_with)] == list(case.bundle_starts_with)
 
     monkeypatch.setattr(bundle_maker, "CommitViewer", WalkPerLookupViewer)
     walked = bundles_and_logs(maker, WalkPerLookupViewer, base, head)
 
     assert kept == walked
-
-
-@pytest.mark.parametrize("count", [1, 30])
-def test_a_manifest_of_n_lines_orders_the_bundle_and_walks_no_tree(
-    local_repo: Repo, root_walks: list[str], count: int
-) -> None:
-    base = local_repo.head.commit
-    case = ManifestCase(policies_in_nested_directories(count))
-    head = case.commit(local_repo)
-    maker = case.maker(local_repo)
-
-    bundle = maker.make_bundle(head)
-    assert root_walks == [head.hexsha], "one walk: the listing of the files"
-    assert bundle.manifest[:count] == case.files[".manifest"].splitlines()
-
-    root_walks.clear()
-    maker.make_diff_bundle(base, head)
-    assert root_walks == []
 
 
 def assert_is_complete_bundle(bundle: PolicyBundle) -> None:
