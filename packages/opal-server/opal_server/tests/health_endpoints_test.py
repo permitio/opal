@@ -56,6 +56,7 @@ from opal_server.tests.shared_backbone import CHANNEL, SharedBackbone
 from redis.exceptions import ConnectionError as RedisConnectionError
 from starlette.routing import Match
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocket
 
 _REQUIRED = "https://git.example.com/org/policy.git"
 _STORE_FAILURE = "the default scope cannot be stored"
@@ -295,22 +296,14 @@ def _swap_broadcaster(
     monkeypatch.setattr(server, "_backbone_reading_since", server._backbone_reading_since)
 
 
-@pytest.mark.asyncio
-async def test_broadcaster_give_up_hook_triggers_graceful_shutdown(
-    scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The worker restarts itself without waiting for the probe.
-
-    Patched so the test process is not sent SIGTERM.
-    """
-    shutdowns: list[int] = []
-    monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1))
+def _giving_up_broadcaster(server: OpalServer, monkeypatch: pytest.MonkeyPatch) -> EventBroadcaster:
+    """A broadcaster that gives up on its second attempt, wired to restart ``server`` at once."""
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", 0.0)
     backbone = SharedBackbone()
     backbone.fault()
     broadcaster = EventBroadcaster(
         "memory://",
-        scopes_server.pubsub.notifier,
+        server.pubsub.notifier,
         channel=CHANNEL,
         broadcast_type=backbone.factory,
         max_retries=2,
@@ -318,11 +311,74 @@ async def test_broadcaster_give_up_hook_triggers_graceful_shutdown(
         backoff_max=0.02,
         operation_timeout=1.0,
     )
-    _swap_broadcaster(scopes_server, broadcaster, monkeypatch)
-    scopes_server._wire_broadcaster_give_up()
+    _swap_broadcaster(server, broadcaster, monkeypatch)
+    server._wire_broadcaster_give_up()
+    return broadcaster
+
+
+def _reader_ended(broadcaster: EventBroadcaster) -> bool:
+    reader = broadcaster.get_reader_task()
+    return reader is not None and reader.done()
+
+
+@pytest.mark.asyncio
+async def test_a_worker_restarts_only_after_the_reader_that_gave_up_ended(
+    scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker restarts itself, without waiting for the probe, once the reader ended.
+
+    The reader's end closes the clients with 1013. A SIGTERM from inside the give-up hook, while
+    the reader still ran, had uvicorn close them with 1012 whenever it looked at the signal
+    before the reader ended. The shutdown is patched so the test process is not sent SIGTERM.
+    """
+    reader_ended_at_shutdown: list[bool] = []
+    monkeypatch.setattr(
+        scopes_server,
+        "_graceful_shutdown",
+        lambda: reader_ended_at_shutdown.append(_reader_ended(broadcaster)),
+    )
+    broadcaster = _giving_up_broadcaster(scopes_server, monkeypatch)
     async with broadcaster.get_listening_context():
+        await until(lambda: reader_ended_at_shutdown)
+    assert reader_ended_at_shutdown == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_worker_restarts_only_once_its_clients_were_closed(
+    scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shutdowns: list[int] = []
+    monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1))
+    clients = [cast("WebSocket", object())]
+    monkeypatch.setattr(scopes_server.pubsub.connection_manager, "active_connections", clients)
+    broadcaster = _giving_up_broadcaster(scopes_server, monkeypatch)
+    async with broadcaster.get_listening_context():
+        await until(lambda: _reader_ended(broadcaster))
+        await asyncio.sleep(10 * server_module._GIVE_UP_CLOSE_POLL_SECONDS)
+        assert shutdowns == []
+        clients.clear()
         await until(lambda: shutdowns)
     assert shutdowns == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_is_never_closed_holds_the_restart_only_so_long(
+    scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wait = 0.3
+    shutdowns: list[float] = []
+    monkeypatch.setattr(
+        scopes_server, "_graceful_shutdown", lambda: shutdowns.append(time.monotonic())
+    )
+    monkeypatch.setattr(server_module, "_GIVE_UP_CLOSE_WAIT_SECONDS", wait)
+    stuck = [cast("WebSocket", object())]
+    monkeypatch.setattr(scopes_server.pubsub.connection_manager, "active_connections", stuck)
+    broadcaster = _giving_up_broadcaster(scopes_server, monkeypatch)
+    started = time.monotonic()
+    async with broadcaster.get_listening_context():
+        await until(lambda: shutdowns)
+    assert len(shutdowns) == 1
+    assert shutdowns[0] - started >= wait
 
 
 @pytest.mark.asyncio

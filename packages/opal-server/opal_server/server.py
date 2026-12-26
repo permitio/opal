@@ -82,6 +82,13 @@ if TYPE_CHECKING:
 # counting down, so blocking longer just converts a clean exit into a SIGKILL.
 _SCOPES_DRAIN_TIMEOUT = 5.0
 
+# How long a worker whose broadcaster gave up waits for its clients to be closed with
+# 1013 before it restarts anyway: the libraries close them all at once, and give each
+# close 10 seconds (fastapi_websocket_pubsub's CLOSE_TIMEOUT).
+_GIVE_UP_CLOSE_WAIT_SECONDS = 11.0
+# How often it looks whether they are closed.
+_GIVE_UP_CLOSE_POLL_SECONDS = 0.05
+
 # Parent of every stdlib logger fastapi_websocket_rpc and fastapi_websocket_pubsub
 # create (e.g. ``fastapi_ws_rpc.RPC_CHANNEL``, ``fastapi_ws_rpc.pubsub.EventNotifier``).
 RPC_LIBRARY_LOGGER_NAME = "fastapi_ws_rpc"
@@ -772,15 +779,21 @@ class OpalServer:
         a second. A worker that began reading the backbone less than
         ``BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`` ago waits out the rest first: at most one
         restart per worker per maximum backoff. One that read it longer restarts at once.
+
+        The wait is in the hook, so the reader still runs meanwhile and the worker stays
+        alive on ``/healthz/live``. The restart itself comes once the hook returned and the
+        clients were closed (``_restart_once_clients_closed``).
         """
         broadcaster = self.pubsub.broadcaster
         if broadcaster is None:
             return
         self._backbone_reading_since = time.monotonic()
         restarting = False
+        # Held so the event loop, which keeps only weak references to tasks, does not drop it.
+        restart: asyncio.Task[None] | None = None
 
         async def _on_broadcaster_give_up() -> None:
-            nonlocal restarting
+            nonlocal restarting, restart
             if restarting:
                 return
             restarting = True
@@ -796,9 +809,31 @@ class OpalServer:
                     interval=interval,
                 )
                 await asyncio.sleep(wait)
-            self._graceful_shutdown()
+            reader = broadcaster.get_reader_task()
+            restart = asyncio.create_task(self._restart_once_clients_closed(reader))
 
         broadcaster.on_give_up(_on_broadcaster_give_up)
+
+    async def _restart_once_clients_closed(self, reader: asyncio.Task[None] | None) -> None:
+        """Restart the worker once the reader that gave up ended and its clients are closed.
+
+        The reader ends once the give-up hooks returned, and the libraries then close each
+        client with 1013, as the documentation says. A SIGTERM sent before that has uvicorn
+        close them with 1012 instead whenever its next look at the signal comes first. A
+        client that does not take its close holds the restart up to
+        ``_GIVE_UP_CLOSE_WAIT_SECONDS``.
+
+        Args:
+            reader: The broadcaster's reader task that gave up, None without one.
+        """
+        if reader is not None:
+            await asyncio.wait({reader})
+        deadline = time.monotonic() + _GIVE_UP_CLOSE_WAIT_SECONDS
+        clients = self.pubsub.connection_manager.active_connections
+        # The libraries' ConnectionManager signals nothing when a connection leaves.
+        while clients and time.monotonic() < deadline:  # noqa: ASYNC110
+            await asyncio.sleep(_GIVE_UP_CLOSE_POLL_SECONDS)
+        self._graceful_shutdown()
 
     def _graceful_shutdown(self) -> None:
         logger.info("Trigger worker graceful shutdown")
