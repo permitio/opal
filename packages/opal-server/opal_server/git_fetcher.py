@@ -5893,14 +5893,19 @@ class GitPolicyFetcher(PolicyFetcher):
             if fetch is _SyncFetch.SYNC_ENDS:
                 return False
             fetched = fetch is _SyncFetch.FETCHED
+        # Outside a pass, whether a fetch for this sync read the remote: its
+        # own, unless it never reached it (a failure on this server, a refused
+        # source), or the one that stood in for it, unless that one failed.
+        remote_read = fetched if should_fetch else self._failed_stand_in_at is None
 
         # New commits might be present because of a previous fetch made by another scope.
         # Skipped when the sync a bundle request asked for rode
         # another's fetch for a branch the clone lacks
         # (_should_fetch): nothing can have changed for it, and
         # an ERROR on every server per request is noise. Other
-        # syncs (PUT /scopes, the refresh routes) keep the line,
-        # and a pass's syncs log it once per branch per pass
+        # syncs (PUT /scopes, the refresh routes) keep the line
+        # once a fetch for them read the remote, and a pass's
+        # syncs log it once per branch per pass
         # (_report_missing_branch), once a fetch in the pass
         # reached the remote.
         try:
@@ -5910,7 +5915,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 or pass_started is not None
                 or RepoInterface.has_remote_branch(repo, self._source.branch, self._remote)
             ):
-                await self._notify_on_changes(repo)
+                await self._notify_on_changes(repo, remote_read=remote_read)
         finally:
             if fetched:
                 # Housekeeping for the pack that fetch just
@@ -7545,11 +7550,19 @@ class GitPolicyFetcher(PolicyFetcher):
             return branch_name_unescaped
         return f"scopes-hex/{self._scope_id.encode().hex()}"
 
-    async def _notify_on_changes(self, repo: Repository) -> None:
+    async def _notify_on_changes(self, repo: Repository, *, remote_read: bool = True) -> None:
+        """Tell the scope's callbacks of a new head of its branch in ``repo``.
+
+        Args:
+            repo: The scope's clone.
+            remote_read: Outside a sync pass, whether a fetch or clone for
+                this sync read the remote: when not, a branch the clone lacks
+                is not reported missing on the remote (_report_missing_branch).
+        """
         # Get the latest commit hash of the target branch
         new_revision = RepoInterface.get_commit_hash(repo, self._source.branch, self._remote)
         if new_revision is None:
-            self._report_missing_branch()
+            self._report_missing_branch(remote_read=remote_read)
             return
         self._report_branch_found()
 
@@ -7625,7 +7638,7 @@ class GitPolicyFetcher(PolicyFetcher):
         )
         metrics.increment("opal_server.policy_repo.history_rewritten", tags={"repo": "scope"})
 
-    def _report_missing_branch(self) -> None:
+    def _report_missing_branch(self, *, remote_read: bool = True) -> None:
         """Count and log that the remote lacks this scope's branch.
 
         Count (opal_server.scopes.missing_branches) and log that the remote
@@ -7636,27 +7649,29 @@ class GitPolicyFetcher(PolicyFetcher):
         goes; for a repository readiness waits for
         (SCOPES_READY_REQUIRED_REPOS), an ERROR every time.
 
-        In a pass, only once a fetch or clone of the clone that asked for
-        the branch succeeded in it: after one that failed the pass does not
-        fetch the clone again, and has not reached the remote, so a branch
-        the clone lacks says nothing about the remote. That is logged at
-        DEBUG, and not counted; the failure was logged where it happened. A
-        branch that cannot be a ref no remote has, and no fetch asks for.
+        Only once a fetch or clone that asked for the branch read the
+        remote: in a pass, one of the clone that succeeded in it (after one
+        that failed the pass does not fetch the clone again); outside a pass,
+        when ``remote_read`` says that this sync's own fetch, or the one that
+        stood in for it, did. Otherwise a branch the clone lacks says nothing
+        about the remote: that is logged at DEBUG, and not counted; the
+        failure was logged where it happened. A branch that cannot be a ref
+        no remote has, and no fetch asks for.
         """
         sync_pass = _running_sync_pass()
         if sync_pass is not None:
-            if (
-                self.branch_can_be_a_ref()
-                and self._fetched_after(self._source.branch, sync_pass.started) is not True
-            ):
-                logger.debug(
-                    "scope {scope}: target branch {branch} is not in the clone of "
-                    "{url}, and no fetch of it in this sync pass reached the remote",
-                    scope=self._scope_id,
-                    branch=self._source.branch,
-                    url=redact_url(self._source.url),
-                )
-                return
+            remote_read = self._fetched_after(self._source.branch, sync_pass.started) is True
+        if self.branch_can_be_a_ref() and not remote_read:
+            logger.debug(
+                "scope {scope}: target branch {branch} is not in the clone of "
+                "{url}, and no fetch of it {fetched_for} reached the remote",
+                scope=self._scope_id,
+                branch=self._source.branch,
+                url=redact_url(self._source.url),
+                fetched_for="for this sync" if sync_pass is None else "in this sync pass",
+            )
+            return
+        if sync_pass is not None:
             key = (self._source_id, self._source.branch)
             if key in sync_pass.missing_branches_logged:
                 logger.debug(

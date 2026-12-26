@@ -10,6 +10,7 @@ opal_server.scopes.missing_branches, and logged the same way: an ERROR once,
 DEBUG while it stays missing, and INFO when a sync finds it again.
 """
 
+import datetime as dt
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -23,12 +24,17 @@ from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config
-from opal_server.git_cli import GitCliError, GitCliTimeoutError, OnGone
+from opal_server.git_cli import GitCliError, GitCliLocalError, GitCliTimeoutError, OnGone
 from opal_server.git_fetcher import GitPolicyFetcher, _git_error_cause
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.conftest import GitOrigin
-from opal_server.tests.git_clone import RecordedUpdates, fresh_fetcher_state, git_op_failures
+from opal_server.tests.git_clone import (
+    RecordedUpdates,
+    fresh_fetcher_state,
+    git_op_failures,
+    updates_of,
+)
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore, RecordingPubSub
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -405,6 +411,89 @@ def test_a_missing_branch_logs_one_error_until_it_is_found_again(
         ("ERROR", f"{_MISSING_LINE}gone ({url})"),
     ]
     assert [metric for metric, _ in emitted if metric == _MISSING_METRIC] == [_MISSING_METRIC] * 4
+
+
+@pytest.mark.asyncio
+async def test_a_sync_whose_fetch_did_not_reach_the_remote_reports_no_missing_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_origin: GitOrigin, emitted: _Emitted
+) -> None:
+    """A branch the clone lacks says nothing of the remote when the sync's fetch never reached it.
+
+    Outside a sync pass: a branch pushed after the clone, whose sync's fetch
+    failed on this server (a host name that could not be looked up), is not
+    counted or logged as missing on the remote. Nothing is recorded either,
+    so the next sync, whose fetch brings the branch, logs no "found again".
+
+    Mutation: reporting the branch whatever the sync's fetch ended in logs an
+    ERROR, counts it, and logs "found again" for a branch the remote always had.
+    """
+    base = tmp_path / "base"
+    await _fetcher(base, _source(git_origin.url)).fetch_and_notify_on_changes()  # clones
+    git_origin.branch("later")
+    later = GitPolicyFetcher(
+        base, "s-later", _source(git_origin.url, "later"), callbacks=RecordedUpdates()
+    )
+    real_cli_fetch = git_fetcher.cli_fetch
+
+    async def failed_here(*_args: object, on_gone: OnGone, **_kwargs: object) -> None:
+        on_gone(_OP_FAILED)
+        msg = "fatal: could not look up the remote's host name"
+        raise GitCliLocalError(128, msg)
+
+    monkeypatch.setattr(git_fetcher, "cli_fetch", failed_here)
+    with capture_records() as unread:
+        await later.fetch_and_notify_on_changes()
+    monkeypatch.setattr(git_fetcher, "cli_fetch", real_cli_fetch)
+    with capture_records() as read:
+        await later.fetch_and_notify_on_changes()
+
+    assert git_op_failures(emitted) == [{"op": "fetch", "reason": "local"}]
+    assert _levels(unread.emitted, _MISSING_LINE) == []
+    assert [metric for metric, _ in emitted if metric == _MISSING_METRIC] == []
+    assert _levels(read.emitted, "Found target branch") == []
+    assert updates_of(later) == [(None, str(git_origin.repo.references["refs/heads/later"].target))]
+
+
+@pytest.mark.asyncio
+async def test_a_sync_whose_stand_in_failed_reports_no_missing_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_origin: GitOrigin, emitted: _Emitted
+) -> None:
+    """A refresh whose fetch another's stood in for, which the remote refused, read nothing of it.
+
+    Outside a sync pass, with the backoff off: the branch, pushed after the
+    clone, is not counted or logged as missing on the remote; the refresh's
+    own fetch once more brings it.
+
+    Mutation: reporting the branch after a failed stand-in logs an ERROR and
+    counts it for a branch the remote has.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 0.0)
+    base = tmp_path / "base"
+    await _fetcher(base, _source(git_origin.url)).fetch_and_notify_on_changes()  # clones
+    git_origin.branch("later")
+    first, second = (
+        GitPolicyFetcher(base, scope, _source(git_origin.url, "later"), callbacks=RecordedUpdates())
+        for scope in ("s-first", "s-second")
+    )
+    asked = dt.datetime.now(dt.UTC)
+    real_cli_fetch = git_fetcher.cli_fetch
+
+    async def refused(*_args: object, on_gone: OnGone, **_kwargs: object) -> None:
+        on_gone(_OP_FAILED)
+        raise GitCliError(128, "fatal: remote error: refused for the test")
+
+    monkeypatch.setattr(git_fetcher, "cli_fetch", refused)
+    with pytest.raises(GitCliError):
+        await first.fetch_and_notify_on_changes(force_fetch=True, req_time=asked)
+    monkeypatch.setattr(git_fetcher, "cli_fetch", real_cli_fetch)
+    with capture_records() as logs:
+        await second.fetch_and_notify_on_changes(force_fetch=True, req_time=asked)
+
+    assert _levels(logs.emitted, _MISSING_LINE) == []
+    assert [metric for metric, _ in emitted if metric == _MISSING_METRIC] == []
+    assert updates_of(second) == [
+        (None, str(git_origin.repo.references["refs/heads/later"].target))
+    ]
 
 
 def test_a_missing_branch_of_a_source_that_goes_away_logs_an_error_again(tmp_path: Path) -> None:
