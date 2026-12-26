@@ -231,16 +231,24 @@ async def test_a_required_repository_logs_every_failure_at_error(
 async def test_a_source_that_goes_away_logs_its_next_failure_at_error(tmp_path: Path) -> None:
     """A purge drops what was logged of the source: a scope that brings it back logs an ERROR.
 
-    Mutation: keeping the record past forget_source_backoff gives DEBUG.
-    """
-    fetcher = _fetcher(tmp_path / "base", _source(f"file://{tmp_path / 'origin.git'}"))
-    await fetcher.fetch_and_notify_on_changes()
+    Both for the source's next failure and for the next absence of its branch.
 
-    GitPolicyFetcher.forget_source_backoff(fetcher.clone_source_id)
+    Mutation: keeping failures_logged past forget_source_backoff gives DEBUG
+    for the clone; keeping missing_branches gives DEBUG for the branch.
+    """
+    url = f"file://{tmp_path / 'origin.git'}"
+    failing = _fetcher(tmp_path / "base", _source(url))
+    missing = GitPolicyFetcher(tmp_path / "base", "s-gone", _source(url, "gone"))
+    await failing.fetch_and_notify_on_changes()
+    missing._report_missing_branch()
+
+    GitPolicyFetcher.forget_source_backoff(failing.clone_source_id)
     with capture_records() as logs:
-        await fetcher.fetch_and_notify_on_changes()
+        await failing.fetch_and_notify_on_changes()
+        missing._report_missing_branch()
 
     assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR"]
+    assert _levels(logs.emitted, _MISSING_LINE) == ["ERROR"]
 
 
 @pytest.mark.asyncio
@@ -534,17 +542,6 @@ async def test_a_pass_forgets_a_missing_branch_no_scope_is_on_any_more(
     assert _levels(first.emitted, _MISSING_LINE) == ["ERROR"]
     assert _levels(still_on_it.emitted, _MISSING_LINE) == ["DEBUG"]
     assert _levels(later.emitted, _MISSING_LINE) == ["ERROR"]
-
-
-def test_a_missing_branch_of_a_source_that_goes_away_logs_an_error_again(tmp_path: Path) -> None:
-    fetcher = GitPolicyFetcher(tmp_path, "s", _source("https://git.example.com/a.git", "gone"))
-    fetcher._report_missing_branch()
-
-    GitPolicyFetcher.forget_source_backoff(fetcher.clone_source_id)
-    with capture_records() as logs:
-        fetcher._report_missing_branch()
-
-    assert _levels(logs.emitted, _MISSING_LINE) == ["ERROR"]
 
 
 def test_a_missing_branch_of_a_required_repository_is_an_error_every_time(
