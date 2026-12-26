@@ -167,8 +167,22 @@ def backbone(monkeypatch: pytest.MonkeyPatch) -> Callable[[str | None], None]:
 # --- the data update routes ------------------------------------------------------
 
 
-@pytest.mark.usefixtures("backbone")
-def test_a_data_update_too_big_for_notify_is_refused_with_413() -> None:
+@pytest.mark.parametrize(
+    "uri",
+    [
+        POSTGRES,
+        "postgresql://opal:secret@db:5432/opal",
+        "POSTGRES://opal:secret@db:5432/opal",
+        # The broadcaster ignores a driver named in the scheme, as SQLAlchemy writes it.
+        "postgresql+asyncpg://opal:secret@db:5432/opal",
+        "postgres+psycopg://opal:secret@db:5432/opal",
+    ],
+    ids=["postgres", "postgresql", "upper case", "postgresql+asyncpg", "postgres+psycopg"],
+)
+def test_a_data_update_too_big_for_notify_is_refused_with_413(
+    backbone: Callable[[str | None], None], uri: str
+) -> None:
+    backbone(uri)
     with capture_records() as logs:
         response, recorder = _post(_update(9000))
     assert response.status_code == 413

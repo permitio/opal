@@ -31,11 +31,14 @@ TOPICS_SHOWN = 10
 def backbone_is_postgres(uri: object) -> bool:
     """Whether the broadcaster backbone at ``uri`` is Postgres.
 
-    Its NOTIFY takes payloads shorter than ``POSTGRES_NOTIFY_MAX_BYTES``.
+    Its NOTIFY takes payloads shorter than ``POSTGRES_NOTIFY_MAX_BYTES``. A driver named in the
+    scheme, as SQLAlchemy writes it (``postgresql+asyncpg://``), is ignored, as the broadcaster
+    ignores it when it picks the backend.
     """
     if not isinstance(uri, str):
         return False
-    return uri.split("://", 1)[0].lower() in ("postgres", "postgresql")
+    scheme = uri.split("://", 1)[0].lower()
+    return scheme.split("+", 1)[0] in ("postgres", "postgresql")
 
 
 def topic_for_log(topic: object) -> object:
