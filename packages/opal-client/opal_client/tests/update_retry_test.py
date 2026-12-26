@@ -140,8 +140,12 @@ def test_a_write_the_store_did_not_take_is_tried_again(error: Exception) -> None
 
 @pytest.mark.parametrize(
     "error",
-    [_unexpected_status(400), _unexpected_status(404), ValueError("not a list"), RuntimeError()],
-    ids=["400", "404", "ValueError", "RuntimeError"],
+    [
+        *(_unexpected_status(status) for status in (400, 401, 403, 404, 409, 413, 422)),
+        ValueError("not a list"),
+        RuntimeError(),
+    ],
+    ids=["400", "401", "403", "404", "409", "413", "422", "ValueError", "RuntimeError"],
 )
 def test_a_write_the_store_refused_is_not_tried_again(error: Exception) -> None:
     assert not store_may_recover(error)

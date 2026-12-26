@@ -279,10 +279,13 @@ CALLS: dict[str, Callable[[CedarClient], Awaitable[object]]] = {
 #: The calls for which a 404 is an answer: there is no such policy, or no data.
 _NOT_FOUND_IS_AN_ANSWER = {"get_policy", "delete_policy", "delete_policy_data"}
 
+#: 401, for a token that the agent does not take, is refused by every call, and 404 by those it is
+#: no answer to. Which other statuses the agent refuses, and which may pass, is
+#: ``store_may_recover``'s, and update_retry_test.py tests it.
 REFUSALS = [
     (call, status)
     for call in CALLS
-    for status in (401, 404, 413, 422)
+    for status in (401, 404)
     if not (status == 404 and call in _NOT_FOUND_IS_AN_ANSWER)
 ]
 
@@ -304,12 +307,11 @@ async def test_a_call_the_agent_refuses_is_made_once(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("call", CALLS)
-@pytest.mark.parametrize("status", [429, 503])
 @pytest.mark.usefixtures("no_waits")
 async def test_a_call_the_agent_cannot_serve_now_is_made_again(
-    agent: CedarAgent, call: str, status: int
+    agent: CedarAgent, call: str
 ) -> None:
-    agent.status = status
+    agent.status = 503
     client = CedarClient(cedar_server_url=agent.url())
 
     with pytest.raises(RetryError) as failed:
@@ -317,7 +319,7 @@ async def test_a_call_the_agent_cannot_serve_now_is_made_again(
 
     last = failed.value.last_attempt.exception()
     assert isinstance(last, UnexpectedStatusError)
-    assert last.status == status
+    assert last.status == 503
     assert len(agent.requests) == opal_client_config.POLICY_STORE_CONN_RETRY.attempts
 
 

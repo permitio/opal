@@ -90,11 +90,11 @@ _ANSWERS = {
     ("delete_policy_data", 404),
 }
 
+#: 400 and 404, an answer to some calls, are refused by the others, and 422 by all of them. Which
+#: other statuses OPA refuses, and which may pass, is ``store_may_recover``'s, and
+#: update_retry_test.py tests it.
 REFUSALS = [
-    (call, status)
-    for call in CALLS
-    for status in (400, 403, 404, 409, 413, 422)
-    if (call, status) not in _ANSWERS
+    (call, status) for call in CALLS for status in (400, 404, 422) if (call, status) not in _ANSWERS
 ]
 
 
@@ -113,7 +113,7 @@ async def test_a_call_that_opa_refuses_is_made_once(opa: _Opa, call: str, status
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("call", CALLS)
-@pytest.mark.parametrize("status", [401, 429, 503])
+@pytest.mark.parametrize("status", [401, 503])
 @pytest.mark.usefixtures("no_waits")
 async def test_a_call_that_opa_cannot_serve_now_is_made_again(
     opa: _Opa, call: str, status: int
