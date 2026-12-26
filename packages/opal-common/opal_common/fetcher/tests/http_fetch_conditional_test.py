@@ -138,7 +138,32 @@ async def test_empty_validators_send_nothing(source: Source) -> None:
     result = await _fetch(source.url, _conditional(), CacheValidators())
 
     assert isinstance(result, ValidatedData)
-    assert source.received[0]["If-None-Match"] is None
+    assert source.received == [
+        {"If-None-Match": None, "If-Modified-Since": None, "Authorization": None}
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("http_client")
+async def test_a_last_modified_alone_makes_the_request_conditional(source: Source) -> None:
+    await _fetch(source.url, _conditional(), CacheValidators(last_modified=LAST_MODIFIED))
+
+    assert source.received == [
+        {"If-None-Match": None, "If-Modified-Since": LAST_MODIFIED, "Authorization": None}
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("http_client")
+async def test_a_weak_etag_is_sent_as_it_came(source: Source) -> None:
+    source.etag = 'W/"v1"'
+
+    result = await _fetch(source.url, _conditional(), CacheValidators(etag='W/"v1"'))
+
+    assert result == NotModified(
+        validators=CacheValidators(etag='W/"v1"', last_modified=LAST_MODIFIED)
+    )
+    assert source.received[0]["If-None-Match"] == 'W/"v1"'
 
 
 @pytest.mark.asyncio

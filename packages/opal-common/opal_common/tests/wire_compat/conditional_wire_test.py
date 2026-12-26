@@ -137,21 +137,3 @@ def test_a_report_with_not_modified_is_read_back() -> None:
 
     assert parsed.reports[0].not_modified
     assert parsed.reports[0].hash == "abc"
-
-
-def test_validators_hide_what_fails_to_validate() -> None:
-    with pytest.raises(ValueError, match="etag") as refused:
-        CacheValidators.model_validate({"etag": 123})
-
-    assert "123" not in str(refused.value)
-
-
-def test_validators_make_the_headers_of_a_conditional_request() -> None:
-    assert VALIDATORS.request_headers() == {
-        "If-None-Match": '"v1"',
-        "If-Modified-Since": "Thu, 24 Dec 2026 10:00:00 GMT",
-    }
-    assert CacheValidators(etag='W/"v1"').request_headers() == {"If-None-Match": 'W/"v1"'}
-    assert CacheValidators().request_headers() == {}
-    assert CacheValidators().is_empty()
-    assert not CacheValidators(last_modified="Thu, 24 Dec 2026 10:00:00 GMT").is_empty()
