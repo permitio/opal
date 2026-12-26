@@ -29,24 +29,29 @@ TURN_OFF_VARIABLES = ("OPA_RUN_SKIP_VERSION_CHECK", "OPA_RUN_DISABLE_TELEMETRY")
 SECONDS_TO_ASK = 3.0
 
 
-def _opa_asks_github() -> bool:
-    """Whether the opa binary checks GitHub's releases, as the one the images ship does.
+NEEDS_OPA_ASKING_GITHUB = (
+    "needs an opa binary whose version check asks GitHub's releases, as 1.23.3 does "
+    "(see opa_argv_real_binary_test.py for where the binary is found)"
+)
 
-    Older ones asked another service, at another variable.
+
+@pytest.fixture(scope="module")
+def opa_asking_github() -> None:
+    """Skips the test unless the opa binary checks GitHub's releases, as the one the images ship.
+
+    Older ones asked another service, at another variable. The binary is asked only by the tests
+    that need it, so that one that fails or hangs skips them, and not the whole module.
     """
     if OPA_BINARY is None:
-        return False
-    usage = subprocess.run(
-        [OPA_BINARY, "run", "--help"], capture_output=True, text=True, timeout=10, check=True
-    )
-    return "version check against GitHub releases" in usage.stdout
-
-
-requires_opa_asking_github = pytest.mark.skipif(
-    not _opa_asks_github(),
-    reason="needs an opa binary whose version check asks GitHub's releases, as 1.23.3 does "
-    "(see opa_argv_real_binary_test.py for where the binary is found)",
-)
+        pytest.skip(NEEDS_OPA_ASKING_GITHUB)
+    try:
+        usage = subprocess.run(
+            [OPA_BINARY, "run", "--help"], capture_output=True, text=True, timeout=10, check=True
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        pytest.skip(f"{NEEDS_OPA_ASKING_GITHUB}; {OPA_BINARY} run --help failed: {error}")
+    if "version check against GitHub releases" not in usage.stdout:
+        pytest.skip(NEEDS_OPA_ASKING_GITHUB)
 
 
 def _releases_handler(asked: list[str]) -> type[BaseHTTPRequestHandler]:
@@ -102,7 +107,7 @@ def test_the_variable_that_turns_the_check_off_reaches_opa(
     assert OpaRunner().get_environment()[variable] == "true"
 
 
-@requires_opa_asking_github
+@pytest.mark.usefixtures("opa_asking_github")
 def test_the_inline_opa_asks_for_its_latest_release(asked: list[str]) -> None:
     with _real_opa(OpaServerOptions(), free_port()):
         requests = _wait_for_a_request(asked)
@@ -110,7 +115,7 @@ def test_the_inline_opa_asks_for_its_latest_release(asked: list[str]) -> None:
     assert requests[:1] == [RELEASES_PATH]
 
 
-@requires_opa_asking_github
+@pytest.mark.usefixtures("opa_asking_github")
 @pytest.mark.parametrize("variable", TURN_OFF_VARIABLES)
 def test_the_inline_opa_does_not_ask_with_the_variable_set(
     monkeypatch: pytest.MonkeyPatch, asked: list[str], variable: str
