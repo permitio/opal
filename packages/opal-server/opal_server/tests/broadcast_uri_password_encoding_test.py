@@ -2,25 +2,28 @@
 
 A Postgres password containing percent signs (``s3cretPw%071lS``) made
 every server<->server broadcast connection fail and the client websocket get
-dropped right after opening. The broadcaster's backends, Postgres's and
-Redis's alike, percent-decode the password in the URI, so a ``%xx`` sequence
-written raw is decoded before it reaches the backbone -- ``%07`` became a
-control character -- and authentication failed.
+dropped right after opening. The Postgres backend percent-decodes the
+password in the URI, so a ``%xx`` sequence written raw is decoded before it
+reaches the backbone -- ``%07`` became a control character -- and
+authentication failed.
 
-The escape syntax is the *contract* (a URI user info is percent-decoded),
-so the code cannot un-break existing URIs; what it can do is tell an
-operator at startup when the password decodes to something no password
-holds, a control character, without warning about a correctly escaped one.
+For Postgres the escape syntax is the *contract* (a URI user info is
+percent-decoded), so the code cannot un-break existing URIs; what it can do
+is tell an operator at startup when the password decodes to something no
+password holds, a control character, without warning about a correctly
+escaped one. A Redis password is sent to Redis as written, as by every
+release before 0.10.1, although the broadcaster's Redis backend decodes it.
 """
 
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from broadcaster._backends.redis import connection_options
 from fastapi_websocket_pubsub import EventBroadcaster
 from loguru import logger
 from opal_common.authentication.signer import JWTSigner
+from opal_server import pubsub as pubsub_module
 from opal_server.publisher import (
     password_decodes_to_control_characters,
     redis_uri_for_the_broadcaster,
@@ -108,19 +111,18 @@ def test_no_warning_for_plain_or_escaped_password(
     ["redis://:s3cretPw%071lS@redis:6379", "rediss://opal:ab%41cd@redis:6380"],
     ids=["control", "letter"],
 )
-def test_a_redis_password_with_a_percent_gets_a_warning_that_it_is_decoded(
+def test_a_redis_password_with_a_percent_gets_a_warning_that_it_is_sent_as_written(
     captured_warnings: list[Record], uri: str
 ) -> None:
-    """A ``%`` in a Redis password is percent-decoded again; the server says so at startup.
+    """A ``%`` in a Redis password reaches Redis as a ``%``; the server says so at startup.
 
-    OPAL 0.10.0 sent it to Redis as written; before 0.10 and since 0.10.1 it is decoded.
+    Every release before 0.10.1 sent the password to Redis as written, and so does 0.10.1.
     """
     PubSub(signer=_signer(), broadcaster_uri=uri)
     warnings = [r for r in captured_warnings if r["level"].name == "WARNING"]
     assert len(warnings) == 1
     message = str(warnings[0]["message"])
-    assert "percent-decoded" in message
-    assert "%25" in message
+    assert "it is sent to Redis as written" in message
     assert "s3cretPw" not in message
     assert "ab%41cd" not in message
 
@@ -140,19 +142,60 @@ def test_no_warning_for_a_redis_password_without_a_percent(
 @pytest.mark.parametrize(
     ("uri", "username", "password"),
     [
-        ("redis://:ab%41cd@redis:6379/0", None, "abAcd"),
-        ("redis://:p%25ss%40word@redis:6379/0", None, "p%ss@word"),
+        ("redis://:ab%41cd@redis:6379/0", None, "ab%41cd"),
+        ("redis://:p%40ss%7Aw@redis:6379/0", None, "p%40ss%7Aw"),
+        ("redis://:p%25ss%40word@redis:6379/0", None, "p%25ss%40word"),
+        ("redis://:100%@redis:6379", None, "100%"),
+        ("redis://:p%ss@w0rd@redis:6379/0", None, "p%ss@w0rd"),
+        ("redis://:p:ss@redis:6379", None, "p:ss"),
+        ("rediss://opal:p%C3%A4ss@redis:6380", "opal", "p%C3%A4ss"),
+        ("redis://:pässw@redis:6379", None, "pässw"),
         ("rediss://op%40al:s3cret@redis:6380", "op@al", "s3cret"),
+        ("rediss://op%40al:s3%25cret@[::1]:6380?ssl_cert_reqs=required", "op@al", "s3%25cret"),
+        ("redis://opal:@redis:6379", "opal", None),
         ("redis://redis:6379/0", None, None),
     ],
-    ids=["percent-hex", "percent-escapes", "acl-user", "none"],
+    ids=[
+        "percent-hex",
+        "percent-escapes",
+        "percent-encoded-percent",
+        "percent-without-escape",
+        "raw-at",
+        "colon",
+        "percent-encoded-utf8",
+        "raw-utf8",
+        "acl-user",
+        "acl-user-ipv6-tls",
+        "empty-password",
+        "none",
+    ],
 )
-def test_the_redis_client_gets_the_password_percent_decoded(
+def test_the_redis_client_gets_the_password_as_written(
     *, uri: str, username: str | None, password: str | None
 ) -> None:
-    options = connection_options(uri)
+    """As OPAL 0.10.0 and every release before it; the user name is percent-decoded, as in 0.10.0.
+
+    The broadcaster's Redis backend percent-decodes both.
+    """
+    options = connection_options(redis_uri_for_the_broadcaster(uri))
     assert options.get("password") == password
     assert options.get("username") == username
+
+
+def test_the_broadcaster_the_server_builds_sends_a_redis_password_as_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    urls: list[str] = []
+    real = pubsub_module.EventBroadcaster
+
+    def recording(url: str, *args: Any, **kwargs: Any) -> EventBroadcaster:
+        urls.append(url)
+        return real(url, *args, **kwargs)
+
+    monkeypatch.setattr(pubsub_module, "EventBroadcaster", recording)
+    PubSub(signer=_signer(), broadcaster_uri="redis://:p%40ss%7Aw@redis:6379/0")
+    [url] = urls
+    assert connection_options(url)["password"] == "p%40ss%7Aw"
 
 
 @pytest.mark.parametrize(

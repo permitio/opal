@@ -1,6 +1,6 @@
 import unicodedata
 from typing import TYPE_CHECKING
-from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 from opal_common.logger import logger
 from opal_common.topics.publisher import PeriodicPublisher, ServerSideTopicPublisher
@@ -23,7 +23,8 @@ def password_decodes_to_control_characters(uri: str) -> bool:
     ``%07`` reaches the backbone as a control character and authentication
     fails. A ``%`` written as ``%25`` reaches it as ``%``. A real password
     holds no control characters, so one after decoding means a ``%`` that
-    was not escaped. The Redis backend percent-decodes it the same way.
+    was not escaped. (A Redis password is sent as written: see
+    ``redis_uri_for_the_broadcaster``.)
     """
     try:
         password = urlsplit(uri).password
@@ -37,9 +38,8 @@ def password_decodes_to_control_characters(uri: str) -> bool:
 def warn_on_unescaped_percent_in_uri(uri: str) -> None:
     """Log a warning, without the password, when the URI's password looks wrongly escaped.
 
-    Warns when ``uri``'s password decodes to a control character. A Redis password that holds
-    a ``%`` gets a warning too: since 0.10.1 it is percent-decoded, as for Postgres, while
-    OPAL 0.10.0 and the releases before it sent it to Redis as written.
+    Warns when ``uri`` is a Redis URI whose password holds a ``%``, which reaches Redis as
+    written, or another URI whose password decodes to a control character.
 
     Args:
         uri: The broadcast URI to check.
@@ -51,11 +51,11 @@ def warn_on_unescaped_percent_in_uri(uri: str) -> None:
             return
         if password is not None and "%" in password:
             logger.warning(
-                "The Redis password in OPAL_BROADCAST_URI holds a %: it is percent-decoded "
-                "(OPAL 0.10.0 and earlier sent it as written). Write a % in the password as "
-                "%25 (urllib.parse.quote does it)."
+                "The Redis password in OPAL_BROADCAST_URI holds a %: it is sent to Redis as "
+                "written, not percent-decoded (as by every release before), so a %25 in it "
+                "reaches Redis as %25. Write the password in the URI exactly as Redis has it."
             )
-            return
+        return
     if not password_decodes_to_control_characters(uri):
         return
     logger.warning(
@@ -66,7 +66,11 @@ def warn_on_unescaped_percent_in_uri(uri: str) -> None:
 
 
 def redis_uri_for_the_broadcaster(uri: str) -> str:
-    """``uri``, without the Redis query options the broadcaster does not take.
+    """``uri``, written for the Redis backend of the broadcaster to use it as OPAL 0.10.0 did.
+
+    The backend percent-decodes the password, which OPAL 0.10.0 and every release before it
+    sent to Redis as written: it is percent-encoded once more, so that it reaches Redis as
+    written. The user name is percent-decoded, as in 0.10.0.
 
     OPAL 0.10.0 handed every redis-py option of a Redis URI to redis-py. The Redis backend of
     permit-broadcaster takes only its TLS options, on a ``rediss://`` URI, and refuses any
@@ -84,12 +88,32 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
         The URI to give the broadcaster.
     """
     parts = urlsplit(uri)
-    if parts.scheme not in ("redis", "rediss") or not parts.query:
+    if parts.scheme not in ("redis", "rediss"):
         return uri
-    options = parse_qsl(parts.query, keep_blank_values=True)
-    taken = _REDIS_URI_OPTIONS if parts.scheme == "rediss" else frozenset()
+    netloc = _netloc_with_the_password_as_written(parts.netloc)
+    query = _redis_query_for_the_broadcaster(parts.scheme, parts.query)
+    if (netloc, query) == (parts.netloc, parts.query):
+        return uri
+    return urlunsplit(parts._replace(netloc=netloc, query=query))
+
+
+def _netloc_with_the_password_as_written(netloc: str) -> str:
+    """``netloc``, with its password percent-encoded, so that decoding it gives it as written."""
+    userinfo, _, host = netloc.rpartition("@")
+    username, _, password = userinfo.partition(":")
+    if not password:
+        return netloc
+    return f"{username}:{quote(password, safe='')}@{host}"
+
+
+def _redis_query_for_the_broadcaster(scheme: str, query: str) -> str:
+    """``query``, without the options the Redis backend does not take, with a warning."""
+    if not query:
+        return query
+    options = parse_qsl(query, keep_blank_values=True)
+    taken = _REDIS_URI_OPTIONS if scheme == "rediss" else frozenset()
     kept = [(name, value) for name, value in options if name in taken]
-    if parts.scheme == "rediss" and any(
+    if scheme == "rediss" and any(
         (name == "ssl_cert_reqs" and value.lower() == "none")
         or (name == "ssl_check_hostname" and value.lower() in _FALSE)
         for name, value in kept
@@ -100,9 +124,9 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
             "Redis the URI names"
         )
     if len(kept) == len(options):
-        return uri
+        return query
     dropped = sorted({name for name, _ in options if name not in taken})
-    tls = [name for name in dropped if parts.scheme == "rediss" and name.startswith("ssl_")]
+    tls = [name for name in dropped if scheme == "rediss" and name.startswith("ssl_")]
     others = [name for name in dropped if name not in tls]
     if others:
         logger.warning(
@@ -119,7 +143,7 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
             names=", ".join(tls),
             taken=", ".join(sorted(_REDIS_URI_OPTIONS)),
         )
-    return urlunsplit(parts._replace(query=urlencode(kept)))
+    return urlencode(kept)
 
 
 def setup_broadcaster_keepalive_task(
