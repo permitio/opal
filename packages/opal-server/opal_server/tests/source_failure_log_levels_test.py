@@ -35,7 +35,7 @@ from opal_server.tests.git_clone import (
     git_op_failures,
     updates_of,
 )
-from opal_server.tests.scope_fakes import ReadOnlyScopeStore, RecordingPubSub
+from opal_server.tests.scope_fakes import ReadOnlyScopeStore, RecordingPubSub, ScopeStore
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -494,6 +494,46 @@ async def test_a_sync_whose_stand_in_failed_reports_no_missing_branch(
     assert updates_of(second) == [
         (None, str(git_origin.repo.references["refs/heads/later"].target))
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_pass_forgets_a_missing_branch_no_scope_is_on_any_more(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    """A scope made later on a branch no stored scope was on any more logs its absence at ERROR.
+
+    The repository's other scope keeps the source alive. A sync pass keeps
+    what was logged of a missing branch while a stored scope is still on it
+    (DEBUG), and forgets it once none is.
+
+    Mutation: keeping the record for as long as the source lives logs the
+    later scope's first absence at DEBUG; forgetting a branch a stored scope
+    is still on logs the pass's line at ERROR.
+    """
+    store = ScopeStore(
+        Scope(scope_id=scope_id, policy=_source(git_origin.url, branch))
+        for scope_id, branch in (("s-master", "master"), ("s-gone", "gone"), ("s-also", "gone"))
+    )
+    service = ScopesService(
+        base_dir=tmp_path / "opal",
+        scopes=cast(ScopeRepository, store),
+        pubsub_endpoint=cast(PubSubEndpoint, RecordingPubSub()),
+    )
+    await service.sync_scope(scope_id="s-master")  # clones
+    with capture_records() as first:
+        await service.sync_scope(scope_id="s-gone")
+    del store.scopes["s-gone"]
+    with capture_records() as still_on_it:
+        await service.sync_scopes()
+    del store.scopes["s-also"]
+    await service.sync_scopes()
+    store.scopes["s-later"] = Scope(scope_id="s-later", policy=_source(git_origin.url, "gone"))
+    with capture_records() as later:
+        await service.sync_scope(scope_id="s-later")
+
+    assert _levels(first.emitted, _MISSING_LINE) == ["ERROR"]
+    assert _levels(still_on_it.emitted, _MISSING_LINE) == ["DEBUG"]
+    assert _levels(later.emitted, _MISSING_LINE) == ["ERROR"]
 
 
 def test_a_missing_branch_of_a_source_that_goes_away_logs_an_error_again(tmp_path: Path) -> None:

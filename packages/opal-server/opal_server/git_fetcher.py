@@ -4752,7 +4752,8 @@ class GitPolicyFetcher(PolicyFetcher):
     # source id -> the branches of it whose absence from the remote was logged
     # at ERROR (_report_missing_branch): logged at DEBUG while they stay
     # missing, and at INFO once a sync finds one there again. Dropped with the
-    # source (forget_source_backoff), and before the fork (reset_caches).
+    # source (forget_source_backoff), by a sync pass for a branch no stored
+    # scope is on any more (sync_pass), and before the fork (reset_caches).
     missing_branches: ClassVar[dict[str, set[str]]] = {}
     # The ids of the sources whose last clone or fetch was refused because they
     # are on a private address, or redirect to one; kept as fetch_failures is.
@@ -5119,6 +5120,23 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher.missing_branches.pop(source_id, None)
         if GitPolicyFetcher.source_backoff.pop(source_id, None) is not None:
             _emit_sources_in_backoff()
+
+    @staticmethod
+    def _forget_untracked_missing_branches(tracked: Mapping[str, AbstractSet[str]]) -> None:
+        """Forget the missing branches logged at ERROR that no stored scope is on any more.
+
+        A scope deleted, or moved to another branch, of a source that other
+        scopes keep: a scope made later on its branch, still missing, logs
+        its absence at ERROR again.
+
+        Args:
+            tracked: Source id -> the branches every stored scope on it
+                tracks.
+        """
+        for source_id, logged in list(GitPolicyFetcher.missing_branches.items()):
+            logged.intersection_update(tracked.get(source_id, ()))
+            if not logged:
+                del GitPolicyFetcher.missing_branches[source_id]
 
     def _fetched_after(self, branch: str, t: dt.datetime) -> bool | None:
         """Whether a fetch that started after ``t`` brought ``branch``.
@@ -6263,17 +6281,19 @@ class GitPolicyFetcher(PolicyFetcher):
         Args:
             tracked_branches: Source id -> the branches the pass's scopes
                 track on that clone, for its git command-line fetches to
-                ask for.
+                ask for. Given, it lists every stored scope's branch, and
+                what was logged of a missing branch no scope is on any more
+                (missing_branches) is forgotten.
         """
         global _sync_passes_in_flight  # noqa: PLW0603  # module state the tests use by name
+        tracked = {
+            source_id: frozenset(branches)
+            for source_id, branches in (tracked_branches or {}).items()
+        }
+        if tracked_branches is not None:
+            GitPolicyFetcher._forget_untracked_missing_branches(tracked)
         _sync_passes_in_flight += 1
-        sync_pass = _SyncPass(
-            started=dt.datetime.now(dt.UTC),
-            tracked_branches={
-                source_id: frozenset(branches)
-                for source_id, branches in (tracked_branches or {}).items()
-            },
-        )
+        sync_pass = _SyncPass(started=dt.datetime.now(dt.UTC), tracked_branches=tracked)
         token = _current_sync_pass.set(sync_pass)
         try:
             yield
@@ -7645,9 +7665,10 @@ class GitPolicyFetcher(PolicyFetcher):
         lacks this scope's branch: in a sync pass once per branch, since
         every scope naming it reports the same fetch. The line is an ERROR
         the first time for the clone's branch, then DEBUG until a sync finds
-        the branch on the remote again (_report_branch_found), or the source
-        goes; for a repository readiness waits for
-        (SCOPES_READY_REQUIRED_REPOS), an ERROR every time.
+        the branch on the remote again (_report_branch_found), a sync pass
+        finds no stored scope on it (sync_pass), or the source goes; for a
+        repository readiness waits for (SCOPES_READY_REQUIRED_REPOS), an
+        ERROR every time.
 
         Only once a fetch or clone that asked for the branch read the
         remote: in a pass, one of the clone that succeeded in it (after one
