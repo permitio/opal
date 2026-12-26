@@ -942,7 +942,7 @@ Only set `keepalives*` parameters when **every** opal-server that shares this UR
 
 **Policy updates of many directories (Postgres backend):** the server publishes a policy update on the topic of each changed directory, and each of those broadcasts names every changed directory. When they would be 8000 bytes or more, as for a push that changes a few hundred directories, each topic is published with its own directory only, and the server logs a warning. opal-client fetches every directory it subscribes to at each policy update, so every client loads all the changes of its directories either way; a directory that did not change adds nothing to the bundle. Only an opal-client before 0.10.0 subscribed to several directories side by side (`OPAL_POLICY_SUBSCRIPTION_DIRS=a:b`) gets each in an update of its own and may load the changes of only the first: upgrade it, or subscribe it to one directory that holds them all. Such a client subscribed to one directory, or to a directory and directories under it, loads the same policy as before. Policy updates whose broadcasts fit, and other backbones, are not affected.
 
-**Connection budget (Redis backend):** each connection of a worker's broadcaster to the backbone holds one subscribing and one publishing Redis connection, which its publishes reuse. A publishing connection that breaks is opened again, and the messages Redis had not answered are sent again, once and in order. A `max_connections` in the URI does not apply.
+**Connection budget (Redis backend):** a worker's broadcaster holds 2 Redis connections while it reads the backbone: one that subscribes, and one that publishes, which the reader opens and does not use. The worker sends its broadcasts on a connection of their own: it opens one (connecting, authenticating and, on `rediss://`, with a TLS handshake) when it has broadcasts to send, sends those that queue up meanwhile on it, and closes it once none is left, so a worker that publishes holds 3. 0.10.0 kept its publishing connections open in a pool and reused them. A publishing connection that breaks is opened again, and the messages Redis had not answered are sent again, once and in order. A `max_connections` in the URI does not apply.
 
 **Connection budget (Postgres backend):** since 0.10.1 each worker process opens a pool of 2 connections to the broadcast database, which grows to at most 10 (`BROADCASTER_PG_MAX_POOL_SIZE` changes that limit; 1 opens 1 connection, and a worker that listens and publishes needs at least 2). 0.10.0 opened 10 at once. Size the broadcast database's `max_connections` for **2 × workers × pods during a rolling restart**, counting the old pods and the new ones together (while the old pods run 0.10.0, count 10 per worker for them). A worker reads on one connection and sends its broadcasts, in order, on the other, so a burst of publishes opens no more; a third connection is open only for a moment, while a reader that stopped closes its connection as a new one starts.
 
@@ -966,7 +966,7 @@ No effect since 0.10.1: the broadcaster always reconnects to the backbone, and k
 
 Default: `0`
 
-Failed attempts in a row to reach the backbone before the broadcaster gives up (`0` = retry forever). The worker then closes its clients with code 1013 and restarts. An attempt that fails to connect or subscribe counts; a subscription that comes up starts the count, and the backoff, over. A worker restarts no sooner than [`OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`](#opal_broadcast_reconnect_backoff_max_seconds) after it began reading the backbone: one that gives up earlier logs when it restarts and waits until then, so while the backbone stays down each worker restarts at most once in that time.
+Failed attempts in a row to reach the backbone before the broadcaster gives up (`0` = retry forever). The worker then closes its clients with code 1013 and restarts. An attempt that fails to connect or subscribe counts, and so does a subscription lost before it carried a broadcast or held for `OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS` (and at least a second); a subscription that did either starts the count, and the backoff, over. A worker restarts no sooner than [`OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`](#opal_broadcast_reconnect_backoff_max_seconds) after it began reading the backbone: one that gives up earlier logs when it restarts and waits until then, so while the backbone stays down each worker restarts at most once in that time.
 
 #### OPAL_BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS
 
@@ -984,13 +984,13 @@ Longest wait in seconds between two of the broadcaster's attempts to reach the b
 
 Default: `10000`
 
-Maximum number of outbound broadcasts held while the backbone is down, or slower than 10 seconds, and sent in the order they were made once it is back (`0` disables holding). On overflow the oldest held broadcasts are dropped, with one warning (`Holding N broadcasts, dropped N`); the resync after the gap still reconciles the clients. One the backbone refuses for any other reason, such as a Postgres `NOTIFY` payload of 8000 bytes or more, would be refused again: it is dropped, with a warning in the server's log naming its topics and size.
+Maximum number of outbound broadcasts held while the backbone is down, or slower than 10 seconds, and sent in the order they were made once it is back (`0` disables holding). On overflow the oldest held broadcasts are dropped, with one warning (`Dropping broadcasts that do not fit in the buffer, oldest first`); the resync after the gap still reconciles the clients. One the backbone refuses for any other reason, such as a Postgres `NOTIFY` payload of 8000 bytes or more, would be refused again: it is dropped, with a warning in the server's log naming its topics and size.
 
 #### OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES
 
 Default: `67108864` (64 MiB)
 
-Maximum total size, in bytes, of the held broadcasts, each counted as the message it sends to the backbone. On overflow the oldest are dropped. `0` bounds the buffer by `OPAL_BROADCAST_REPLAY_BUFFER_SIZE` only.
+Maximum total size, in bytes, of the held broadcasts, each counted as the message it sends to the backbone. On overflow the oldest are dropped, and a broadcast bigger than this on its own is dropped instead of held. `0` bounds the buffer by `OPAL_BROADCAST_REPLAY_BUFFER_SIZE` only.
 
 #### OPAL_BROADCAST_RESYNC_ON_RECONNECT
 
