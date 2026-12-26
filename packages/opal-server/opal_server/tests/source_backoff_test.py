@@ -534,7 +534,7 @@ async def test_a_successful_fetch_clears_the_backoff(
     empty_scope_clone(fetcher)
     _succeed_git_ops(monkeypatch)
 
-    async def _no_notify(_repo: object) -> None:
+    async def _no_notify(_repo: object, **_kwargs: object) -> None:
         return None
 
     monkeypatch.setattr(fetcher, "_notify_on_changes", _no_notify)
@@ -1124,7 +1124,7 @@ async def test_a_pass_that_does_not_fetch_leaves_the_entry_alone(
 
     monkeypatch.setattr(fetcher, "_should_fetch", _no_fetch)
 
-    async def _no_notify(_repo: object) -> None:
+    async def _no_notify(_repo: object, **_kwargs: object) -> None:
         return None
 
     monkeypatch.setattr(fetcher, "_notify_on_changes", _no_notify)
