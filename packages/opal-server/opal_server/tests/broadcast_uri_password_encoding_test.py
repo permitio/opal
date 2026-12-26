@@ -208,6 +208,33 @@ def test_redis_options_the_broadcaster_does_not_take_are_dropped_with_a_warning(
 
 
 @pytest.mark.parametrize(
+    "dropped",
+    ["ssl_ca_path", "ssl_ca_data", "ssl_password", "ssl_min_version", "ssl_ciphers"],
+)
+def test_tls_options_the_broadcaster_does_not_take_get_a_warning_that_says_what_it_takes(
+    captured_warnings: list[Record], dropped: str
+) -> None:
+    """0.10.0 handed every TLS option to redis-py; the backend takes 5, and refuses the others.
+
+    Dropping a CA directory or a key's password can make every TLS connection fail, so the
+    warning does not call them options without effect: it names what the backend takes.
+    """
+    uri = f"rediss://redis:6380?ssl_cert_reqs=required&{dropped}=x&protocol=3"
+
+    assert redis_uri_for_the_broadcaster(uri) == "rediss://redis:6380?ssl_cert_reqs=required"
+
+    warnings = [str(r["message"]) for r in captured_warnings if r["level"].name == "WARNING"]
+    [tls] = [warning for warning in warnings if dropped in warning]
+    assert "protocol" not in tls
+    assert "have no effect" not in tls
+    for taken in ("ssl_ca_certs", "ssl_cert_reqs", "ssl_certfile", "ssl_check_hostname"):
+        assert taken in tls
+    assert "ssl_keyfile" in tls
+    [other] = [warning for warning in warnings if warning != tls]
+    assert "protocol" in other
+
+
+@pytest.mark.parametrize(
     "query",
     [
         "ssl_cert_reqs=none",

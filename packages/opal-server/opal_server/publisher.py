@@ -71,8 +71,11 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
     OPAL 0.10.0 handed every redis-py option of a Redis URI to redis-py. The Redis backend of
     permit-broadcaster takes only its TLS options, on a ``rediss://`` URI, and refuses any
     other, which would stop the server at start. Those others are dropped, with a warning that
-    names them: none changes what a pub/sub channel delivers. A ``rediss://`` URI that turns TLS
-    verification off gets a warning too. Other URIs are returned as they are.
+    names them: none changes what a pub/sub channel delivers. The TLS options of redis-py that
+    the backend does not take (``ssl_ca_path``, ``ssl_password`` and others) are dropped with a
+    warning of their own, which names the options the backend takes: without them TLS can fail.
+    A ``rediss://`` URI that turns TLS verification off gets a warning too. Other URIs are
+    returned as they are.
 
     Args:
         uri: The broadcast URI.
@@ -99,11 +102,23 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
     if len(kept) == len(options):
         return uri
     dropped = sorted({name for name, _ in options if name not in taken})
-    logger.warning(
-        "OPAL_BROADCAST_URI has Redis options that have no effect since OPAL 0.10.1, and "
-        "the server ignores them: {names}. Remove them from the URI.",
-        names=", ".join(dropped),
-    )
+    tls = [name for name in dropped if parts.scheme == "rediss" and name.startswith("ssl_")]
+    others = [name for name in dropped if name not in tls]
+    if others:
+        logger.warning(
+            "OPAL_BROADCAST_URI has Redis options that have no effect since OPAL 0.10.1, and "
+            "the server ignores them: {names}. Remove them from the URI.",
+            names=", ".join(others),
+        )
+    if tls:
+        logger.warning(
+            "OPAL_BROADCAST_URI has TLS options that the broadcaster does not take since OPAL "
+            "0.10.1, and the server ignores them: {names}. It takes {taken}: a private CA goes "
+            "in ssl_ca_certs, as a file, a client key must not need a password, and the TLS "
+            "versions and ciphers are Python's defaults. Otherwise TLS with Redis may fail.",
+            names=", ".join(tls),
+            taken=", ".join(sorted(_REDIS_URI_OPTIONS)),
+        )
     return urlunsplit(parts._replace(query=urlencode(kept)))
 
 
