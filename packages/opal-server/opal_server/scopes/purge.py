@@ -60,11 +60,15 @@ all five clone sites and these marker removals.
 What that leaves on disk, for the orphan sweep to reclaim when it is on (nothing
 else does):
 
-- a DELETE's dir on every pod EXCEPT the serving one, when the broadcast is
-  lost. Every worker keeps a backbone reader for the whole process when
-  SCOPES is on (server.py holds the global listening context), so a
-  client-less non-leader is not deaf to the purge; the residual is a backbone
-  outage, which still loses the message for everyone;
+- a DELETE's dir on every pod EXCEPT the serving one, delivered or not: the
+  purge broadcast drains memory and touches no disk. Every worker keeps a
+  backbone reader for the whole process when SCOPES is on (server.py holds
+  the global listening context), so a client-less non-leader is not deaf to
+  that memory purge. One published during a backbone outage is held and sent
+  once the publishing worker is subscribed again: it misses a worker not
+  subscribed again by then, and is lost when the publishing worker stops
+  first or its replay buffer is off or full (BROADCAST_REPLAY_BUFFER_SIZE,
+  BROADCAST_REPLAY_BUFFER_MAX_BYTES);
 - a REPOINT's old dir on EVERY pod, always — there is no floor on that path;
 - a dir whose source_id is unknowable because the prior record would not parse
   (see ``scopes/api.py``).

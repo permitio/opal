@@ -689,9 +689,11 @@ class ScopesService:
             # fetcher is syncing: after a repoint the old source was
             # already purged, so cloning it again would strand a dir that
             # nothing reclaims (no later purge names that source).
-            # Bounded: the fetcher asks under the clone's lock_source, and
-            # the Redis client has no socket timeout. A TimeoutError fails
-            # open there, as any other error of the read does.
+            # Bounded as a whole: the fetcher asks under the clone's
+            # lock_source, and the Redis client's own timeouts (each connect
+            # and each reply, retried once; the URL can change them) bound
+            # only each step. A TimeoutError fails open there, as any other
+            # error of the read does.
             timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
             read = self._scopes.get(scope_id)
             try:
