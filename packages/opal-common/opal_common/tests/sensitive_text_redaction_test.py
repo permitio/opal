@@ -66,7 +66,9 @@ def test_free_text_masks_private_token_and_scp_passwords(text: str) -> None:
     assert redact_sensitive_text(out) == out
 
 
-@pytest.mark.parametrize("repeated", ["=a:", "a-", "a-token ", "cookie:a", "%3A%2F%2F"])
+@pytest.mark.parametrize(
+    "repeated", ["=a:", "a-", "a-token ", "cookie:a", "%3A%2F%2F", "<SignatureProvided>a"]
+)
 def test_free_text_that_almost_holds_a_credential_is_redacted_in_linear_time(
     repeated: str,
 ) -> None:
@@ -207,6 +209,26 @@ MASKED_CASES = [
     ("Authorization: ApiKey FAKE-KEY-123 rejected", "Authorization: *** rejected"),
     ("Authorization: FAKE-KEY-123 Host: h", "Authorization: *** Host: h"),
     ("Authorization: FAKE-KEY-123, status=403", "Authorization: ***, status=403"),
+    # Amazon S3's SignatureDoesNotMatch error, as a bundle server's reply is logged: it echoes
+    # the signature of the request, a pre-signed URL's own, and the access key ID
+    (
+        (
+            "Unexpected response code 403: <Error><Code>SignatureDoesNotMatch</Code>"
+            "<AWSAccessKeyId>FAKE-KEY-123</AWSAccessKeyId>"
+            "<StringToSign>AWS4-HMAC-SHA256\n20270101T000000Z</StringToSign>"
+            "<SignatureProvided>FAKE-KEY-123</SignatureProvided></Error>"
+        ),
+        (
+            "Unexpected response code 403: <Error><Code>SignatureDoesNotMatch</Code>"
+            "<AWSAccessKeyId>***</AWSAccessKeyId>"
+            "<StringToSign>AWS4-HMAC-SHA256\n20270101T000000Z</StringToSign>"
+            "<SignatureProvided>***</SignatureProvided></Error>"
+        ),
+    ),
+    (
+        "<signatureprovided>\nFAKE-KEY-123\n</signatureprovided>",
+        "<signatureprovided>***</signatureprovided>",
+    ),
 ]
 
 

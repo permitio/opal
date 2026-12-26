@@ -184,6 +184,13 @@ _AUTH_SCHEME_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: The value of an XML element in which Amazon S3's SignatureDoesNotMatch error echoes the
+#: request's credentials: its signature, which is a pre-signed URL's own, and its access key ID.
+_XML_CREDENTIAL_RE = re.compile(
+    r"(?P<open><(?P<name>SignatureProvided|AWSAccessKeyId)>)[^<]*(?=</(?P=name)>)",
+    re.IGNORECASE,
+)
+
 
 #: A lowercase word after Bearer/Basic at least this long is taken for a
 #: credential rather than prose.
@@ -384,10 +391,12 @@ def redact_sensitive_text(text: str, url: str = "") -> str:
     Proxy-Authorization header values - as rendered in dict and multidict
     reprs (``'Authorization': '...'``), JSON (``"Authorization": "..."``) and
     header form (``Authorization: ...``) - the values of the other headers that
-    carry a credential (``X-Api-Key``, ``Cookie``) in the same forms, and
-    ``Bearer``/``Basic`` credentials wherever they appear. Matching is
-    case-insensitive and the result is idempotent. A known ``url`` is redacted
-    as a whole first, as in ``redact_url_in_text``.
+    carry a credential (``X-Api-Key``, ``Cookie``) in the same forms,
+    ``Bearer``/``Basic`` credentials wherever they appear, and the signature and
+    access key ID that an Amazon S3 error echoes (``<SignatureProvided>``,
+    ``<AWSAccessKeyId>``). Matching is case-insensitive and the result is
+    idempotent. A known ``url`` is redacted as a whole first, as in
+    ``redact_url_in_text``.
 
     Never raises: this runs on every log record, so a non-string input is
     returned unchanged rather than breaking logging.
@@ -403,6 +412,7 @@ def redact_sensitive_text(text: str, url: str = "") -> str:
     scrubbed = _HEADER_AUTH_RE.sub(lambda m: f"{m.group('prefix')}***", scrubbed)
     scrubbed = _HEADER_COOKIE_RE.sub(lambda m: f"{m.group('prefix')}***", scrubbed)
     scrubbed = _HEADER_CREDENTIAL_RE.sub(_mask_auth_scheme_token, scrubbed)
+    scrubbed = _XML_CREDENTIAL_RE.sub(lambda m: f"{m.group('open')}***", scrubbed)
     return _AUTH_SCHEME_RE.sub(_mask_auth_scheme_token, scrubbed)
 
 
