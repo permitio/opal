@@ -94,8 +94,9 @@ class ApiPolicySource(BasePolicySource):
     https://www.openpolicyagent.org/docs/latest/management-bundles/
 
     Args:
-        remote_source_url(str | None): the base address to request the policy from; with
-            None, each fetch fails and is retried
+        remote_source_url(str | None): the base address to request the policy from, or the
+            bundle's own address with a query string, such as a signed URL (see
+            ``fetch_policy_bundle_from_api_source``); with None, each fetch fails and is retried
         local_clone_path(str):  path for the local git to manage policies
         polling_interval(int):  how many seconds need to wait between polling
         token (str, optional):  auth token to include in connections to bundle server.
