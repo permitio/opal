@@ -1471,6 +1471,55 @@ async def test_every_source_that_data_is_kept_for_is_given_up_at_once(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_retry_comes_due")
+async def test_newer_data_kept_for_an_entry_that_waits_for_its_turn_costs_no_source(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Giving up a source that is down would not free it, and the entry's turn comes soon."""
+    monkeypatch.setattr(pending_entries, "MAX_KEPT_BYTES", 10_000)
+    about = {"about": "a" * 10_000}
+    client.sources.documents = {USERS: {}, OTHER_USERS: {}}
+    client.sources.failing[LOG] = OSError("down")
+    await client.update(_entry(LOG, "/log"))
+    await client.update(_put("/log/lines", []))
+    client.sources.held[USERS].clear()
+    earlier = await client.send(_entry(USERS, "/users"), _entry(OTHER_USERS, "/people"))
+    await _until(lambda: client.sources.asked[USERS] == 1)
+    with capture_logs() as logs:
+        assert _saved(await client.update(_put("/people/alice", about))) == [True]
+        client.sources.held[USERS].set()
+        assert _saved(await client.first_report(earlier)) == [True, True]
+
+    assert _given_up(logs) == []
+    assert len(client.updater._pending) == 1
+    assert client.store.document == {"log": {"lines": []}, "users": {}, "people": {"alice": about}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
+async def test_newer_data_counts_once_no_entry_that_waits_for_its_turn_needs_it(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The waiting entry is refused in its turn: the data is then kept for the late one alone."""
+    monkeypatch.setattr(pending_entries, "MAX_KEPT_BYTES", 10_000)
+    client.sources.documents[USERS] = {}
+    client.sources.failing = {OTHER_USERS: OSError("down"), ALICE: response_error({}, status=404)}
+    await client.update(_entry(OTHER_USERS, "/people"))
+    client.sources.held[USERS].clear()
+    earlier = await client.send(_entry(USERS, "/users"), _entry(ALICE, "/people/alice"))
+    await _until(lambda: client.sources.asked[USERS] == 1)
+    with capture_logs() as logs:
+        await client.update(_put("/people/alice/profile", {"about": "a" * 10_000}))
+        assert _given_up(logs) == []
+        client.sources.held[USERS].set()
+        assert _saved(await client.first_report(earlier)) == [True, False]
+
+    assert len(_given_up(logs)) == 2
+    assert OTHER_USERS in _given_up(logs)[1]
+    assert len(client.updater._pending) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
 async def test_the_data_of_the_configuration_does_not_count_as_too_much(
     client: _Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:

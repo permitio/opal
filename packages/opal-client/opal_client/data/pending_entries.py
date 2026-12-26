@@ -527,14 +527,18 @@ class PendingEntries:
 
         It is the oldest whose source did not answer. An entry whose data is here is named
         only when there is still far too much with no such source left.
+
+        Newer data is not counted while an entry that waits for its turn needs it: giving up
+        late entries would not free it, and that entry's update brings its turn soon.
         """
         counted = [late for late in self._late if late.config_load is None]
+        kept_for_late = self._kept_for_late()
         kept_bytes = sum(late.kept_bytes for late in self._late) + sum(
-            len(write.text or "") + _WRITE_BYTES for write in self._saved
+            len(write.text or "") + _WRITE_BYTES for write in kept_for_late
         )
         candidates = counted if len(counted) > MAX_LATE_ENTRIES else []
         if kept_bytes > MAX_KEPT_BYTES:
-            candidates = [*candidates, *self._late_with_data()]
+            candidates = [*candidates, *self._late_with_data(kept_for_late)]
         for late in candidates:
             if not late.is_fetched:
                 return late
@@ -544,9 +548,17 @@ class PendingEntries:
         )
         return candidates[0] if is_far_too_much and candidates else None
 
-    def _late_with_data(self) -> list[PendingEntry]:
-        """The late entries that data is kept for: their own, newer data, or later patches."""
-        with_newer = set[PendingEntry]().union(*(write.older for write in self._saved))
+    def _kept_for_late(self) -> list[Write]:
+        """The newer data that is kept for late entries alone: it goes once they are given up."""
+        return [write for write in self._saved if write.older.isdisjoint(self._queued)]
+
+    def _late_with_data(self, kept_for_late: Sequence[Write]) -> list[PendingEntry]:
+        """The late entries that data is kept for: their own, newer data, or later patches.
+
+        Args:
+            kept_for_late: the newer data that is kept for late entries alone.
+        """
+        with_newer = set[PendingEntry]().union(*(write.older for write in kept_for_late))
         waited_for = {self.patch_before(late) for late in self._late if late.kept_bytes}
         return [
             late

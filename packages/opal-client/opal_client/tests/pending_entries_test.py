@@ -554,3 +554,36 @@ def test_entries_that_wait_for_their_turn_are_not_late(monkeypatch: pytest.Monke
 
     assert entries.is_queued(waiting)
     assert late not in entries
+
+
+def test_newer_data_kept_for_an_entry_that_waits_for_its_turn_costs_no_late_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Giving up a late entry would not free that data. Once the entry is late, it counts."""
+    monkeypatch.setattr(pending_entries, "MAX_KEPT_BYTES", 3_000)
+    entries = PendingEntries()
+    groups = _failed(entries, "/groups", url=URL)
+    _save(entries, _came(entries, "/groups/admins"))
+    users = _queued(entries, "/users", url=URL)
+    _save(entries, _came(entries, "/users/alice", data={"about": "a" * 5_000}))
+    assert entries.one_too_many() is None
+
+    entries.keep(users)
+
+    assert entries.one_too_many() is groups
+
+
+def test_newer_data_kept_also_for_an_entry_that_waits_for_its_turn_costs_no_late_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The late entry would be given up for nothing. Once the turn is over, the data counts."""
+    monkeypatch.setattr(pending_entries, "MAX_KEPT_BYTES", 3_000)
+    entries = PendingEntries()
+    users = _failed(entries, "/users", url=URL)
+    alice = _queued(entries, "/users/alice", url=URL)
+    _save(entries, _came(entries, "/users/alice/profile", data={"about": "a" * 5_000}))
+    assert entries.one_too_many() is None
+
+    entries.end_turns(alice)
+
+    assert entries.one_too_many() is users

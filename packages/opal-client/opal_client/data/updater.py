@@ -865,6 +865,8 @@ class DataUpdater:
                         reports.append(self._refuse(entry, turn, store_transaction))
         finally:
             self._pending.end_turns(*(turn for _, turn in turns if isinstance(turn, PendingEntry)))
+        # newer data kept for this update's entries while they waited may now be for late ones alone
+        self._make_room()
 
         try:
             await self._send_reports(reports, update)
