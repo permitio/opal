@@ -1128,23 +1128,7 @@ async def test_a_clone_into_an_empty_directory_takes_its_place(
     assert "refs/remotes/origin/master" in _refs(dest)
 
 
-@pytest.mark.asyncio
-async def test_no_git_on_path_is_a_local_error(
-    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cli = tmp_path / "cli"
-    await _clone(git_origin.url, cli)
-    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    gone = _Gone()
-    with pytest.raises(GitCliLocalError) as info:
-        await _fetch(cli, _source(git_origin.url), on_gone=gone)
-    assert info.value.returncode == 127
-    await gone.wait()
-    assert gone.calls == [False]
-    assert clone_lock_path(cli).read_bytes() == b""
-
-
-@pytest.mark.parametrize("what", ["sh", "the SSH key directory"])
+@pytest.mark.parametrize("what", ["git on PATH", "sh", "the SSH key directory"])
 @pytest.mark.asyncio
 async def test_what_cannot_be_started_or_set_up_is_a_local_error(
     what: str, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1152,7 +1136,10 @@ async def test_what_cannot_be_started_or_set_up_is_a_local_error(
     cli = tmp_path / "cli"
     await _clone(git_origin.url, cli)
     source = _source(git_origin.url)
-    if what == "sh":
+    if what == "git on PATH":
+        monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+        returncode = 127
+    elif what == "sh":
         monkeypatch.setattr(git_cli, "SH", str(tmp_path / "no-sh"))
         returncode = 127
     else:
