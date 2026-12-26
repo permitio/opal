@@ -249,38 +249,20 @@ def _capture_logs(level: str) -> tuple[list[str], int]:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_clone_records_one_base_interval(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_consecutive_failures_double_the_delay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
-    """A failed clone records one base interval of backoff.
+    """A failed clone records one base interval of backoff, and each failure after it doubles it.
 
     Mutation: delete the ``_record_source_failure`` call from ``_clone``'s
     ``except (pygit2.GitError, GitCliError, TimeoutError)`` — nothing is ever
     recorded, so nothing is ever skipped and the whole feature is inert while
     every other test that seeds an entry by hand still passes.
-    """
-    fetcher = _fetcher(tmp_path)
-    _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
 
-    before = time.monotonic()
-    await fetcher.fetch_and_notify_on_changes()
-    after = time.monotonic()
-
-    entry = GitPolicyFetcher.source_backoff[fetcher._source_id]
-    assert entry.consecutive_failures == 1
-    assert before + _BASE <= entry.next_attempt_at <= after + _BASE
-    assert "unauthorized" in entry.last_error
-
-
-@pytest.mark.asyncio
-async def test_consecutive_failures_double_the_delay(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
-) -> None:
-    """Mutation: ``base * 2 ** (n - 1)`` -> ``base`` (or ``base * n``).
-
-    A flat or linear schedule keeps hammering a repo that has been dead for hours, which is the cost
-    this key exists to bound — and the first-failure test above passes either way, because n=1 is
-    identical in all three.
+    Mutation: ``base * 2 ** (n - 1)`` -> ``base`` (or ``base * n``). A flat or
+    linear schedule keeps hammering a repo that has been dead for hours, which
+    is the cost this key exists to bound; one failure cannot tell them apart,
+    because n=1 is identical in all three.
     """
     fetcher = _fetcher(tmp_path)
     _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
@@ -291,8 +273,10 @@ async def test_consecutive_failures_double_the_delay(
         entry = GitPolicyFetcher.source_backoff[fetcher._source_id]
         delays.append(entry.next_attempt_at - clock.now)
 
-    assert GitPolicyFetcher.source_backoff[fetcher._source_id].consecutive_failures == 4
+    entry = GitPolicyFetcher.source_backoff[fetcher._source_id]
+    assert entry.consecutive_failures == 4
     assert delays == [_BASE, 2 * _BASE, 4 * _BASE, 8 * _BASE]
+    assert "unauthorized" in entry.last_error
 
 
 @pytest.mark.asyncio
