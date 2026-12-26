@@ -8,8 +8,8 @@ client's token, are requested without ``trust_env``. They go through the proxy t
 the environment names (HTTP_PROXY, HTTPS_PROXY, NO_PROXY), with its credentials from its URL or
 from the netrc file, as ``trust_env`` would, read in a thread. The proxy's credentials go to the
 proxy only, in a Proxy-Authorization header (with the CONNECT of an https request), and into no
-error message or log line. Without a token, OPA and cedar-agent still get the netrc file's
-credentials for their host.
+error message or log line. Without a token, OPA, cedar-agent and the data sources config still
+get the netrc file's credentials for their host, and aiohttp looks the proxy up for each URL.
 """
 
 import asyncio
@@ -40,6 +40,13 @@ from opal_client.policy_store.opa_client import OAuthTokenError, OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_common import http_utils
 from opal_common.http_utils import UnexpectedStatusError
+from opal_common.tests.http_env_fixtures import (
+    PROXY_AUTHORIZATION,
+    ProxiedRequest,
+    clear_proxy_env,
+    redirecting_proxy,
+    write_netrc,
+)
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import stop_after_attempt
 from yarl import URL
@@ -89,20 +96,10 @@ class _Peers:
 
 @pytest_asyncio.fixture
 async def peers(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Peers]:
-    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY"):
-        monkeypatch.delenv(name, raising=False)
-    for name in ("NO_PROXY", "no_proxy"):
-        monkeypatch.delenv(name, raising=False)
+    clear_proxy_env(monkeypatch)
     stand_in = _Peers()
     async with stand_in.server:
         yield stand_in
-
-
-def _netrc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str) -> None:
-    netrc = tmp_path / "netrc"
-    netrc.write_text(f"{line}\n")
-    netrc.chmod(0o600)
-    monkeypatch.setenv("NETRC", str(netrc))
 
 
 def _opa_with_a_token(url: str) -> Awaitable[object]:
@@ -181,7 +178,7 @@ async def test_the_request_carries_its_own_authorization_whatever_the_netrc_file
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, peers: _Peers, call: str, netrc_line: str
 ) -> None:
     """Mutation: with ``trust_env``, aiohttp refuses the request with a ValueError."""
-    _netrc(monkeypatch, tmp_path, netrc_line)
+    write_netrc(monkeypatch, tmp_path, netrc_line)
     make_call, path, authorization = CALLS[call]
 
     await make_call(str(peers.server.make_url("")).rstrip("/"))
@@ -208,7 +205,7 @@ async def test_the_request_goes_through_the_environment_s_proxy_with_its_credent
     if proxy_credentials == "url":
         proxy = proxy.with_user(PROXY_USER).with_password(PROXY_PASSWORD)
     else:
-        _netrc(
+        write_netrc(
             monkeypatch,
             tmp_path,
             f"machine 127.0.0.1 login {PROXY_USER} password {PROXY_PASSWORD}",
@@ -249,7 +246,9 @@ async def test_without_a_token_the_store_gets_the_netrc_file_s_credentials_for_i
     path: str,
 ) -> None:
     """As with ``trust_env`` before, for a store behind a proxy that asks for them."""
-    _netrc(monkeypatch, tmp_path, f"machine 127.0.0.1 login {NETRC_USER} password {NETRC_PASSWORD}")
+    write_netrc(
+        monkeypatch, tmp_path, f"machine 127.0.0.1 login {NETRC_USER} password {NETRC_PASSWORD}"
+    )
 
     await make_call(str(peers.server.make_url("")).rstrip("/"))
 
@@ -262,13 +261,39 @@ async def test_without_a_token_the_data_sources_config_gets_the_netrc_file_s_cre
 ) -> None:
     """As with ``trust_env`` before; code that embeds the client may set CLIENT_TOKEN to None."""
     monkeypatch.setattr(opal_client_config, "CLIENT_TOKEN", None)
-    _netrc(monkeypatch, tmp_path, f"machine 127.0.0.1 login {NETRC_USER} password {NETRC_PASSWORD}")
+    write_netrc(
+        monkeypatch, tmp_path, f"machine 127.0.0.1 login {NETRC_USER} password {NETRC_PASSWORD}"
+    )
 
     await _data_updater(str(peers.server.make_url("")).rstrip("/"), None).get_policy_data_config()
 
     assert peers.requests["/server/data/config"]["authorization"] == encode_basic_auth(
         NETRC_USER, NETRC_PASSWORD
     )
+
+
+@pytest.mark.asyncio
+async def test_without_a_token_the_data_sources_config_follows_a_redirect_through_the_proxy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """As with ``trust_env`` before: each URL takes the proxy, and its credentials, it is given.
+
+    Mutation: with the proxy options of the configured URL kept for the redirect, aiohttp dropped
+    the proxy's credentials of the http request at the other origin, and the proxy answered 407.
+    """
+    monkeypatch.setattr(opal_client_config, "CLIENT_TOKEN", None)
+    clear_proxy_env(monkeypatch)
+    write_netrc(monkeypatch, tmp_path, "")
+    redirects = {PEER_HOST: "http://other.example.invalid/data/config"}
+    with redirecting_proxy(redirects, b'{"entries": []}', "application/json") as proxy:
+        monkeypatch.setenv("HTTP_PROXY", str(proxy.url))
+        config = await _data_updater(f"http://{PEER_HOST}", None).get_policy_data_config()
+
+    assert config.entries == []
+    assert proxy.requests == [
+        ProxiedRequest("GET", PEER_HOST, None, PROXY_AUTHORIZATION),
+        ProxiedRequest("GET", "other.example.invalid", None, PROXY_AUTHORIZATION),
+    ]
 
 
 @pytest.mark.parametrize("call", CALLS)
@@ -420,7 +445,7 @@ async def test_an_https_request_s_connect_carries_the_proxy_s_credentials_and_no
         proxy_url = proxy.url.with_user(PROXY_USER).with_password(PROXY_PASSWORD)
     else:
         proxy_url = proxy.url
-        _netrc(
+        write_netrc(
             monkeypatch,
             tmp_path,
             f"machine 127.0.0.1 login {PROXY_USER} password {PROXY_PASSWORD}",

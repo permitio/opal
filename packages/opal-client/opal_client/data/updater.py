@@ -48,6 +48,7 @@ from opal_common.fetcher.fetch_targets import (
 )
 from opal_common.http_utils import (
     FetchedResponseTooLargeError,
+    ProxyOptions,
     UnexpectedStatusError,
     env_proxy_options,
     is_http_error_response,
@@ -363,9 +364,10 @@ class DataUpdater:
 
         With the client's token, the session has no ``trust_env``, which would also read
         ``~/.netrc`` for the server's host and refuse the request when it has credentials there
-        beside the Authorization header. The proxy is taken from the environment, as
-        ``trust_env`` would. Without a token, ``trust_env`` sends the netrc file's credentials for
-        the server's host, as before.
+        beside the Authorization header. The proxy is the one the environment gives ``url``, as
+        ``trust_env`` takes it, and aiohttp keeps it for a redirect (see ``env_proxy_options``).
+        Without a token, ``trust_env`` sends the netrc file's credentials for the server's host,
+        and looks the proxy up for each URL, as before.
 
         Raises:
             ClientError: If the server responds with an error status.
@@ -382,9 +384,14 @@ class DataUpdater:
 
         limit = opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES
         headers = dict(self._extra_headers or ())
+        own_authorization = "Authorization" in headers
         try:
-            proxy_options = await env_proxy_options(url, headers)
-            async with ClientSession(trust_env="Authorization" not in headers) as session:
+            proxy_options: ProxyOptions = (
+                await env_proxy_options(url, headers)
+                if own_authorization
+                else {"headers": headers, "proxy": None, "proxy_headers": None}
+            )
+            async with ClientSession(trust_env=not own_authorization) as session:
                 response = await session.get(url, **proxy_options, **self._ssl_context_kwargs)
                 body = await read_limited_json(response, url, limit)
                 if response.status == HTTPStatus.OK:

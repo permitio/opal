@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 import typer
 from aiohttp import ClientError, ClientSession, InvalidURL, NonHttpUrlClientError
-from opal_common.http_utils import env_proxy_options, redact_url
+from opal_common.http_utils import ProxyOptions, env_proxy_options, redact_url
 from opal_common.logging_utils.errors import describe_error, describe_validation_error
 from opal_common.schemas.data import DEFAULT_DATA_TOPIC, DataSourceEntry, DataUpdate
 from opal_common.schemas.security import AccessTokenRequest, PeerType
@@ -236,7 +236,8 @@ def obtain_token(
             {"Authorization": f"bearer {master_token}", "content-type": "application/json"},
         )
         # no trust_env: it would also read ~/.netrc for the server's host, and aiohttp refuses a
-        # request with credentials from there beside the Authorization header
+        # request with credentials from there beside the Authorization header; the proxy is the
+        # one the environment gives server_url, kept for a redirect (see env_proxy_options)
         async with (
             ClientSession() as session,
             session.post(server_url, data=details, **proxy_options) as res,
@@ -267,13 +268,17 @@ async def _post_update(
 
     With a token, the session has no ``trust_env``, which would also read ``~/.netrc`` for the
     server's host and refuse the request when it has credentials there beside the Authorization
-    header. The proxy is taken from the environment, as ``trust_env`` would. Without a token,
-    ``trust_env`` sends the netrc file's credentials for the server's host, as before.
+    header. The proxy is the one the environment gives ``server_url``, as ``trust_env`` takes it,
+    and aiohttp keeps it for a redirect (see ``env_proxy_options``). Without a token,
+    ``trust_env`` sends the netrc file's credentials for the server's host, and looks the proxy
+    up for each URL, as before.
     """
     headers = {"content-type": "application/json"}
-    if token is not None:
+    if token is None:
+        proxy_options: ProxyOptions = {"headers": headers, "proxy": None, "proxy_headers": None}
+    else:
         headers["Authorization"] = f"bearer {token}"
-    proxy_options = await env_proxy_options(server_url, headers)
+        proxy_options = await env_proxy_options(server_url, headers)
     async with (
         ClientSession(trust_env=token is None) as session,
         session.post(server_url, data=update.model_dump_json(), **proxy_options) as res,

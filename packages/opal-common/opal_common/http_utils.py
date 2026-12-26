@@ -459,6 +459,13 @@ async def env_proxy_options(url: str | URL, headers: Mapping[str, str]) -> Proxy
     which goes to the proxy whole, in the request's own headers, in place of any it has.
     aiohttp 3.14 deprecates its ``proxy_auth`` parameter.
 
+    The options are those of ``url`` only, unlike ``trust_env``, which looks the proxy up for
+    each URL. aiohttp sends each redirect it follows through the proxy it was given, whatever
+    the redirect's URL, and drops the Proxy-Authorization of an http request at a redirect to
+    another origin, so that a proxy that asks for credentials refuses that request. A request
+    that may be redirected to another host follows its redirects itself, with
+    ``allow_redirects=False``, and takes the options of each URL.
+
     Args:
         url: The URL requested.
         headers: The request's own headers.

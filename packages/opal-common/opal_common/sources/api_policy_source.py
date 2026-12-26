@@ -37,6 +37,7 @@ from opal_common.utils import (
     tuple_to_dict,
 )
 from opal_server.config import PolicyBundleServerType
+from yarl import URL
 
 BundleHash = str
 #: The bundle a fetch downloaded (False when there is no new one), the hash or
@@ -47,6 +48,10 @@ FetchResult = tuple[Path | Literal[False], BundleHash | None, BundleHash | None]
 DEFAULT_MAX_BUNDLE_BYTES = 1024**3
 #: The name of the bundle's file on the bundle server.
 _BUNDLE_FILE_NAME = "bundle.tar.gz"
+#: The statuses of a redirect, which aiohttp follows.
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+#: The most redirects one request of the bundle follows.
+_MAX_REDIRECTS = 10
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
 #: Seconds the initial load waits after a failure, and after the first refusal
 #: of a bundle over a limit.
@@ -356,9 +361,9 @@ class ApiPolicySource(BasePolicySource):
 
         With a token, the session has no ``trust_env``, which would also read ``~/.netrc`` for the
         bundle server's host and refuse the request when it has credentials there beside the
-        Authorization header. The proxy is taken from the environment, as ``trust_env`` would.
-        Without a token, ``trust_env`` sends the netrc file's credentials for the server's host,
-        as before.
+        Authorization header. Each URL requested, a redirect's too, takes the proxy that the
+        environment gives it, as ``trust_env`` takes it (see ``_get_bundle``). Without a token,
+        ``trust_env`` sends the netrc file's credentials for the server's host, as before.
         """
         path = _BUNDLE_FILE_NAME
 
@@ -370,13 +375,11 @@ class ApiPolicySource(BasePolicySource):
         )
 
         full_url = _bundle_url(url, path)
-        proxy_options = await env_proxy_options(
-            full_url, {"content-type": "application/gzip", **auth_headers, **etag_headers}
-        )
+        headers = {"content-type": "application/gzip", **auth_headers, **etag_headers}
 
         async with (
             aiohttp.ClientSession(trust_env="Authorization" not in auth_headers) as session,
-            session.get(full_url, **proxy_options) as response,
+            await _get_bundle(session, full_url, headers) as response,
         ):
             _raise_if_not_found(response, full_url)
             if response.status == status.HTTP_304_NOT_MODIFIED:
@@ -506,6 +509,41 @@ def _bundle_url(url: str | None, file_name: str) -> str:
         if parts.query and parts.path.endswith(f"/{file_name}"):
             return url
     return f"{url}/{file_name}"
+
+
+async def _get_bundle(
+    session: aiohttp.ClientSession, url: str, headers: dict[str, str]
+) -> aiohttp.ClientResponse:
+    """GETs the bundle at ``url`` with ``headers``, following redirects.
+
+    With the session's ``trust_env``, aiohttp follows them, and looks the proxy up for each URL
+    itself. Without, they are followed here one at a time, with the proxy, and its credentials,
+    that the environment gives each URL (see ``env_proxy_options``): aiohttp would send every
+    redirect through the proxy given for ``url``, and drop that proxy's credentials from an http
+    request to another origin. As aiohttp does, a redirect to another origin goes without the
+    Authorization header.
+
+    Raises:
+        aiohttp.TooManyRedirects: the server redirected more than ``_MAX_REDIRECTS`` times.
+    """
+    if session.trust_env:
+        return await session.get(url, headers=headers)
+    target: str | URL = url
+    for _ in range(_MAX_REDIRECTS + 1):
+        proxy_options = await env_proxy_options(target, headers)
+        response = await session.get(target, allow_redirects=False, **proxy_options)
+        location = response.headers.get("Location")
+        if response.status not in _REDIRECT_STATUSES or location is None:
+            return response
+        response.release()
+        target = response.url.join(URL(location))
+        if target.origin() != response.url.origin():
+            headers = {
+                name: value for name, value in headers.items() if name.lower() != "authorization"
+            }
+    raise aiohttp.TooManyRedirects(
+        response.request_info, response.history, message=f"more than {_MAX_REDIRECTS} redirects"
+    )
 
 
 def _raise_if_not_found(response: aiohttp.ClientResponse, full_url: str) -> None:

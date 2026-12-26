@@ -9,7 +9,8 @@ with no traceback; publish-data-update does the same for a refused update, a
 server it cannot reach and input it cannot publish, and publishes a single
 entry given without --topic on policy_data. A request with a token carries it
 whatever ``~/.netrc`` holds for the server's host; one without a token carries
-the netrc file's credentials, as before.
+the netrc file's credentials, and takes the proxy that the environment gives each
+URL it is redirected to, as before.
 """
 
 import json
@@ -24,6 +25,16 @@ from typing import Any, override
 import pytest
 from aiohttp import encode_basic_auth
 from opal_common.cli.typer_app import get_typer_app
+from opal_common.tests.http_env_fixtures import (
+    NETRC_ENTRIES,
+    NETRC_PASSWORD,
+    NETRC_USER,
+    PROXY_AUTHORIZATION,
+    ProxiedRequest,
+    clear_proxy_env,
+    redirecting_proxy,
+    write_netrc,
+)
 from typer.testing import CliRunner, Result
 
 MASTER_TOKEN = "FAKE-MASTER-TOKEN-123"
@@ -35,13 +46,6 @@ TOO_DEEP = "[" * 1_000_000
 #: The escapes that colour text: typer colours its help where it forces a
 #: terminal, as with GITHUB_ACTIONS, FORCE_COLOR or PY_COLORS set.
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
-NETRC_USER = "netrc-user"
-NETRC_PASSWORD = "FAKE-NETRC-PASSWORD-000"
-#: The entries of a netrc file that give credentials for the local server.
-NETRC_ENTRIES = {
-    "host": f"machine 127.0.0.1 login {NETRC_USER} password {NETRC_PASSWORD}",
-    "default": f"default login {NETRC_USER} password {NETRC_PASSWORD}",
-}
 
 
 class _Server:
@@ -111,13 +115,6 @@ def unreachable_url(monkeypatch: pytest.MonkeyPatch) -> str:
     return f"http://127.0.0.1:{port}"
 
 
-def _netrc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str) -> None:
-    netrc = tmp_path / "netrc"
-    netrc.write_text(f"{line}\n")
-    netrc.chmod(0o600)
-    monkeypatch.setenv("NETRC", str(netrc))
-
-
 def _invoke(args: list[str], env: dict[str, str] | None = None, stdin: str | None = None) -> Result:
     # Wide enough that the help's columns do not cut the env var names short.
     unset = {"OPAL_MASTER_TOKEN": None, "OPAL_CLIENT_TOKEN": None, "COLUMNS": "200"}
@@ -174,7 +171,7 @@ def test_obtain_token_prompts_for_the_master_token_without_echoing_it(server: _S
 def test_obtain_token_sends_the_master_token_whatever_the_netrc_file_holds(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: _Server, entry: str
 ) -> None:
-    _netrc(monkeypatch, tmp_path, entry)
+    write_netrc(monkeypatch, tmp_path, entry)
 
     result = _obtain(server, "--master-token", MASTER_TOKEN)
 
@@ -562,7 +559,7 @@ def test_publish_without_a_client_token_sends_no_authorization(server: _Server) 
 def test_publish_sends_the_client_token_whatever_the_netrc_file_holds(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: _Server, entry: str
 ) -> None:
-    _netrc(monkeypatch, tmp_path, entry)
+    write_netrc(monkeypatch, tmp_path, entry)
 
     result = _publish(server, "--token", CLIENT_TOKEN)
 
@@ -574,12 +571,36 @@ def test_publish_sends_the_client_token_whatever_the_netrc_file_holds(
 def test_publish_without_a_client_token_sends_the_netrc_file_s_credentials(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: _Server
 ) -> None:
-    _netrc(monkeypatch, tmp_path, NETRC_ENTRIES["host"])
+    write_netrc(monkeypatch, tmp_path, NETRC_ENTRIES["host"])
 
     result = _publish(server)
 
     assert result.exit_code == 0, result.output
     assert server.authorizations == [encode_basic_auth(NETRC_USER, NETRC_PASSWORD)]
+
+
+def test_publish_without_a_client_token_follows_a_redirect_through_the_proxy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """As before: each URL takes the proxy, and its credentials, that the environment gives it.
+
+    Mutation: with the proxy options of the server's URL kept for the redirect, aiohttp dropped
+    the proxy's credentials of the http request at the other origin, and the proxy answered 407.
+    """
+    clear_proxy_env(monkeypatch)
+    write_netrc(monkeypatch, tmp_path, "")
+    redirects = {"first.example.invalid": "http://second.example.invalid/data/config"}
+    with redirecting_proxy(redirects, b'{"status": "ok"}', "application/json") as proxy:
+        monkeypatch.setenv("HTTP_PROXY", str(proxy.url))
+        result = _invoke(
+            ["publish-data-update", "--server-url", "http://first.example.invalid", *UPDATE_ARGS]
+        )
+
+    assert result.exit_code == 0, result.output
+    assert proxy.requests == [
+        ProxiedRequest("POST", "first.example.invalid", None, PROXY_AUTHORIZATION),
+        ProxiedRequest("POST", "second.example.invalid", None, PROXY_AUTHORIZATION),
+    ]
 
 
 def test_publish_still_takes_a_positional_client_token_with_a_warning(server: _Server) -> None:

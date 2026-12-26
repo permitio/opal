@@ -16,6 +16,7 @@ from aiohttp import encode_basic_auth, web
 from aiohttp.test_utils import TestServer
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
+from opal_common.tests.http_env_fixtures import clear_proxy_env, write_netrc
 from tenacity import stop_after_attempt
 
 CLIENT_ID = "configured-client"
@@ -47,23 +48,13 @@ class _TokenServer:
 
 @pytest_asyncio.fixture
 async def token_server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_TokenServer]:
-    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY"):
-        monkeypatch.delenv(name, raising=False)
-    for name in ("NO_PROXY", "no_proxy"):
-        monkeypatch.delenv(name, raising=False)
+    clear_proxy_env(monkeypatch)
     server = _TokenServer()
     await server.server.start_server()
     try:
         yield server
     finally:
         await server.server.close()
-
-
-def _netrc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str) -> None:
-    netrc = tmp_path / "netrc"
-    netrc.write_text(f"{line}\n")
-    netrc.chmod(0o600)
-    monkeypatch.setenv("NETRC", str(netrc))
 
 
 def _client(oauth_server: str, secret: str = CLIENT_SECRET) -> OpaClient:
@@ -81,7 +72,7 @@ async def test_the_token_request_carries_the_configured_credentials(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, token_server: _TokenServer
 ) -> None:
     """Also when the netrc file has other credentials for the OAuth server's host."""
-    _netrc(monkeypatch, tmp_path, "machine 127.0.0.1 login netrc-user password netrc-password")
+    write_netrc(monkeypatch, tmp_path, "machine 127.0.0.1 login netrc-user password netrc-password")
 
     token = await _get_token_once(_client(str(token_server.server.make_url("/token"))))
 
@@ -117,7 +108,7 @@ async def test_the_token_request_goes_through_the_environment_s_proxy_with_its_c
     if proxy_credentials == "url":
         proxy = proxy.with_user("proxy-user").with_password("proxy:p@ss")
     else:
-        _netrc(monkeypatch, tmp_path, "machine 127.0.0.1 login proxy-user password proxy:p@ss")
+        write_netrc(monkeypatch, tmp_path, "machine 127.0.0.1 login proxy-user password proxy:p@ss")
     monkeypatch.setenv("HTTP_PROXY", str(proxy))
 
     token = await _get_token_once(_client("http://oauth.example.invalid/token"))

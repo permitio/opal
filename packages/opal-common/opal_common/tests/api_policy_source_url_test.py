@@ -7,7 +7,8 @@ its query string at its end. Every other URL is requested as before, a query str
 signature in such a query never reaches the logs, and an AWS S3 server's signature covers the path
 and the query string requested. A request with a token carries its own Authorization header
 whatever ``~/.netrc`` holds for the server's host; one without carries the netrc file's
-credentials, as before.
+credentials, as before. Each URL requested, a redirect's too, goes through the proxy that the
+environment gives it, with that proxy's credentials, as before.
 """
 
 import io
@@ -26,6 +27,16 @@ from fastapi.exceptions import HTTPException
 from opal_common import utils
 from opal_common.http_utils import UnexpectedStatusError
 from opal_common.sources.api_policy_source import ApiPolicySource
+from opal_common.tests.http_env_fixtures import (
+    NETRC_ENTRIES,
+    NETRC_PASSWORD,
+    NETRC_USER,
+    PROXY_AUTHORIZATION,
+    ProxiedRequest,
+    clear_proxy_env,
+    redirecting_proxy,
+    write_netrc,
+)
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_common.utils import build_aws_rest_auth_headers
 from opal_server.config import PolicyBundleServerType
@@ -60,6 +71,13 @@ S3_PRESIGNED_PARAMS = {
 SECRETS = ("FAKE+SAS", "FAKE%2BSAS", "FAKEKEYID", "FAKE-SESSION-TOKEN", "FAKE-S3-SIGNATURE")
 
 
+@pytest.fixture(autouse=True)
+def _own_http_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """No proxy and an empty netrc file, whatever the machine running the tests has."""
+    clear_proxy_env(monkeypatch)
+    write_netrc(monkeypatch, tmp_path, "")
+
+
 def _bundle() -> bytes:
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w:gz") as tar:
@@ -84,11 +102,15 @@ class _Request:
 
 @dataclass
 class _BundleServer:
-    """Answers every path with ``status`` and ``body``, and records each request."""
+    """Answers every path with ``status`` and ``body``, and records each request.
+
+    With ``redirect_to``, it answers with a redirect to that URL instead.
+    """
 
     status: int = 200
     body: bytes = field(default_factory=_bundle)
     requests: list[_Request] = field(default_factory=list)
+    redirect_to: str | None = None
 
     async def handle(self, request: web.Request) -> web.Response:
         self.requests.append(
@@ -99,6 +121,8 @@ class _BundleServer:
                 request.headers.get("Authorization"),
             )
         )
+        if self.redirect_to is not None:
+            return web.Response(status=302, headers={"Location": self.redirect_to})
         return web.Response(status=self.status, body=self.body)
 
     @asynccontextmanager
@@ -119,10 +143,11 @@ class _BundleServer:
             await server.close()
 
 
-def _source(url: str, tmp_path: Path) -> ApiPolicySource:
+def _source(url: str, tmp_path: Path, token: str | None = None) -> ApiPolicySource:
     return ApiPolicySource(
         url,
         str(tmp_path / "clone"),
+        token=token,
         bundle_server_type=PolicyBundleServerType.HTTP,
         policy_bundle_path=str(tmp_path / "bundle.tar.gz"),
     )
@@ -364,22 +389,6 @@ def test_the_query_an_s3_signature_covers_is_in_aws_canonical_form(
     assert utils._aws_canonical_query(query) == canonical
 
 
-NETRC_USER = "netrc-user"
-NETRC_PASSWORD = "FAKE-NETRC-PASSWORD-000"
-#: The entries of a netrc file that give credentials for the local bundle server.
-NETRC_ENTRIES = {
-    "host": f"machine 127.0.0.1 login {NETRC_USER} password {NETRC_PASSWORD}",
-    "default": f"default login {NETRC_USER} password {NETRC_PASSWORD}",
-}
-
-
-def _netrc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str) -> None:
-    netrc = tmp_path / "netrc"
-    netrc.write_text(f"{line}\n")
-    netrc.chmod(0o600)
-    monkeypatch.setenv("NETRC", str(netrc))
-
-
 async def _fetched_by(make_source: Callable[[str], ApiPolicySource]) -> _Request:
     """The request a source ``make_source`` makes for a local bundle server's URL sends."""
     server = _BundleServer()
@@ -410,7 +419,7 @@ async def test_a_request_with_a_token_carries_it_whatever_the_netrc_file_holds(
     server_type: PolicyBundleServerType,
     scheme: str,
 ) -> None:
-    _netrc(monkeypatch, tmp_path, entry)
+    write_netrc(monkeypatch, tmp_path, entry)
 
     request = await _fetched_by(
         lambda url: ApiPolicySource(
@@ -432,8 +441,117 @@ async def test_a_request_with_a_token_carries_it_whatever_the_netrc_file_holds(
 async def test_a_request_without_a_token_carries_the_netrc_file_s_credentials(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _netrc(monkeypatch, tmp_path, NETRC_ENTRIES["host"])
+    write_netrc(monkeypatch, tmp_path, NETRC_ENTRIES["host"])
 
     request = await _fetched_by(lambda url: _source(url, tmp_path))
 
     assert request.authorization == encode_basic_auth(NETRC_USER, NETRC_PASSWORD)
+
+
+FIRST_HOST = "first.example.invalid"
+SECOND_HOST = "second.example.invalid"
+BUNDLE_TOKEN = "FAKE-BUNDLE-TOKEN-000"
+#: A fetch with a token, whose session has no trust_env, and one without.
+WITH_AND_WITHOUT_A_TOKEN = pytest.mark.parametrize(
+    "token", [None, BUNDLE_TOKEN], ids=["without-a-token", "with-a-token"]
+)
+
+
+@pytest.mark.asyncio
+@WITH_AND_WITHOUT_A_TOKEN
+async def test_a_redirect_to_another_origin_goes_through_the_proxy_with_its_credentials(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, token: str | None
+) -> None:
+    """As before: each URL takes the proxy, and its credentials, that the environment gives it.
+
+    The token goes to the bundle server's origin only, as aiohttp sends an Authorization header.
+
+    Mutation: with the proxy options of the first URL kept for the redirect, aiohttp dropped the
+    proxy's credentials of an http request at the other origin, and the proxy answered 407.
+    """
+    with redirecting_proxy({FIRST_HOST: f"http://{SECOND_HOST}/bundle.tar.gz"}, _bundle()) as proxy:
+        monkeypatch.setenv("HTTP_PROXY", str(proxy.url))
+        source = _source(f"http://{FIRST_HOST}/policies", tmp_path, token)
+        downloaded, _previous, _current = await source.fetch_policy_bundle_from_api_source(
+            source.remote_source_url, source.token
+        )
+
+    assert downloaded, "the bundle was not downloaded"
+    authorization = None if token is None else f"Bearer {token}"
+    assert proxy.requests == [
+        ProxiedRequest("GET", FIRST_HOST, authorization, PROXY_AUTHORIZATION),
+        ProxiedRequest("GET", SECOND_HOST, None, PROXY_AUTHORIZATION),
+    ]
+
+
+@pytest.mark.asyncio
+@WITH_AND_WITHOUT_A_TOKEN
+async def test_a_redirect_to_a_host_no_proxy_names_goes_to_it_directly(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, token: str | None
+) -> None:
+    """As before: NO_PROXY is read for each URL requested.
+
+    Mutation: with the proxy of the first URL kept for the redirect, the proxy got the second
+    request too.
+    """
+    server = _BundleServer()
+    async with server.serving() as test_server:
+        direct = str(test_server.make_url("/policies/bundle.tar.gz"))
+        with redirecting_proxy({FIRST_HOST: direct}, b"not the bundle") as proxy:
+            monkeypatch.setenv("HTTP_PROXY", str(proxy.url))
+            monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+            source = _source(f"http://{FIRST_HOST}/policies", tmp_path, token)
+            downloaded, _previous, _current = await source.fetch_policy_bundle_from_api_source(
+                source.remote_source_url, source.token
+            )
+
+    assert downloaded, "the bundle was not downloaded"
+    assert [request.host for request in proxy.requests] == [FIRST_HOST]
+    assert [(request.path, request.authorization) for request in server.requests] == [
+        ("/policies/bundle.tar.gz", None)
+    ]
+
+
+@pytest.mark.asyncio
+@WITH_AND_WITHOUT_A_TOKEN
+async def test_a_redirect_from_a_host_no_proxy_names_goes_through_the_proxy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, token: str | None
+) -> None:
+    """As before: the redirect from a bundle server reached directly takes the proxy it needs.
+
+    Mutation: with the proxy options of the first URL, none, kept for the redirect, the second
+    request went directly to a host that does not resolve.
+    """
+    server = _BundleServer(redirect_to=f"http://{SECOND_HOST}/bundle.tar.gz")
+    async with server.serving() as test_server:
+        with redirecting_proxy({}, _bundle()) as proxy:
+            monkeypatch.setenv("HTTP_PROXY", str(proxy.url))
+            monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+            source = _source(str(test_server.make_url("/policies")), tmp_path, token)
+            downloaded, _previous, _current = await source.fetch_policy_bundle_from_api_source(
+                source.remote_source_url, source.token
+            )
+
+    assert downloaded, "the bundle was not downloaded"
+    authorization = None if token is None else f"Bearer {token}"
+    assert [(request.path, request.authorization) for request in server.requests] == [
+        ("/policies/bundle.tar.gz", authorization)
+    ]
+    assert proxy.requests == [ProxiedRequest("GET", SECOND_HOST, None, PROXY_AUTHORIZATION)]
+
+
+@pytest.mark.asyncio
+@WITH_AND_WITHOUT_A_TOKEN
+async def test_a_bundle_server_that_keeps_redirecting_is_given_up_on(
+    tmp_path: Path, token: str | None
+) -> None:
+    """As aiohttp gives up on it: the fetch fails, and the next check asks again."""
+    server = _BundleServer()
+    async with server.serving() as test_server:
+        server.redirect_to = str(test_server.make_url("/policies/bundle.tar.gz"))
+        source = _source(str(test_server.make_url("/policies")), tmp_path, token)
+        with pytest.raises(aiohttp.TooManyRedirects):
+            await source.fetch_policy_bundle_from_api_source(source.remote_source_url, source.token)
+
+    authorization = None if token is None else f"Bearer {token}"
+    assert {request.authorization for request in server.requests} == {authorization}

@@ -18,6 +18,7 @@ import pytest
 from aiohttp import encode_basic_auth
 from opal_common import http_utils
 from opal_common.http_utils import ProxyOptions, env_proxy_options
+from opal_common.tests.http_env_fixtures import clear_proxy_env, write_netrc
 from yarl import URL
 
 PROXY = URL("http://proxy.example.invalid:3128")
@@ -34,14 +35,8 @@ CREDENTIALS = pytest.mark.parametrize(
 @pytest.fixture(autouse=True)
 def netrc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """An empty netrc file, and no proxy in the environment."""
-    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
-        monkeypatch.delenv(name, raising=False)
-        monkeypatch.delenv(name.lower(), raising=False)
-    path = tmp_path / "netrc"
-    path.write_text("")
-    path.chmod(0o600)
-    monkeypatch.setenv("NETRC", str(path))
-    return path
+    clear_proxy_env(monkeypatch)
+    return write_netrc(monkeypatch, tmp_path, "")
 
 
 def _holds(netrc: Path, entry: str) -> None:
