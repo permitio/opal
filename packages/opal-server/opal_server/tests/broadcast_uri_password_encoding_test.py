@@ -339,6 +339,35 @@ def test_a_rediss_uri_that_turns_verification_off_gets_a_warning(
 
 
 @pytest.mark.parametrize(
+    ("query", "first", "verification_off"),
+    [
+        ("ssl_cert_reqs=required&ssl_cert_reqs=none", "required", False),
+        ("ssl_cert_reqs=none&ssl_cert_reqs=required", "none", True),
+        ("ssl_cert_reqs=&ssl_cert_reqs=required&ssl_cert_reqs=none", "required", False),
+    ],
+    ids=["verifying-first", "not-verifying-first", "blank-first"],
+)
+def test_a_repeated_tls_option_keeps_its_first_value_as_redis_py_did(
+    captured_warnings: list[Record], *, query: str, first: str, verification_off: bool
+) -> None:
+    """0.10.0's redis-py used the first value of a repeated option; the backend takes the last.
+
+    The values after the first that is not blank are dropped, with a warning that names the
+    option, and only the first tells whether verification is off.
+    """
+    uri = redis_uri_for_the_broadcaster(f"rediss://redis:6380?{query}")
+
+    assert uri == f"rediss://redis:6380?ssl_cert_reqs={first}"
+    assert connection_options(uri)["ssl_cert_reqs"] == first
+    warnings = [str(r["message"]) for r in captured_warnings if r["level"].name == "WARNING"]
+    [repeated] = [warning for warning in warnings if "have no effect" in warning]
+    assert "the server ignores them: ssl_cert_reqs (each value after the first)." in repeated
+    off = [warning for warning in warnings if "turns TLS verification off" in warning]
+    assert len(off) == int(verification_off)
+    assert len(warnings) == 1 + len(off)
+
+
+@pytest.mark.parametrize(
     "uri",
     [
         "redis://redis:6379/0?socket_timeout=5",

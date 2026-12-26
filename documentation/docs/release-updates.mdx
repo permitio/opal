@@ -79,7 +79,8 @@ setting must change at once.
   `ssl_check_hostname` and `ssl_keyfile` of a `rediss://` URI have an effect. The server drops
   the rest, with a warning that names them, and still starts: options such as `socket_timeout`
   or `max_connections`, an option without a value (such as `ssl_cert_reqs=`), which 0.10.0
-  ignored, and the other TLS options that 0.10.0 handed to redis-py (`ssl_ca_path`,
+  ignored, the values after the first of a TLS option given more than once, which 0.10.0
+  ignored too, and the other TLS options that 0.10.0 handed to redis-py (`ssl_ca_path`,
   `ssl_ca_data`, `ssl_password`, `ssl_min_version`, `ssl_ciphers`). Give a private CA in
   `ssl_ca_certs`, as a file, and a client key that needs no password, or TLS with Redis fails;
   the TLS versions and ciphers are Python's defaults. The `ssl_*` options take fewer spellings:

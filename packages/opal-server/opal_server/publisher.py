@@ -81,8 +81,10 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
     it authenticates, or what a pub/sub channel delivers. The TLS options of redis-py that the
     backend does not take (``ssl_ca_path``, ``ssl_password`` and others) are dropped with a
     warning of their own, which names the options the backend takes: without them TLS can fail.
-    A ``rediss://`` URI that turns TLS verification off gets a warning too. Other URIs are
-    returned as they are.
+    A TLS option given more than once keeps its first value that is not blank, which redis-py
+    used (the backend would take the last), and the warning of options without effect names the
+    option. A ``rediss://`` URI whose first values turn TLS verification off gets a warning too.
+    Other URIs are returned as they are.
 
     Args:
         uri: The broadcast URI.
@@ -96,7 +98,7 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
     options = parse_qsl(parts.query, keep_blank_values=True)
     netloc, moved = _redis_netloc_for_the_broadcaster(parts.netloc, options)
     taken = _REDIS_URI_OPTIONS if parts.scheme == "rediss" else frozenset()
-    kept = [(name, value) for name, value in options if name in taken and value]
+    kept, repeated = _first_values(options, taken)
     if parts.scheme == "rediss" and any(
         (name == "ssl_cert_reqs" and value.lower() == "none")
         or (name == "ssl_check_hostname" and value.lower() in _FALSE)
@@ -107,7 +109,7 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
             "ssl_check_hostname): the broadcaster does not verify that it talks to the "
             "Redis the URI names"
         )
-    _warn_on_dropped_redis_options(parts.scheme, options, kept, moved)
+    _warn_on_dropped_redis_options(parts.scheme, options, kept, moved, repeated)
     query = parts.query if len(kept) == len(options) else urlencode(kept)
     if (netloc, query) == (parts.netloc, parts.query):
         return uri
@@ -143,16 +145,42 @@ def _first_value(options: list[tuple[str, str]], name: str) -> str:
     return next((value for option, value in options if option == name and value), "")
 
 
+def _first_values(
+    options: list[tuple[str, str]], taken: frozenset[str]
+) -> tuple[list[tuple[str, str]], set[str]]:
+    """The first value that is not blank of each option in ``taken``, and those with more.
+
+    redis-py, in OPAL 0.10.0, used the first value of an option given more than once. The
+    backend reads the query into a dict, so it would take the last.
+
+    Returns:
+        The options with their first value, in the order they come, and the names of those
+        that have more values that are not blank.
+    """
+    kept: dict[str, str] = {}
+    repeated: set[str] = set()
+    for name, value in options:
+        if name not in taken or not value:
+            continue
+        if name in kept:
+            repeated.add(name)
+        else:
+            kept[name] = value
+    return list(kept.items()), repeated
+
+
 def _warn_on_dropped_redis_options(
     scheme: str,
     options: list[tuple[str, str]],
     kept: list[tuple[str, str]],
     moved: set[str],
+    repeated: set[str],
 ) -> None:
     """Warn, naming them, about the query options neither ``kept`` nor ``moved``.
 
     A TLS option of a ``rediss://`` URI that had a value, which redis-py used, gets a warning of
-    its own, which names the TLS options the backend takes.
+    its own, which names the TLS options the backend takes. The options ``repeated`` are named
+    with the options without effect: their values after the first one are dropped.
     """
     dropped = {name for name, _ in options} - {name for name, _ in kept} - moved
     tls = sorted(
@@ -160,7 +188,9 @@ def _warn_on_dropped_redis_options(
         for name in dropped
         if scheme == "rediss" and name.startswith("ssl_") and _first_value(options, name)
     )
-    if others := sorted(dropped.difference(tls)):
+    others = sorted(dropped.difference(tls))
+    others += [f"{name} (each value after the first)" for name in sorted(repeated)]
+    if others:
         logger.warning(
             "OPAL_BROADCAST_URI has Redis options that have no effect since OPAL 0.10.1, and "
             "the server ignores them: {names}. Remove them from the URI.",
