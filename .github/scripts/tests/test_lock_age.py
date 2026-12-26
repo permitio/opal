@@ -18,18 +18,25 @@ YOUNG = "2026-12-22T00:00:00Z"
 
 
 def release(name: str, version: str, *uploads: str | None) -> str:
-    """A release of uv.lock from PyPI, with an sdist and a wheel for each upload time after it."""
+    """A release of uv.lock from PyPI: an sdist, then a wheel for each upload time after it.
 
-    def file(kind: str, upload: str | None) -> str:
+    Each wheel has a URL of its own, by its place, so a release with one more upload time holds
+    the same files and one more.
+    """
+
+    def file(filename: str, upload: str | None) -> str:
         when = f', upload-time = "{upload}"' if upload is not None else ""
-        return f'{{ url = "https://files.example/{name}-{version}.{kind}", size = 1{when} }}'
+        return f'{{ url = "https://files.example/{filename}", size = 1{when} }}'
 
     sdist, *wheels = uploads
-    wheel_lines = "".join(f"    {file('whl', upload)},\n" for upload in wheels)
+    wheel_lines = "".join(
+        f"    {file(f'{name}-{version}-{place}.whl', upload)},\n"
+        for place, upload in enumerate(wheels)
+    )
     return (
         f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
         'source = { registry = "https://pypi.org/simple" }\n'
-        f"sdist = {file('tar.gz', sdist)}\n"
+        f"sdist = {file(f'{name}-{version}.tar.gz', sdist)}\n"
         f"wheels = [\n{wheel_lines}]\n\n"
     )
 
@@ -75,7 +82,9 @@ def test_releases_older_than_the_cooldown_pass(lock_age: LockAge) -> None:
     result = lock_age.run(release("anyio", "4.14.2", OLD, OLD))
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout == "lock_age: 1 releases added, each older than its cutoff\n"
+    assert result.stdout == (
+        "lock_age: 1 releases added or given new files, each older than its cutoff\n"
+    )
 
 
 def test_a_release_with_a_file_younger_than_the_cooldown_fails(lock_age: LockAge) -> None:
@@ -90,8 +99,8 @@ def test_a_release_with_a_file_younger_than_the_cooldown_fails(lock_age: LockAge
     assert "exclude-newer-package" in result.stdout.splitlines()[-1]
 
 
-def test_only_the_releases_the_lock_adds_are_checked(lock_age: LockAge) -> None:
-    """A release the base already holds was checked when it came in."""
+def test_a_release_the_base_holds_with_the_same_files_is_not_checked(lock_age: LockAge) -> None:
+    """Its files were checked when they came in."""
     young = release("starlette", "1.11.0", YOUNG, YOUNG)
     lock_age.base(young)
 
@@ -99,6 +108,46 @@ def test_only_the_releases_the_lock_adds_are_checked(lock_age: LockAge) -> None:
 
     assert result.returncode == 0, result.stdout
     assert "1 releases added" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("upload", "problem"),
+    [
+        pytest.param(
+            YOUNG,
+            "lock_age: starlette 1.11.0: a file was uploaded 2026-12-22T00:00:00+00:00, after the "
+            "cutoff 2026-12-18T12:00:00+00:00\n",
+            id="a young file",
+        ),
+        pytest.param(
+            None,
+            "lock_age: starlette 1.11.0: uv.lock has no upload time for 1 of its files, such as "
+            "https://files.example/starlette-1.11.0-1.whl, so its age is not known\n",
+            id="a file without an upload time",
+        ),
+    ],
+)
+def test_a_file_the_lock_adds_to_a_release_the_base_holds_is_checked(
+    lock_age: LockAge, upload: str | None, problem: str
+) -> None:
+    """PyPI takes new files for a release it has, such as a wheel for a newer Python."""
+    lock_age.base(release("starlette", "1.11.0", OLD, OLD))
+
+    result = lock_age.run(release("starlette", "1.11.0", OLD, OLD, upload))
+
+    assert result.returncode == 1, result.stdout
+    assert problem in result.stdout
+
+
+def test_an_old_file_the_lock_adds_to_a_release_the_base_holds_passes(lock_age: LockAge) -> None:
+    lock_age.base(release("starlette", "1.11.0", OLD))
+
+    result = lock_age.run(release("starlette", "1.11.0", OLD, OLD))
+
+    assert result.returncode == 0, result.stdout
+    assert result.stdout == (
+        "lock_age: 1 releases added or given new files, each older than its cutoff\n"
+    )
 
 
 def test_a_new_version_of_a_locked_package_is_checked(lock_age: LockAge) -> None:
@@ -238,4 +287,6 @@ def test_the_repository_sets_a_cooldown_it_can_read() -> None:
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout == "lock_age: 0 releases added, each older than its cutoff\n"
+    assert result.stdout == (
+        "lock_age: 0 releases added or given new files, each older than its cutoff\n"
+    )

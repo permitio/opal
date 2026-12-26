@@ -165,9 +165,10 @@ prek run --all-files
 
 uv resolves only releases that are at least 7 days old (`exclude-newer` in the root
 `pyproject.toml`), and CI holds a pull request to the same: `.github/scripts/lock_age.py` fails it
-when a release it adds to `uv.lock` has a file uploaded within the cooldown, however the lock was
-written. To take a security fix sooner, give its package a later limit there: a time
-just after the fix was uploaded to PyPI, so that no later release comes with it:
+when a file it adds to `uv.lock`, of a new release or of one the lock already holds, was uploaded
+within the cooldown, however the lock was written. To take a security fix sooner, give its package
+a later limit there: a time just after the fix was uploaded to PyPI, so that no later release comes
+with it:
 ```toml
 [tool.uv]
 exclude-newer = "7 days"

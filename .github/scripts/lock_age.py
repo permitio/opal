@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Check that every release a change adds to uv.lock is older than the cooldown.
+"""Check that every release and file a change adds to uv.lock is older than the cooldown.
 
-``lock_age.py [--now TIME] [--pyproject FILE] <base uv.lock> <uv.lock>`` reads the releases that
-the second lock holds and the first does not, from a package index, and fails when a file of one
-was uploaded after the cutoff that pyproject.toml's ``[tool.uv]`` sets: ``exclude-newer``, unless
-``exclude-newer-package`` gives the package a cutoff of its own, or ``false`` for none. A cutoff is
-one of these forms of uv's:
+``lock_age.py [--now TIME] [--pyproject FILE] <base uv.lock> <uv.lock>`` reads what the second lock
+takes from a package index and the first does not: the releases the first does not hold, and the
+files the second adds to a release the first holds, as PyPI takes new files for a release it has.
+It fails when one of those files was uploaded after the cutoff that pyproject.toml's ``[tool.uv]``
+sets: ``exclude-newer``, unless ``exclude-newer-package`` gives the package a cutoff of its own, or
+``false`` for none. A cutoff is one of these forms of uv's:
 
 - an RFC 3339 time, such as ``2026-12-18T12:00:00Z``;
 - a date, such as ``2026-12-18``, read as the start of that day in UTC: uv reads it as the end of
@@ -24,9 +25,9 @@ that holds a younger file when the lock records the same settings, as a hand edi
 can leave it. A security fix that cannot wait gets a dated entry under ``exclude-newer-package``,
 with the reason in a comment, removed once the cooldown has passed.
 
-``--now`` sets the current time, for tests. Exit codes: 0 when every release added is older than
-its cutoff; 1 when one is younger, or a file of one has no upload time; 2 when a file cannot be
-read or a cutoff is not one of the forms above.
+``--now`` sets the current time, for tests. Exit codes: 0 when every file added is older than its
+cutoff; 1 when one is younger, or has no upload time; 2 when a lock or pyproject.toml cannot be
+read, or a cutoff is not one of the forms above.
 """
 
 import argparse
@@ -164,6 +165,28 @@ def releases(lock: Path) -> dict[tuple[str, str], Release]:
     return found
 
 
+def additions(
+    before: dict[tuple[str, str], Release], after: dict[tuple[str, str], Release]
+) -> list[Release]:
+    """What the second lock adds: each release the first lacks, and new files of the others.
+
+    PyPI takes new files for a release it has, such as a wheel for a newer Python, so a release
+    both locks hold comes back with only the files whose url the first lock does not list for it,
+    and is left out when there are none.
+    """
+    added: list[Release] = []
+    for key, release in sorted(after.items()):
+        known = before.get(key)
+        if known is None:
+            added.append(release)
+            continue
+        listed = {url for url, _ in known.uploads}
+        new = tuple((url, uploaded) for url, uploaded in release.uploads if url not in listed)
+        if new:
+            added.append(Release(release.name, release.version, new))
+    return added
+
+
 def problems(
     added: list[Release],
     default: datetime | None,
@@ -209,7 +232,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, KeyError, tomllib.TOMLDecodeError) as error:
         sys.stderr.write(f"lock_age: {error}\n")
         return 2
-    added = [release for key, release in sorted(after.items()) if key not in before]
+    added = additions(before, after)
     found = problems(added, default, per_package)
     for line in found:
         sys.stdout.write(f"lock_age: {line}\n")
@@ -220,7 +243,9 @@ def main(argv: list[str] | None = None) -> int:
             "exclude-newer-package, with the reason\n"
         )
         return 1
-    sys.stdout.write(f"lock_age: {len(added)} releases added, each older than its cutoff\n")
+    sys.stdout.write(
+        f"lock_age: {len(added)} releases added or given new files, each older than its cutoff\n"
+    )
     return 0
 
 
