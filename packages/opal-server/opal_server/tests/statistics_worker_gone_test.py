@@ -168,7 +168,11 @@ class _Worker:
         return record.rpc_id
 
     async def keepalive_round(self) -> None:
-        """What the worker's keepalive task does every half of the timeout."""
+        """Drop the workers not heard from by now, and send this worker's keepalive.
+
+        The keepalive task's round (``OpalStatistics._keepalive_round``) as it runs on
+        time, without its checks for a round that runs late.
+        """
         await self.stats._expire_old_servers()
         keepalive = ServerKeepalive(worker_id=self.stats._worker_id)
         await self.endpoint.publish([KEEPALIVE], keepalive.model_dump())
