@@ -156,20 +156,8 @@ async def test_encryption_keys_made_by_ssh_keygen(
     )
 
 
-@pytest.mark.asyncio
-async def test_encryption_keys_PKCS1_format_with_passphrase_hardcoded_keys(  # noqa: N802  # PKCS1 is the format's name
-    tmp_path: Path,
-) -> None:
-    """These hardcoded keys are for test purposes only - NEVER use them!!!!"""
-    logger.info("TEST: test_encryption_keys_PKCS1_format_with_passphrase_hardcoded_keys")
-
-    # creates the keys under temp paths that are auto-deleted after the test
-    private_key_filename = tmp_path / KEY_FILENAME
-    public_key_filename = Path(f"{private_key_filename}.pub")
-
-    await asyncio.to_thread(
-        private_key_filename.write_text,
-        """
+# Encrypted with PASSPHRASE. These hardcoded keys are for test purposes only - NEVER use them!
+_PKCS1_PRIVATE_KEY = """
 -----BEGIN RSA PRIVATE KEY-----
 Proc-Type: 4,ENCRYPTED
 DEK-Info: AES-128-CBC,76065A0C88ABA1D6B5B812ED6BE346B5
@@ -223,12 +211,9 @@ p+vpqaafIUp9U0bbrgq0IBh3utqren36yrfLvSI74F4WIDJsRvxxyPj29U16zia6
 OJ43JAiQTN3dy/yI0BmtciNtR/C0ZeJqfuN4QL57/GEKo5Pt1mR64/UySIGiyf64
 vY9r3DyoT74c0NpmsqEuH5Og4bhGlKFbRBtAyntt4BsmATiJVhxjCqzL5dgz5rxw
 czAmf7lN7G5Qii/Z3q9Msp+r+elmf5hOcBxrBKo+K0J7bWJHb+rT7T+ywQe2veu/
------END RSA PRIVATE KEY-----""",
-    )
+-----END RSA PRIVATE KEY-----"""
 
-    await asyncio.to_thread(
-        public_key_filename.write_text,
-        """
+_PKCS1_PUBLIC_KEY = """
 -----BEGIN RSA PUBLIC KEY-----
 MIICCgKCAgEAoTtleKwCPQ4kUGAAk4uDnjZStr/LbzFaYTPrfFWbRmEFzVoWREST
 STesIuoTgdLLiDY0wksC6IZ/wlvVvxbuRG4PljUPiOvfHTDI2giC7JoH40b0HNI+
@@ -242,33 +227,9 @@ JgN5LRWeo+H17t7bnO/Ot6qmmp7ZN3dc3QBlsy09cCdQ4l4YWEa3VO6dXnIdoe/c
 THdYobue6ft5E7d7Eez4is6++d8SuboxJMmzbDK9U++GoJVARk2FqUpXTqHSIqKt
 y8eFhYJfV0a59E5TasHlIT/HLcdlvISQ0/lBoPOwtKDbFuZvqQwWKEsCAwEAAQ==
 -----END RSA PUBLIC KEY-----
-    """,
-    )
+    """
 
-    await verify_crypto_keys(
-        private_key_filename=private_key_filename,
-        public_key_filename=public_key_filename,
-        private_key_format=EncryptionKeyFormat.pem,
-        public_key_format=EncryptionKeyFormat.pem,
-        algorithm=JWTAlgorithm.RS256,
-        passphrase=PASSPHRASE,
-    )
-
-
-@pytest.mark.asyncio
-async def test_encryption_keys_X509_SPKI_format_with_passphrase_hardcoded_keys(  # noqa: N802  # X509 SPKI is the format's name
-    tmp_path: Path,
-) -> None:
-    """These hardcoded keys are for test purposes only - NEVER use them!!!!"""
-    logger.info("TEST: test_encryption_keys_X509_SPKI_format_with_passphrase_hardcoded_keys")
-
-    # creates the keys under temp paths that are auto-deleted after the test
-    private_key_filename = tmp_path / KEY_FILENAME
-    public_key_filename = Path(f"{private_key_filename}.pub")
-
-    await asyncio.to_thread(
-        private_key_filename.write_text,
-        """
+_X509_SPKI_PRIVATE_KEY = """
 -----BEGIN RSA PRIVATE KEY-----
 Proc-Type: 4,ENCRYPTED
 DEK-Info: AES-128-CBC,B0E9701EF36B6D18081BE93E446F7DAC
@@ -322,12 +283,9 @@ u91vpxZS2L1x7x55zBC/dHrhcMDfTvGpwvLCjfPLShIY75z3+g0WQG6mXZu4Z9XO
 JlYxbp5A0VhMmfeJ7Ng+MIPK+VK2iWAdt63YMhp6mfKXacUqVbaW2kM2cB19lXRh
 XrPeZ4mSTOQ2LrXyg0g247Bs7jpWfsBvKkPCGBEKQC+EqD8m4143/+ZzSZWNkOkh
 xTZJsCm2wH919tCVsuoXLUIuRzSWu/F8bRv6l7z5mMTYnWzyqP1+lWBs20A766WV
------END RSA PRIVATE KEY-----""",
-    )
+-----END RSA PRIVATE KEY-----"""
 
-    await asyncio.to_thread(
-        public_key_filename.write_text,
-        """
+_X509_SPKI_PUBLIC_KEY = """
 -----BEGIN PUBLIC KEY-----
 MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEA3dPvy1zGdxMRf06+KYbk
 /OW73J8t1eX4Nb3E5w5GV6gdt1KKFMD7WOy9wPFNUS1k9o7WhW1giQGSIE1NuShH
@@ -342,8 +300,27 @@ GKe4LpzupEUoDz4UnfgPUsOORe4p49NHm07S3KCouZOAslMAJDqe2qyyPhDnUaTG
 0OAmlqa412uGUhmxYbKgyPNALED/9WksFEWDDqt+bq6zwYActCW2203gCRsTbSX9
 wo0Src+YUGAdjomgzrt/6CECAwEAAQ==
 -----END PUBLIC KEY-----
-    """,
-    )
+    """
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("private_key", "public_key"),
+    [
+        pytest.param(_PKCS1_PRIVATE_KEY, _PKCS1_PUBLIC_KEY, id="PKCS1_format_with_passphrase"),
+        pytest.param(
+            _X509_SPKI_PRIVATE_KEY, _X509_SPKI_PUBLIC_KEY, id="X509_SPKI_format_with_passphrase"
+        ),
+    ],
+)
+async def test_encryption_keys_with_passphrase_hardcoded_keys(
+    tmp_path: Path, private_key: str, public_key: str
+) -> None:
+    """These hardcoded keys are for test purposes only - NEVER use them!!!!"""
+    private_key_filename = tmp_path / KEY_FILENAME
+    public_key_filename = Path(f"{private_key_filename}.pub")
+    await asyncio.to_thread(private_key_filename.write_text, private_key)
+    await asyncio.to_thread(public_key_filename.write_text, public_key)
 
     await verify_crypto_keys(
         private_key_filename=private_key_filename,
