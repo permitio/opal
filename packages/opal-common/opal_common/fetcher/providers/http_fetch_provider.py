@@ -5,6 +5,8 @@ import json
 import socket
 import ssl
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
 from enum import Enum
 from http import HTTPStatus
 from types import TracebackType  # noqa: TC003  # inspect.signature evaluates signatures at runtime
@@ -123,6 +125,43 @@ def _connect_check(
                 raise FetchTargetRefusedError(refusal)
 
     return trace
+
+
+def _sendable(value: str | None) -> str | None:
+    """A validator as a request can send it back: none for one that is empty or not ASCII.
+
+    httpx sends only ASCII header values, and an empty one validates nothing.
+    """
+    if value is None or value == "" or not value.isascii():
+        return None
+    return value
+
+
+def _http_date(value: str | None) -> datetime | None:
+    """The time an HTTP date says, or None for one that is missing or cannot be read."""
+    if value is None:
+        return None
+    try:
+        when = parsedate_to_datetime(value)
+    except ValueError:
+        return None
+    # an HTTP date is in GMT: one without a time zone cannot be compared with another
+    return when if when.tzinfo is not None else None
+
+
+def _received_validators(headers: Mapping[str, str]) -> CacheValidators:
+    """The validators in a response's ``headers`` that a later request can send back.
+
+    A Last-Modified only when the response's Date is at least a second later: until then the
+    data may change again within that second, under the same Last-Modified, and a 304 to it
+    would keep the older data (RFC 9110, section 8.8.2.2).
+    """
+    last_modified = _sendable(headers.get("Last-Modified"))
+    modified_at = _http_date(last_modified)
+    date = _http_date(headers.get("Date"))
+    if modified_at is None or date is None or date - modified_at < timedelta(seconds=1):
+        last_modified = None
+    return CacheValidators(etag=_sendable(headers.get("ETag")), last_modified=last_modified)
 
 
 class HttpMethods(Enum):
@@ -485,9 +524,7 @@ class HttpFetchProvider(BaseFetchProvider):
         self, response: ClientResponse | httpx.Response
     ) -> ValidatedData | NotModified:
         """The data of a conditional fetch with its validators, or NotModified for a 304."""
-        received = CacheValidators(
-            etag=response.headers.get("ETag"), last_modified=response.headers.get("Last-Modified")
-        )
+        received = _received_validators(response.headers)
         status = response.status if isinstance(response, ClientResponse) else response.status_code
         sent = self._validators_to_send
         if not self._sent_validators or sent is None or status != HTTPStatus.NOT_MODIFIED:

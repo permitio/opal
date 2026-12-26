@@ -26,16 +26,22 @@ from tenacity import stop_after_attempt
 DATA = {"alice": {"role": "admin"}}
 ETAG = '"v1"'
 LAST_MODIFIED = "Thu, 24 Dec 2026 10:00:00 GMT"
+# later than LAST_MODIFIED, so that the source's data cannot have changed in its second since
+DATE = "Thu, 24 Dec 2026 10:00:05 GMT"
 VALIDATORS = CacheValidators(etag=ETAG, last_modified=LAST_MODIFIED)
 CONDITIONAL_HEADERS = ("If-None-Match", "If-Modified-Since")
 
 
 class Source:
-    """Serves DATA with an ETag and a Last-Modified, and 304 to a request with its ETag."""
+    """Serves DATA with an ETag and a Last-Modified, and 304 to a request with its ETag.
+
+    /start redirects to /data.
+    """
 
     def __init__(self) -> None:
         self.received: list[dict[str, str | None]] = []
         self.etag = ETAG
+        self.date = DATE
         self.validators_on_304 = True
         self.always_304 = False
         self.redirect_to: str | None = None
@@ -44,25 +50,38 @@ class Source:
     def _app(self) -> web.Application:
         app = web.Application()
         app.router.add_route("*", "/data", self._data)
+        app.router.add_route("*", "/start", self._start)
         return app
 
-    async def _data(self, request: web.Request) -> web.StreamResponse:
+    def _record(self, request: web.Request) -> None:
         names = (*CONDITIONAL_HEADERS, "Authorization")
         self.received.append({name: request.headers.get(name) for name in names})
+
+    async def _start(self, request: web.Request) -> web.StreamResponse:
+        self._record(request)
+        return web.Response(status=307, headers={"Location": "/data"})
+
+    async def _data(self, request: web.Request) -> web.StreamResponse:
+        self._record(request)
         if self.redirect_to is not None:
             return web.Response(status=307, headers={"Location": self.redirect_to})
+        date = {"Date": self.date}
         validators = {"ETag": self.etag, "Last-Modified": LAST_MODIFIED}
         if self.always_304 or request.headers.get("If-None-Match") == self.etag:
             return web.Response(
                 status=304,
-                headers=validators if self.validators_on_304 else {},
+                headers={**date, **validators} if self.validators_on_304 else date,
                 content_type="application/json",
             )
-        return web.json_response(DATA, headers=validators)
+        return web.json_response(DATA, headers={**date, **validators})
 
     @property
     def url(self) -> str:
         return str(self.server.make_url("/data"))
+
+    @property
+    def start_url(self) -> str:
+        return str(self.server.make_url("/start"))
 
 
 @pytest_asyncio.fixture
@@ -129,6 +148,53 @@ async def test_changed_data_comes_with_its_new_validators(source: Source) -> Non
 
     assert result == ValidatedData(
         data=DATA, validators=CacheValidators(etag='"v2"', last_modified=LAST_MODIFIED)
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("http_client")
+@pytest.mark.parametrize("etag", ['"café"', ""], ids=["not-ascii", "empty"])
+async def test_an_etag_that_cannot_be_sent_back_is_not_kept(source: Source, etag: str) -> None:
+    """A non-ASCII ETag cannot go back through httpx, and an empty one validates nothing."""
+    source.etag = etag
+
+    first = await _fetch(source.url, _conditional())
+    assert first == ValidatedData(
+        data=DATA, validators=CacheValidators(last_modified=LAST_MODIFIED)
+    )
+    assert isinstance(first, ValidatedData)
+    second = await _fetch(source.url, _conditional(), first.validators)
+
+    assert second == first
+    assert source.received[1] == {
+        "If-None-Match": None,
+        "If-Modified-Since": LAST_MODIFIED,
+        "Authorization": None,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("http_client")
+@pytest.mark.parametrize(
+    ("date", "kept"),
+    [
+        ("Thu, 24 Dec 2026 10:00:01 GMT", LAST_MODIFIED),
+        ("Thu, 24 Dec 2026 10:00:00 GMT", None),
+        ("Thu, 24 Dec 2026 09:59:59 GMT", None),
+        ("not a date", None),
+    ],
+    ids=["a-second-later", "same-second", "earlier", "unreadable"],
+)
+async def test_a_last_modified_is_kept_only_a_second_or_more_before_the_date(
+    source: Source, date: str, kept: str | None
+) -> None:
+    """Data may change again in the second of its Last-Modified, which then stays the same."""
+    source.date = date
+
+    result = await _fetch(source.url, _conditional())
+
+    assert result == ValidatedData(
+        data=DATA, validators=CacheValidators(etag=ETAG, last_modified=kept)
     )
 
 
@@ -230,6 +296,18 @@ async def test_a_304_to_httpx_without_validators_fails_as_before(
 
     with pytest.raises(httpx.HTTPStatusError):
         await _fetch(source.url, _conditional())
+
+
+@pytest.mark.asyncio
+async def test_a_304_after_a_redirect_on_the_same_origin_is_not_modified(
+    source: Source, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
+
+    result = await _fetch(source.start_url, _conditional(), VALIDATORS)
+
+    assert result == NotModified(validators=VALIDATORS)
+    assert [hop["If-None-Match"] for hop in source.received] == [ETAG, ETAG]
 
 
 @pytest.mark.asyncio
