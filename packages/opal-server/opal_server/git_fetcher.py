@@ -7996,13 +7996,6 @@ class GitPolicyFetcher(PolicyFetcher):
             current_head_commit = repo.commit(self._get_current_branch_head())
             base_commit = diff_base_commit(repo, base_hash, current_head_commit)
             if base_commit is None:
-                if base_hash is not None and base_hash != "":
-                    logger.info(
-                        "Scope {scope_id}: base_hash is not the full hash of a "
-                        "commit in the history of the scope's branch; serving "
-                        "the full policy bundle",
-                        scope_id=self._scope_id,
-                    )
                 return bundle_maker.make_bundle(current_head_commit)
             return bundle_maker.make_diff_bundle(base_commit, current_head_commit)
 

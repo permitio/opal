@@ -1005,7 +1005,9 @@ def _make_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBund
     return fetcher.make_bundle(base_hash)
 
 
-async def _shared_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBundle:
+async def _shared_bundle(
+    fetcher: GitPolicyFetcher, base_hash: str | None, scope_id: str
+) -> PolicyBundle:
     """``_make_bundle`` off the event loop, one build for the requests for the same bundle.
 
     Requests whose bundle is made of the same things at the same time
@@ -1017,11 +1019,23 @@ async def _shared_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> Po
     A request without a key, for a clone or a branch head that cannot be
     read, builds on its own and at once: make_bundle answers it with what is
     missing.
+
+    Each request whose base_hash got the full bundle logs so, naming its own
+    scope (``scope_id``): a build serves the scopes that share it, not only
+    the one that started it.
     """
     key = await run_sync(fetcher.bundle_key, base_hash)
     if key is None:
-        return await run_sync(_make_bundle, fetcher, base_hash)
-    return await _bundle_builds.run(key, partial(_build_bundle, fetcher, base_hash))
+        bundle = await run_sync(_make_bundle, fetcher, base_hash)
+    else:
+        bundle = await _bundle_builds.run(key, partial(_build_bundle, fetcher, base_hash))
+    if base_hash is not None and base_hash != "" and bundle.old_hash is None:
+        logger.info(
+            "Scope {scope_id}: base_hash is not the full hash of a commit in the history "
+            "of the scope's branch; serving the full policy bundle",
+            scope_id=scope_id,
+        )
+    return bundle
 
 
 async def _build_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBundle:
@@ -1141,7 +1155,7 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
     # What a branch wait's sync is claimed for (_claim_key): set with its first miss.
     key: tuple[str, ...] = ()
     try:
-        return await _shared_bundle(fetcher, base_hash)
+        return await _shared_bundle(fetcher, base_hash, scope_id)
     except BranchHeadObjectMissingError:
         if request_refresh is not None:
             await _request_clone_repair(
@@ -1267,7 +1281,7 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
                     fetcher.has_branch_ref
                 ):
                     try:
-                        bundle = await _shared_bundle(fetcher, base_hash)
+                        bundle = await _shared_bundle(fetcher, base_hash, scope_id)
                     except (
                         CloneNotPopulatedError,
                         BranchHeadNotFoundError,
@@ -1288,7 +1302,7 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
                     continue
             else:
                 try:
-                    bundle = await _shared_bundle(fetcher, base_hash)
+                    bundle = await _shared_bundle(fetcher, base_hash, scope_id)
                 except CloneNotPopulatedError as exc:
                     pending = exc
                     continue

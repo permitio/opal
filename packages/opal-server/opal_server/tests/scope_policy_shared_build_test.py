@@ -23,6 +23,7 @@ from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.log_capture import capture_records
 from opal_common.tests.loop_clock import loop_turns
 from opal_server.config import opal_server_config
 from opal_server.git_cli import write_clone_id_marker
@@ -259,6 +260,39 @@ async def test_requests_for_different_bundles_at_once_get_each_its_own(
     assert dev_diff.json()["hash"] == bed.dev
     assert dev_diff.json()["old_hash"] == bed.main
     assert _rego(dev_diff) == {"root.rego": "package dev\n"}
+
+
+@pytest.mark.asyncio
+async def test_each_scope_that_shares_a_full_bundle_for_its_base_hash_logs_it(
+    bed: _Bed, builds: _Builds
+) -> None:
+    """Scopes on one build each log that their base_hash got the full bundle.
+
+    Mutation: logging it in the build names only the scope that started it.
+    """
+    scopes = [_scope("main", bed.url), _scope("main-too", bed.url)]
+    async with bed.client(*scopes) as client:
+        with capture_records() as records:
+            requests = [
+                asyncio.ensure_future(
+                    client.get(
+                        f"/scopes/{scope.scope_id}/policy", params={"base_hash": "not-a-commit"}
+                    )
+                )
+                for scope in scopes
+            ]
+            await builds.all_waiting(len(scopes))
+            builds.go.set()
+            responses = await asyncio.gather(*requests)
+
+    assert len(builds.scopes) == 1
+    assert [response.status_code for response in responses] == [200, 200]
+    logged = [r["message"] for r in records.deployed if "full policy bundle" in r["message"]]
+    assert sorted(logged) == sorted(
+        f"Scope {scope_id}: base_hash is not the full hash of a commit in the history of the "
+        "scope's branch; serving the full policy bundle"
+        for scope_id in ("main", "main-too")
+    )
 
 
 @pytest.mark.asyncio
