@@ -23,9 +23,9 @@ docker compose -f docker/docker-compose-example-cedar.yml up -d
 
 You'll then have Cedar's dev web interface at [http://localhost:8180/rapidoc/](http://localhost:8180/rapidoc/), where you can call Cedar-Agent's API routes.
 
-The Cedar agent listens on `127.0.0.1:8180` by default, which the port the example publishes does not reach, so the example sets `OPAL_INLINE_CEDAR_CONFIG` to `{"addr": "0.0.0.0:8180"}`. The agent checks no caller there: anyone who reaches the port can read and change its policies and data, so keep the example to local use. For the agent's token check, see [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config).
+The Cedar agent listens on `127.0.0.1:8180` by default, where the port the example publishes cannot reach it, so the example sets `OPAL_INLINE_CEDAR_CONFIG` to `{"addr": "0.0.0.0:8180"}`. The agent checks no caller there: anyone who reaches the port can read and change its policies and data, so keep the example to local use. For the agent's token check, see [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config).
 
-You can show data with GET on **/data**, policy with GET on **/policies**, and you can POST the following authorization to **/is_authorized** request to perform an authorization check:
+The agent's routes start with `/v1`. Read its data with a GET on **/v1/data** and its policies with a GET on **/v1/policies**, and check an authorization by POSTing this request to **/v1/is_authorized**:
 ```
 {
   "principal": "User::\"someone@permit.io\"",
@@ -34,7 +34,7 @@ You can show data with GET on **/data**, policy with GET on **/policies**, and y
 }
 ```
 
-To show how the policy affects the request, set a policy with fewer permissions with a PUT on **/policies**:
+To show how the policy affects the request, set a policy with fewer permissions with a PUT on **/v1/policies**:
 ```
 [
   {
