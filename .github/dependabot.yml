@@ -12,8 +12,9 @@ updates:
   # does not have, which it takes for a library. It still moves the groups' exact pins. A pull
   # request that raises a floor all the same: undo the changes to packages/*/pyproject.toml and
   # run `uv lock`, which keeps the new versions in the lock. Raising a floor, for a security fix
-  # say, stays a manual change. A release younger than the cooldown fails the pull request's
-  # lock_age.py check, whatever wrote the lock.
+  # say, stays a manual change. Whatever wrote the lock, the pull request's lock_age.py check
+  # fails a release younger than its cutoff in pyproject.toml: exclude-newer (7 days, for a major
+  # too), or the package's own under exclude-newer-package.
   - package-ecosystem: uv
     directory: /
     schedule:

@@ -3,9 +3,11 @@
 # so only such a finding needs a waiver here. Each waiver accepts one vulnerability in one package
 # (optionally one version, and some images) through its expiry date, the last day it applies, at
 # most 180 days ahead; after that, the finding fails the gate again. Say why it is accepted, and
-# delete the waiver once the gate reports that it covers no finding, unless the report adds that
-# none of its images was scanned: the pull-request gate scans only opal-client and opal-server.
-# The keys are listed in image_gate.py.
+# delete the waiver once no gate needs it. The pull-request gate and the release scan the four
+# images this tree builds. The weekly rebuild scans the latest GA release's images, with the
+# cedar-agent Cargo.lock that release names, against this file too: a waiver for a finding of
+# that release stays until a newer GA release is out, even when the pull-request gate reports
+# that it covers no finding. The keys are listed in image_gate.py.
 #
 # For permitio/opal-client-cedar the gate also scans the Cargo.lock its cedar-agent binary was
 # built from (docker/cedar-agent/source.toml), and counts those findings as the image's own. A
