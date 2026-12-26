@@ -97,10 +97,13 @@ def test_warning_logged_for_raw_percent_password(captured_warnings: list[Record]
     [
         "postgres://opal:plain@db:5432/opal",
         "postgres://opal:s3cretPw%25071lS@db:5432/opal",
+        "redis://:plain@redis:6379",
+        "redis://redis:6379",
+        "redis://us%40er:pw@redis",
     ],
-    ids=["plain", "escaped"],
+    ids=["plain", "escaped", "redis-plain", "redis-no-password", "redis-percent-in-user"],
 )
-def test_no_warning_for_plain_or_escaped_password(
+def test_no_warning_for_a_plain_or_escaped_password(
     captured_warnings: list[Record], uri: str
 ) -> None:
     PubSub(signer=_signer(), broadcaster_uri=uri)
@@ -126,18 +129,6 @@ def test_a_redis_password_with_a_percent_gets_a_warning_that_it_is_sent_as_writt
     assert "it is sent to Redis as written" in message
     assert "s3cretPw" not in message
     assert "ab%41cd" not in message
-
-
-@pytest.mark.parametrize(
-    "uri",
-    ["redis://:plain@redis:6379", "redis://redis:6379", "redis://us%40er:pw@redis"],
-    ids=["plain", "no-password", "percent-in-user"],
-)
-def test_no_warning_for_a_redis_password_without_a_percent(
-    captured_warnings: list[Record], uri: str
-) -> None:
-    PubSub(signer=_signer(), broadcaster_uri=uri)
-    assert not [r for r in captured_warnings if r["level"].name == "WARNING"]
 
 
 @pytest.mark.parametrize(

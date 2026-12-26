@@ -79,9 +79,13 @@ NOT_DATASOURCE_IDS = [
 # --- the check itself -----------------------------------------------------------
 
 
-@pytest.mark.parametrize("claims", NOT_DATASOURCE_CLAIMS, ids=NOT_DATASOURCE_IDS)
+@pytest.mark.parametrize(
+    "claims",
+    NOT_DATASOURCE_CLAIMS + SCOPED_DATASOURCE_CLAIMS,
+    ids=NOT_DATASOURCE_IDS + SCOPED_DATASOURCE_IDS,
+)
 @pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
-def test_a_token_that_is_not_a_datasource_may_not_subscribe_to_a_server_topic(
+def test_a_token_other_than_an_unscoped_datasource_may_not_subscribe_to_a_server_topic(
     topic: str, claims: JWTClaims
 ) -> None:
     for topics in ([topic], topic, ["policy_data", topic]):
@@ -92,16 +96,6 @@ def test_a_token_that_is_not_a_datasource_may_not_subscribe_to_a_server_topic(
 @pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
 def test_a_datasource_token_may_subscribe_to_a_server_topic(topic: str) -> None:
     _refuse_server_topic_subscribes([topic, "policy_data"], {"peer_type": "datasource"})
-
-
-@pytest.mark.parametrize("claims", SCOPED_DATASOURCE_CLAIMS, ids=SCOPED_DATASOURCE_IDS)
-@pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
-def test_a_datasource_token_with_allowed_scopes_may_not_subscribe_to_a_server_topic(
-    topic: str, claims: JWTClaims
-) -> None:
-    for topics in ([topic], topic, ["policy_data", topic]):
-        with pytest.raises(RpcRefusedError):
-            _refuse_server_topic_subscribes(topics, claims)
 
 
 @pytest.mark.parametrize("claims", SCOPED_DATASOURCE_CLAIMS, ids=SCOPED_DATASOURCE_IDS)
