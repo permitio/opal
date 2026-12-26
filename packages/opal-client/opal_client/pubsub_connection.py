@@ -39,9 +39,10 @@ def warn_of_a_message_too_big(channel: RpcChannel) -> None:
     """Logs a WARNING that names the settings to raise when ``channel`` closed with 1009.
 
     The client closes its connection with 1009 on a message from the server over
-    OPAL_PUBSUB_MAX_MESSAGE_BYTES, and the message is lost. On the updaters' connections a 1009
-    is the client's: it sends only its subscriptions and statistics on them, far below the
-    server's limit.
+    OPAL_PUBSUB_MAX_MESSAGE_BYTES. The server, or a proxy, closes it with 1009 on a message from
+    the client over its own limit: code that embeds the client may publish on an updater's
+    connection. Either way the message is lost. The channel does not tell which side closed, so
+    the WARNING covers both, and the limit that the reason names tells them apart.
 
     Args:
         channel: the channel of a connection that ended.
@@ -49,11 +50,13 @@ def warn_of_a_message_too_big(channel: RpcChannel) -> None:
     if channel.close_code != CloseCode.MESSAGE_TOO_BIG:
         return
     logger.warning(
-        "Closed the pub/sub connection on a message from the server larger than "
-        "OPAL_PUBSUB_MAX_MESSAGE_BYTES ({limit} bytes): {reason}. The message is lost; the "
-        "client reconnects and reloads. Keep OPAL_PUBSUB_MAX_MESSAGE_BYTES above the server's "
+        "The pub/sub connection closed on a message too big for one side (code 1009): "
+        "{reason}. The message is lost; the client reconnects and reloads. If the reason names "
+        "the limit that OPAL_PUBSUB_MAX_MESSAGE_BYTES sets ({limit} bytes), the client refused "
+        "a message from the server: keep OPAL_PUBSUB_MAX_MESSAGE_BYTES above the server's "
         "limits, OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES and OPAL_DATA_UPDATE_MAX_BYTES (the limit "
-        "of datasource updates; 0 sets none), and raise them together.",
+        "of datasource updates; 0 sets none), and raise them together. Otherwise the server, or "
+        "a proxy, refused a message that the client published: publish less at once.",
         limit=opal_client_config.PUBSUB_MAX_MESSAGE_BYTES,
         reason=channel.close_reason,
     )
