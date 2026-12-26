@@ -17,6 +17,7 @@ release before 0.10.1, although the broadcaster's Redis backend decodes it.
 
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import parse_qsl
 
 import pytest
 from broadcaster._backends.redis import connection_options
@@ -368,6 +369,59 @@ def test_a_repeated_tls_option_keeps_its_first_value_as_redis_py_did(
 
 
 @pytest.mark.parametrize(
+    ("query", "used", "checks"),
+    [
+        ("ssl_check_hostname=off", "false", False),
+        ("ssl_check_hostname=OFF", "false", False),
+        ("ssl_check_hostname=f", "false", False),
+        ("ssl_check_hostname=F", "false", False),
+        ("ssl_check_hostname=n", "false", False),
+        ("ssl_check_hostname=N", "false", False),
+        ("ssl_check_hostname=on", "true", True),
+        ("ssl_check_hostname=t", "true", True),
+        ("ssl_check_hostname=y", "true", True),
+        ("ssl_check_hostname=2", "true", True),
+        ("ssl_check_hostname=maybe", "true", True),
+        ("ssl_check_hostname=+", "true", True),
+        ("ssl_cert_reqs=optional&ssl_check_hostname=on", "true", True),
+        ("ssl_check_hostname=off&ssl_check_hostname=true", "false", False),
+        ("ssl_cert_reqs=none&ssl_check_hostname=true", "false", False),
+        ("ssl_cert_reqs=none&ssl_check_hostname=on", "false", False),
+    ],
+)
+def test_an_ssl_check_hostname_the_backend_refuses_means_what_redis_py_read(
+    captured_warnings: list[Record], *, query: str, used: str, checks: bool
+) -> None:
+    """0.10.0's redis-py read it with ``to_bool``: 0, f, false, n, no, off, in any case, are false.
+
+    It took any other value for true, and checked no host name beside ``ssl_cert_reqs=none``. The
+    backend takes true, false, yes, no, 1 and 0, and refuses true beside ``ssl_cert_reqs=none``:
+    such a value is written as one it takes, which means the same, with a warning naming it.
+    """
+    uri = redis_uri_for_the_broadcaster(f"rediss://redis:6380?{query}")
+
+    assert f"ssl_check_hostname={used}" in uri
+    assert connection_options(uri)["ssl_check_hostname"] is checks
+    warnings = [str(r["message"]) for r in captured_warnings if r["level"].name == "WARNING"]
+    [written] = [warning for warning in warnings if "the server uses ssl_check_hostname" in warning]
+    [given, *_] = [value for name, value in parse_qsl(query) if name == "ssl_check_hostname"]
+    assert f"has ssl_check_hostname={given}" in written
+    assert f"the server uses ssl_check_hostname={used}," in written
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE", "yes", "1", "false", "No", "0"])
+def test_an_ssl_check_hostname_the_backend_takes_is_given_as_written(
+    captured_warnings: list[Record], value: str
+) -> None:
+    """The backend reads these as redis-py did: the URI is not rewritten for them."""
+    uri = f"rediss://redis:6380?ssl_check_hostname={value}"
+
+    assert redis_uri_for_the_broadcaster(uri) == uri
+    warnings = [str(r["message"]) for r in captured_warnings if r["level"].name == "WARNING"]
+    assert not [warning for warning in warnings if "ssl_check_hostname=" in warning]
+
+
+@pytest.mark.parametrize(
     "uri",
     [
         "redis://redis:6379/0?socket_timeout=5",
@@ -375,6 +429,8 @@ def test_a_repeated_tls_option_keeps_its_first_value_as_redis_py_did(
         "rediss://:s3cret@redis:6380?ssl_ca_path=%2Fetc%2Fopal%2Fcas&ssl_password=pass-word-41",
         "rediss://redis:6380?ssl_ca_data=-----BEGIN+CERTIFICATE-----",
         "redis://redis:6379/0?username=opal&password=s3cret",
+        "rediss://redis:6380?ssl_check_hostname=off",
+        "rediss://redis:6380?ssl_cert_reqs=none&ssl_check_hostname=true",
     ],
     ids=[
         "redis-py-option",
@@ -382,6 +438,8 @@ def test_a_repeated_tls_option_keeps_its_first_value_as_redis_py_did(
         "tls-options-without-a-counterpart",
         "tls-ca-data",
         "query-credentials",
+        "check-hostname-off",
+        "check-hostname-beside-no-verification",
     ],
 )
 def test_pubsub_starts_with_a_redis_uri_that_worked_with_0_10_0(uri: str) -> None:

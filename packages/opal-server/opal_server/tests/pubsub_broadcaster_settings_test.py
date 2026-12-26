@@ -94,12 +94,12 @@ def test_a_setting_the_library_reads_otherwise_is_translated(
     [
         (_BAD_CERT_REQS, "ssl_cert_reqs in the Redis URL is not one of"),
         (
-            f"rediss://:{_PASSWORD}@localhost:6380?ssl_check_hostname=maybe",
-            "ssl_check_hostname in the Redis URL is neither true nor false",
+            f"rediss://:{_PASSWORD}@localhost:6380?ssl_keyfile=%2Fetc%2Fopal%2Fclient.key",
+            "ssl_keyfile in the Redis URL needs ssl_certfile",
         ),
         (f"nats://user:{_PASSWORD}@localhost:4222", "Unsupported backend: 'nats'"),
     ],
-    ids=["ssl_cert_reqs", "ssl_check_hostname", "scheme"],
+    ids=["ssl_cert_reqs", "ssl_keyfile", "scheme"],
 )
 def test_a_uri_the_broadcaster_refuses_is_named_by_its_setting(uri: str, refusal: str) -> None:
     """Not by "the Redis URL" alone, which is all the broadcaster's message says."""

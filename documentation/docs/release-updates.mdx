@@ -85,8 +85,11 @@ setting must change at once.
   `ssl_ca_certs`, as a file, and a client key that needs no password, or TLS with Redis fails;
   the TLS versions and ciphers are Python's defaults. The `ssl_*` options take fewer spellings:
   `ssl_cert_reqs` is `none`, `optional` or `required`, and `ssl_check_hostname` is `true`,
-  `false`, `yes`, `no`, `1` or `0` (0.10.0 took any value of `ssl_check_hostname`, and `off`, `f`
-  or `n` for false), and `ssl_keyfile` without `ssl_certfile` is refused. A URI the broadcaster
+  `false`, `yes`, `no`, `1` or `0`. 0.10.0 took any value of `ssl_check_hostname`: `off`, `f`
+  and `n` meant false too, in any case, any other value true, and with `ssl_cert_reqs=none` it
+  checked no host name. The server replaces a value the backend does not take, or `true` beside
+  `ssl_cert_reqs=none`, by `true` or `false` as 0.10.0 read it, with a warning at startup that
+  names the value it uses. `ssl_keyfile` without `ssl_certfile` is refused. A URI the broadcaster
   refuses stops the server at start with exit code 3, as in 0.10.0, after one ERROR without the
   password: `Cannot start: OPAL_BROADCAST_URI cannot be used: <why>`.
 - **Close codes.** The server closes a `/ws` peer with 1008 and a reason when it refuses the

@@ -13,6 +13,11 @@ _REDIS_URI_OPTIONS = frozenset(
     {"ssl_ca_certs", "ssl_cert_reqs", "ssl_certfile", "ssl_check_hostname", "ssl_keyfile"}
 )
 _FALSE = frozenset({"false", "no", "0"})
+# The values of ssl_check_hostname that the backend takes, in any case, and what they mean.
+_BACKEND_BOOLEANS = {"true": True, "yes": True, "1": True, "false": False, "no": False, "0": False}
+# The values that redis-py's to_bool, which read ssl_check_hostname in OPAL 0.10.0, took for false
+# once upper-cased. It took any other value for true.
+_REDIS_PY_FALSE = frozenset({"0", "F", "FALSE", "N", "NO", "OFF"})
 
 
 def password_decodes_to_control_characters(uri: str) -> bool:
@@ -83,8 +88,10 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
     warning of their own, which names the options the backend takes: without them TLS can fail.
     A TLS option given more than once keeps its first value that is not blank, which redis-py
     used (the backend would take the last), and the warning of options without effect names the
-    option. A ``rediss://`` URI whose first values turn TLS verification off gets a warning too.
-    Other URIs are returned as they are.
+    option. An ``ssl_check_hostname`` that the backend refuses, or reads otherwise than redis-py
+    did, is written as ``true`` or ``false``, as redis-py read it, with a warning that names the
+    value used. A ``rediss://`` URI whose first values turn TLS verification off gets a warning
+    too. Other URIs are returned as they are.
 
     Args:
         uri: The broadcast URI.
@@ -99,6 +106,7 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
     netloc, moved = _redis_netloc_for_the_broadcaster(parts.netloc, options)
     taken = _REDIS_URI_OPTIONS if parts.scheme == "rediss" else frozenset()
     kept, repeated = _first_values(options, taken)
+    kept = _check_hostname_as_redis_py_read_it(kept)
     if parts.scheme == "rediss" and any(
         (name == "ssl_cert_reqs" and value.lower() == "none")
         or (name == "ssl_check_hostname" and value.lower() in _FALSE)
@@ -110,7 +118,7 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
             "Redis the URI names"
         )
     _warn_on_dropped_redis_options(parts.scheme, options, kept, moved, repeated)
-    query = parts.query if len(kept) == len(options) else urlencode(kept)
+    query = parts.query if kept == options else urlencode(kept)
     if (netloc, query) == (parts.netloc, parts.query):
         return uri
     return urlunsplit(parts._replace(netloc=netloc, query=query))
@@ -167,6 +175,36 @@ def _first_values(
         else:
             kept[name] = value
     return list(kept.items()), repeated
+
+
+def _check_hostname_as_redis_py_read_it(kept: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """``kept``, with an ``ssl_check_hostname`` the backend refuses written as one it takes.
+
+    redis-py read the option with ``to_bool`` in OPAL 0.10.0: 0, f, false, n, no and off, in any
+    case, meant false, and any other value true. With ``ssl_cert_reqs=none`` it did not check the
+    host name, whatever the value. The backend takes true, false, yes, no, 1 and 0, in any case,
+    refuses true beside ``ssl_cert_reqs=none``, and refuses any other value: the server would
+    stop at start. Such a value is replaced by ``true`` or ``false``, which does what redis-py
+    did, with a warning that names the value used. redis-py read other options with ``to_bool``
+    too, such as ``socket_keepalive``, but the backend takes none of them, and they are dropped.
+    """
+    options = dict(kept)
+    given = options.get("ssl_check_hostname")
+    if given is None:
+        return kept
+    checks = given.upper() not in _REDIS_PY_FALSE and options.get("ssl_cert_reqs") != "none"
+    if _BACKEND_BOOLEANS.get(given.lower()) == checks:
+        return kept
+    used = "true" if checks else "false"
+    logger.warning(
+        "OPAL_BROADCAST_URI has ssl_check_hostname={given}{beside}, which the broadcaster does "
+        "not take since OPAL 0.10.1: the server uses ssl_check_hostname={used}, which does what "
+        "the URI did with OPAL 0.10.0. Write ssl_check_hostname={used} in the URI.",
+        given=given,
+        beside=" beside ssl_cert_reqs=none" if given.lower() in _BACKEND_BOOLEANS else "",
+        used=used,
+    )
+    return [(name, used if name == "ssl_check_hostname" else value) for name, value in kept]
 
 
 def _warn_on_dropped_redis_options(
