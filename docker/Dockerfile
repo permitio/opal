@@ -250,6 +250,10 @@ ENV OPAL_POLICY_STORE_TYPE=CEDAR
 ENV OPAL_INLINE_CEDAR_ENABLED=true
 ENV OPAL_INLINE_CEDAR_EXEC_PATH=/bin/cedar-agent
 ENV OPAL_POLICY_STORE_URL=http://localhost:8180
+# As in the cedar-agent image: the agent's allocator (mimalloc) gives freed memory back at once.
+# A thread otherwise keeps it, and the agent needs about twice the memory; decisions that bring
+# entities are some 25% slower in exchange. The client passes the variable on to the agent.
+ENV MIMALLOC_PURGE_DELAY=0
 # The agent's port. It listens on 127.0.0.1 unless "addr" in OPAL_INLINE_CEDAR_CONFIG says
 # otherwise.
 EXPOSE 8180
