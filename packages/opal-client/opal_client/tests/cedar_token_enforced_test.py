@@ -2,7 +2,8 @@
 
 With ``"authentication": "token"`` the client gives cedar-agent its token in
 CEDAR_AGENT_AUTHENTICATION. An agent that does not apply it (older than
-0.1.4) would serve anyone. Once the agent reports healthy, the client sends
+0.1.4, or up to 0.2.2 when another CEDAR_AGENT_* variable does not parse)
+would serve anyone. Once the agent reports healthy, the client sends
 one request without the token; unless it is refused (401 or 403), the client
 logs an ERROR that names the cause, stops the agent and does not start
 anything that depends on it. An agent that refuses the request starts as
@@ -140,6 +141,10 @@ async def test_an_agent_that_ignores_its_token_is_stopped(
     errors = [line for line in logs.text if "ERROR" in line and "token" in line]
     assert len(errors) == 1
     assert "CEDAR_AGENT_AUTHENTICATION" in errors[0]
+    # both causes: an agent too old to read the variable, and one that drops it
+    assert "from 0.1.4 on" in errors[0]
+    assert "up to 0.2.2" in errors[0]
+    assert "CEDAR_AGENT_* variable when one of them does not parse" in errors[0]
     assert TOKEN not in logs.combined
 
 

@@ -1001,8 +1001,9 @@ class CedarRunner(PolicyEngineRunner):
         """With token authentication, checks that the agent enforces it.
 
         The token reaches cedar-agent in CEDAR_AGENT_AUTHENTICATION. An
-        agent older than 0.1.4 does not read it, and would serve anyone.
-        A request without the token must be refused.
+        agent older than 0.1.4 does not read it, and one up to 0.2.2 drops
+        it when another CEDAR_AGENT_* variable does not parse; either way it
+        would serve anyone. A request without the token must be refused.
         """
         if not self._options.get_env():
             return
@@ -1025,7 +1026,9 @@ class CedarRunner(PolicyEngineRunner):
         msg = (
             f"cedar-agent answered {status} to a request without its token at "
             f"{redact_url(url)}, so it does not enforce the token given in "
-            "CEDAR_AGENT_AUTHENTICATION. cedar-agent reads that variable from 0.1.4 on."
+            "CEDAR_AGENT_AUTHENTICATION. cedar-agent reads that variable from 0.1.4 on; up to "
+            "0.2.2 it ignores every CEDAR_AGENT_* variable when one of them does not parse, and "
+            "0.3.0 does not start then."
         )
         raise EngineStartRefusedError(msg)
 
