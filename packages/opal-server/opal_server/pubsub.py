@@ -1039,6 +1039,20 @@ def _expiry_of(claims: JWTClaims) -> int | None:
         raise ValueError(msg) from err
 
 
+def _client_limit[Limit: (int, float)](setting: str, value: Limit) -> Limit | None:
+    """The ``/ws`` peer limit that ``OPAL_<setting>`` sets to ``value``: None for 0, no limit.
+
+    Raises:
+        ValueError: ``value`` is negative. The pub/sub library refuses such a limit with a
+            message that names no setting, and a negative limit on the topics of one call
+            would refuse every call of every peer.
+    """
+    if value < 0:
+        msg = f"OPAL_{setting} must be 0 (no limit) or more, got {value}"
+        raise ValueError(msg)
+    return value or None
+
+
 class PubSub:
     """Wrapper for the Pub/Sub channel used for both policy and data updates."""
 
@@ -1071,7 +1085,8 @@ class PubSub:
                 PUBSUB_CLIENT_MAX_PENDING_BYTES.
 
         Raises:
-            ValueError: no broadcaster backend takes ``broadcaster_uri``.
+            ValueError: no broadcaster backend takes ``broadcaster_uri``, or one of the
+                ``OPAL_PUBSUB_CLIENT_*`` limits is negative.
             ImportError: the driver of the broadcaster's backend is not installed.
         """
         broadcaster_uri = load_conf_if_none(broadcaster_uri, opal_server_config.BROADCAST_URI)
@@ -1080,25 +1095,34 @@ class PubSub:
         client_reply_timeout = load_conf_if_none(
             client_reply_timeout, opal_server_config.PUBSUB_CLIENT_REPLY_TIMEOUT
         )
-        self.client_reply_timeout: float | None = client_reply_timeout or None
+        self.client_reply_timeout: float | None = _client_limit(
+            "PUBSUB_CLIENT_REPLY_TIMEOUT", client_reply_timeout
+        )
         client_max_pending = load_conf_if_none(
             client_max_pending, opal_server_config.PUBSUB_CLIENT_MAX_PENDING
         )
-        self.client_max_pending: int | None = client_max_pending or None
+        self.client_max_pending: int | None = _client_limit(
+            "PUBSUB_CLIENT_MAX_PENDING", client_max_pending
+        )
         client_max_pending_bytes = load_conf_if_none(
             client_max_pending_bytes, opal_server_config.PUBSUB_CLIENT_MAX_PENDING_BYTES
         )
-        self.client_max_pending_bytes: int | None = client_max_pending_bytes or None
+        self.client_max_pending_bytes: int | None = _client_limit(
+            "PUBSUB_CLIENT_MAX_PENDING_BYTES", client_max_pending_bytes
+        )
         client_max_publish_bytes = opal_server_config.PUBSUB_CLIENT_MAX_PUBLISH_BYTES
         self.client_max_publish_bytes: int | None = (
             client_max_publish_bytes if client_max_publish_bytes > 0 else None
         )
-        self.client_max_topics_per_subscribe: int | None = (
-            opal_server_config.PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE or None
+        self.client_max_topics_per_subscribe: int | None = _client_limit(
+            "PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE",
+            opal_server_config.PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE,
         )
-        self.client_max_topics: int | None = opal_server_config.PUBSUB_CLIENT_MAX_TOPICS or None
-        self.client_max_topic_length: int | None = (
-            opal_server_config.PUBSUB_CLIENT_MAX_TOPIC_LENGTH or None
+        self.client_max_topics: int | None = _client_limit(
+            "PUBSUB_CLIENT_MAX_TOPICS", opal_server_config.PUBSUB_CLIENT_MAX_TOPICS
+        )
+        self.client_max_topic_length: int | None = _client_limit(
+            "PUBSUB_CLIENT_MAX_TOPIC_LENGTH", opal_server_config.PUBSUB_CLIENT_MAX_TOPIC_LENGTH
         )
         self.pubsub_router = APIRouter()
         self.api_router = APIRouter()

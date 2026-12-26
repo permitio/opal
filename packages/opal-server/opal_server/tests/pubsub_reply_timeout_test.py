@@ -12,7 +12,9 @@ A peer that does not acknowledge within ``OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT``
 seconds, or that has ``OPAL_PUBSUB_CLIENT_MAX_PENDING`` messages it has not
 acknowledged, gets its connection closed with code 1013 by the pub/sub
 library, which logs it; a client connects again and fetches its policy and
-data. 0 disables either limit; the count limit is 0 by default.
+data. 0 disables either limit; the count limit is 0 by default. A negative
+value of any of the ``OPAL_PUBSUB_CLIENT_*`` limits stops the start with a
+message that names the setting.
 """
 
 import asyncio
@@ -262,6 +264,32 @@ def test_the_limits_come_from_the_config(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(opal_server_config, "PUBSUB_CLIENT_MAX_PENDING", 0)
     pubsub = PubSub(signer=_signer())
     assert (pubsub.client_reply_timeout, pubsub.client_max_pending) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("PUBSUB_CLIENT_REPLY_TIMEOUT", -1.0),
+        ("PUBSUB_CLIENT_MAX_PENDING", -1),
+        ("PUBSUB_CLIENT_MAX_PENDING_BYTES", -1),
+        ("PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE", -1),
+        ("PUBSUB_CLIENT_MAX_TOPICS", -1),
+        ("PUBSUB_CLIENT_MAX_TOPIC_LENGTH", -1),
+    ],
+)
+def test_a_negative_limit_stops_the_start_naming_its_setting(
+    monkeypatch: pytest.MonkeyPatch, setting: str, value: float
+) -> None:
+    """The pub/sub library's own message names no setting, or nothing refuses the value at start.
+
+    A negative limit on the topics of one call would refuse every call of every peer.
+    """
+    monkeypatch.setattr(opal_server_config, setting, value)
+
+    with pytest.raises(
+        ValueError, match=rf"^OPAL_{setting} must be 0 \(no limit\) or more, got -1"
+    ):
+        PubSub(signer=_signer())
 
 
 def test_the_default_limits() -> None:
