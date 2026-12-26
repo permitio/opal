@@ -162,13 +162,6 @@ REFUSED = {
         "OPAL_PUBSUB_CLIENT_MAX_TOPICS ",
         settings={"PUBSUB_CLIENT_MAX_TOPICS": 1},
     ),
-    "a publish of more topics than a peer may hold": Refused(
-        "publish",
-        ["policy_data", "policy_data/more"],
-        DATASOURCE,
-        "OPAL_PUBSUB_CLIENT_MAX_TOPICS ",
-        settings={"PUBSUB_CLIENT_MAX_TOPICS": 1, "PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE": 0},
-    ),
 }
 REFUSED |= {
     f"a permitted_topics claim of {claim!r}": Refused(

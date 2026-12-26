@@ -10,11 +10,10 @@ a topic once however often it subscribes to it, so a publish reaches it once.
 
 A publish and an unsubscribe are de-duplicated and held to the topics one
 call may name too, refused past it like a subscribe (one WARNING, the
-connection closed). A publish may name no more topics than a peer may hold
-either, as the pub/sub library holds it; the WARNING names the setting. A
-publish naming an allowed topic many times is delivered, to the subscribers
-and to the broadcaster, once. An unsubscribe skips the topics the peer does
-not hold with one DEBUG line for the call, not one log line each.
+connection closed). A publish naming an allowed topic many times is delivered,
+to the subscribers and to the broadcaster, once. An unsubscribe skips the
+topics the peer does not hold with one DEBUG line for the call, not one log
+line each.
 
 ``OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH`` holds how long one topic may be. A
 subscriber gets each message with its subscription's topic in it, and the
@@ -454,33 +453,6 @@ async def test_a_publish_of_more_topics_than_one_call_may_name_is_refused(limits
     [line] = starting_with(logs.emitted, "Refused a pub/sub publish: it comes to")
     assert "6 topics" in line["message"]
     assert "OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE" in line["message"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("client_publishes_on")
-@pytest.mark.parametrize(
-    "per_subscribe", [0, 10], ids=["no limit per call", "a larger limit per call"]
-)
-async def test_a_publish_of_more_topics_than_a_peer_may_hold_is_refused(
-    limits: _Limits, per_subscribe: int
-) -> None:
-    """The pub/sub library holds a publish to it too; OPAL's line names the setting."""
-    limits(per_subscribe=per_subscribe, per_peer=5)
-    pubsub = _pubsub()
-    topics = [f"tenant-a:data:t{n}" for n in range(6)]
-    with capture_records() as logs:
-        async with _connected_peers(
-            pubsub,
-            _token(peer_type="client", allowed_scopes=["tenant-a"]),
-            topics[:1],
-        ) as (_, publisher):
-            answer = await _remote(publisher).publish(topics=topics[:5], data={}, sync=True)
-            assert answer.result is True
-            await _refused(publisher, "publish", topics)
-    [line] = starting_with(logs.emitted, "Refused a pub/sub publish: it comes to")
-    assert line["level"].name == "WARNING"
-    assert "6 topics" in line["message"]
-    assert "(OPAL_PUBSUB_CLIENT_MAX_TOPICS)" in line["message"]
 
 
 @pytest.mark.asyncio

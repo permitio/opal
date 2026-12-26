@@ -1534,8 +1534,8 @@ class OpalServerConfig(Confi):
         "PUBSUB_CLIENT_MAX_TOPICS",
         10000,
         description="The most topics one /ws peer may be subscribed to at once. A "
-        "subscribe that would take it past this, or a publish that names more topics "
-        "than this, is refused and the peer's connection closed. 0 for no limit.",
+        "subscribe that would take it past this is refused and the peer's connection "
+        "closed. 0 for no limit.",
     )
     BROADCAST_KEEPALIVE_TOPIC = confi.str(
         "BROADCAST_KEEPALIVE_TOPIC",
