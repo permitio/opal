@@ -153,14 +153,6 @@ jobs:
             echo "prerelease=$IS_PRERELEASE"
           } >>"$GITHUB_OUTPUT"
 
-  # Each image, for linux/amd64 and linux/arm64, built once from this checkout with the version
-  # set, into an OCI archive that the later jobs test and publish as it is. Release images build
-  # without a registry cache: layers from an earlier image must not end up in a release.
-  #
-  # Any job of the run can delete an artifact and upload another under its name, but not change
-  # one, and the new one gets a new ID. So each leg passes its upload's ID on as a job output,
-  # which no later job can change, and the jobs that test and publish an archive download it by
-  # that ID: one that is gone fails the download, as does a digest other than the upload's.
   # The dependency audit of the release: the floor and the ceiling of the published ranges and the
   # lockfile, with Trivy, through .github/scripts/vuln.sh. The publish jobs need it, so a fixable
   # high or critical advisory stops the release before anything is pushed.
@@ -182,6 +174,14 @@ jobs:
       - name: Scan the floor, the ceiling and the lockfile
         run: .github/scripts/vuln.sh
 
+  # Each image, for linux/amd64 and linux/arm64, built once from this checkout with the version
+  # set, into an OCI archive that the later jobs test and publish as it is. Release images build
+  # without a registry cache: layers from an earlier image must not end up in a release.
+  #
+  # Any job of the run can delete an artifact and upload another under its name, but not change
+  # one, and the new one gets a new ID. So each leg passes its upload's ID on as a job output,
+  # which no later job can change, and the jobs that test and publish an archive download it by
+  # that ID: one that is gone fails the download, as does a digest other than the upload's.
   build-images:
     needs: version
     runs-on: ubuntu-24.04
