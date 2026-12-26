@@ -979,7 +979,9 @@ async def _refuse_a_bundle_behind_the_client(
     )
 
 
-def _make_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBundle:
+def _make_bundle(
+    fetcher: GitPolicyFetcher, base_hash: str | None, head: str | None = None
+) -> PolicyBundle:
     """``fetcher.make_bundle``, taking a clone under way for a clone not populated yet.
 
     ``fetcher.make_bundle``, with no clone while a clone of it is under way
@@ -990,7 +992,7 @@ def _make_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBund
     meanwhile.
     """
     try:
-        return fetcher.make_bundle(base_hash)
+        return fetcher.make_bundle(base_hash, head=head)
     except NoSuchPathError as exc:
         # GitPython's NoSuchPathError holds the path it did not find.
         path = pathlib.Path(str(exc))
@@ -1002,7 +1004,7 @@ def _make_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBund
         # clone is either in place or not coming.
         if not path.exists():
             raise
-    return fetcher.make_bundle(base_hash)
+    return fetcher.make_bundle(base_hash, head=head)
 
 
 async def _shared_bundle(
@@ -1016,6 +1018,11 @@ async def _shared_bundle(
     of the worker's _MAX_BUNDLE_BUILDS turns (_build_bundle). Each gets the
     build's error as its own copy, for its handler to shape.
 
+    The build makes the bundle of the head in its key, the head the request
+    that started it read, even when a fetch moves the branch while it waits
+    for its turn: a request after the fetch has another key, and builds the
+    new head on its own.
+
     A request without a key, for a clone or a branch head that cannot be
     read, builds on its own and at once: make_bundle answers it with what is
     missing.
@@ -1028,7 +1035,8 @@ async def _shared_bundle(
     if key is None:
         bundle = await run_sync(_make_bundle, fetcher, base_hash)
     else:
-        bundle = await _bundle_builds.run(key, partial(_build_bundle, fetcher, base_hash))
+        _clone, _remote, head, _base_hash, _settings = key
+        bundle = await _bundle_builds.run(key, partial(_build_bundle, fetcher, base_hash, head))
     if base_hash is not None and base_hash != "" and bundle.old_hash is None:
         logger.info(
             "Scope {scope_id}: base_hash is not the full hash of a commit in the history "
@@ -1038,10 +1046,12 @@ async def _shared_bundle(
     return bundle
 
 
-async def _build_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBundle:
-    """``_make_bundle`` on a thread, for one of the worker's _MAX_BUNDLE_BUILDS turns."""
+async def _build_bundle(
+    fetcher: GitPolicyFetcher, base_hash: str | None, head: str
+) -> PolicyBundle:
+    """``_make_bundle`` of ``head`` on a thread, in one of the worker's _MAX_BUNDLE_BUILDS turns."""
     async with _bundle_build_slots:
-        return await run_sync(_make_bundle, fetcher, base_hash)
+        return await run_sync(_make_bundle, fetcher, base_hash, head)
 
 
 def _cli_clone_running(repo_path: pathlib.Path) -> bool:

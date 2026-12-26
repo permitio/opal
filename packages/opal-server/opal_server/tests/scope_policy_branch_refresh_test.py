@@ -288,7 +288,10 @@ def _script(
     """
     calls: list[str | None] = []
 
-    def fake(_self: GitPolicyFetcher, base_hash: str | None = None) -> PolicyBundle:
+    def fake(
+        _self: GitPolicyFetcher, base_hash: str | None = None, *, head: str | None = None
+    ) -> PolicyBundle:
+        del head  # the route passes it by keyword; the outcomes are scripted
         calls.append(base_hash)
         return outcomes[min(len(calls) - 1, len(outcomes) - 1)]()
 
@@ -310,7 +313,10 @@ def _gate(monkeypatch: pytest.MonkeyPatch) -> _Gate:
     """
     gate: _Gate = {"open": False, "calls": 0}
 
-    def fake(_self: GitPolicyFetcher, _base_hash: str | None = None) -> PolicyBundle:
+    def fake(
+        _self: GitPolicyFetcher, _base_hash: str | None = None, *, head: str | None = None
+    ) -> PolicyBundle:
+        del head  # the route passes it by keyword; the gate decides
         gate["calls"] += 1
         if not gate["open"]:
             _missing()
@@ -1430,9 +1436,11 @@ async def test_a_held_poll_is_one_ref_lookup(
     builds: list[str | None] = []
     real_make_bundle = GitPolicyFetcher.make_bundle
 
-    def counting_make_bundle(self: GitPolicyFetcher, base_hash: str | None = None) -> PolicyBundle:
+    def counting_make_bundle(
+        self: GitPolicyFetcher, base_hash: str | None = None, *, head: str | None = None
+    ) -> PolicyBundle:
         builds.append(base_hash)
-        return real_make_bundle(self, base_hash)
+        return real_make_bundle(self, base_hash, head=head)
 
     listings: list[int] = []
     real_listall = pygit2.Repository.listall_references
@@ -1579,7 +1587,9 @@ def test_a_clone_deleted_during_a_branch_hold_keeps_the_hold(
     Mutation: letting that lookup's GitError out ends the hold as `error`,
     with an early 503.
     """
-    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", lambda _self, _base_hash=None: _missing())
+    monkeypatch.setattr(
+        GitPolicyFetcher, "make_bundle", lambda _self, _base_hash=None, **_kwargs: _missing()
+    )
 
     resp = _client(RecordingPubSub()).get("/scopes/live/policy")
 

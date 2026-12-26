@@ -286,7 +286,7 @@ opal_server.git_fetcher:GitPolicyFetcher.forget_source_backoff staticmethod func
 opal_server.git_fetcher:GitPolicyFetcher.has_branch_ref function ()
 opal_server.git_fetcher:GitPolicyFetcher.local_branch_name attribute
 opal_server.git_fetcher:GitPolicyFetcher.lock_source async staticmethod function (source_id)
-opal_server.git_fetcher:GitPolicyFetcher.make_bundle function (base_hash=...)
+opal_server.git_fetcher:GitPolicyFetcher.make_bundle function (base_hash=..., *, head=...)
 opal_server.git_fetcher:GitPolicyFetcher.missing_branches attribute
 opal_server.git_fetcher:GitPolicyFetcher.pending_branches attribute
 opal_server.git_fetcher:GitPolicyFetcher.private_sources attribute

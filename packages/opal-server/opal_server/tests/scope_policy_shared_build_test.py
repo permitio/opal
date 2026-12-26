@@ -6,7 +6,8 @@ same source settings (GitPolicyFetcher.bundle_key), whichever scope they are
 for. Requests for different bundles get each its own, a worker builds a few
 at a time, and a build that fails fails every request that waited for it,
 each with its own answer, and no later one. A request that hangs up does not
-stop the build for the others.
+stop the build for the others. A build serves the head its requests read,
+even when a fetch moves the branch while it waits.
 """
 
 import asyncio
@@ -27,7 +28,7 @@ from opal_common.tests.log_capture import capture_records
 from opal_common.tests.loop_clock import loop_turns
 from opal_server.config import opal_server_config
 from opal_server.git_cli import write_clone_id_marker
-from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.git_fetcher import BranchHeadNotFoundError, GitPolicyFetcher
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeRepository
@@ -98,6 +99,14 @@ class _Bed:
         assert isinstance(scope.policy, GitPolicyScopeSource)
         return GitPolicyFetcher(self.base_dir, scope.scope_id, scope.policy)
 
+    def move(self, branch: str, to: str) -> None:
+        """Point the clone's ``origin/<branch>`` at commit ``to``, as a fetch that moved it does."""
+        clone = pygit2.Repository(str(self.clone))
+        try:
+            clone.references[f"refs/remotes/origin/{branch}"].set_target(pygit2.Oid(hex=to))
+        finally:
+            clone.free()
+
     def client(self, *scopes: Scope) -> httpx.AsyncClient:
         """A client of the scopes routes on ``scopes``, with authentication off."""
         store = cast(ScopeRepository, ScopeStore(scopes))
@@ -152,9 +161,11 @@ class _Builds:
         self._shared: _Joined[Hashable, PolicyBundle] = _Joined("scope policy bundle")
         make_bundle = GitPolicyFetcher.make_bundle
 
-        def held(fetcher: GitPolicyFetcher, base_hash: str | None = None) -> PolicyBundle:
+        def held(
+            fetcher: GitPolicyFetcher, base_hash: str | None = None, *, head: str | None = None
+        ) -> PolicyBundle:
             if fetcher._scope_id in self.free:
-                return make_bundle(fetcher, base_hash)
+                return make_bundle(fetcher, base_hash, head=head)
             with self._lock:
                 self.scopes.append(fetcher._scope_id)
                 self.running += 1
@@ -163,7 +174,7 @@ class _Builds:
                 assert self.go.wait(_GIVE_UP_SECONDS)
                 if self.fail_with is not None:
                     raise self.fail_with
-                return make_bundle(fetcher, base_hash)
+                return make_bundle(fetcher, base_hash, head=head)
             finally:
                 with self._lock:
                     self.running -= 1
@@ -434,14 +445,83 @@ def test_the_key_changes_with_the_head_of_the_branch(tmp_path: Path) -> None:
     bed = _Bed(tmp_path)
     fetcher = bed.fetcher(_scope("main", bed.url))
     before = fetcher.bundle_key(None)
-    clone = pygit2.Repository(str(bed.clone))
-    try:
-        clone.references["refs/remotes/origin/main"].set_target(pygit2.Oid(hex=bed.dev))
-    finally:
-        clone.free()
+    bed.move("main", bed.dev)
 
     after = fetcher.bundle_key(None)
 
     assert before is not None
     assert after is not None
     assert before != after
+
+
+@pytest.mark.asyncio
+async def test_a_build_serves_the_head_of_its_key_while_the_branch_moves(
+    bed: _Bed, builds: _Builds
+) -> None:
+    """Requests that read one head share its build, which serves that head after the branch moved.
+
+    A fetch moves the branch while the build waits. The requests after the
+    fetch read the new head: they share a build of their own, which serves it.
+
+    Mutation: making the bundle of the branch head when the build starts,
+    not of the head in its key, serves the requests before the fetch the new
+    head.
+    """
+    live = _scope("live", bed.url)
+    async with bed.client(live) as client:
+        before = [asyncio.ensure_future(client.get("/scopes/live/policy")) for _ in range(2)]
+        await builds.all_waiting(2)
+        bed.move("main", bed.dev)
+        after = [asyncio.ensure_future(client.get("/scopes/live/policy")) for _ in range(2)]
+        await builds.all_waiting(4)
+        builds.go.set()
+        responses = await asyncio.gather(*before, *after)
+
+    assert builds.scopes == ["live", "live"]
+    assert [response.json()["hash"] for response in responses] == [
+        bed.main,
+        bed.main,
+        bed.dev,
+        bed.dev,
+    ]
+    first, second, third, fourth = responses
+    assert first.content == second.content
+    assert third.content == fourth.content
+    assert _rego(first) == {"root.rego": "package main\n", "team/team.rego": "package team\n"}
+    assert _rego(third) == {"root.rego": "package dev\n", "team/team.rego": "package team\n"}
+
+
+def test_a_bundle_is_made_of_the_head_it_is_given(tmp_path: Path) -> None:
+    """The head a request read before a fetch moved the branch; without one, the branch head now.
+
+    Mutation: making it of the branch head whatever head it is given serves
+    the head after the fetch.
+    """
+    bed = _Bed(tmp_path)
+    fetcher = bed.fetcher(_scope("main", bed.url))
+    bed.move("main", bed.dev)
+
+    given = fetcher.make_bundle(head=bed.main)
+    now = fetcher.make_bundle()
+
+    assert given.hash == bed.main
+    assert {m.path: m.rego for m in given.policy_modules}["root.rego"] == "package main\n"
+    assert now.hash == bed.dev
+
+
+def test_a_bundle_of_a_given_head_is_refused_when_the_branch_is_gone(tmp_path: Path) -> None:
+    """A branch the clone no longer has gets its refusal, though its old head is still there.
+
+    Mutation: skipping the clone's checks when a head is given serves the
+    head of a branch the clone has lost.
+    """
+    bed = _Bed(tmp_path)
+    fetcher = bed.fetcher(_scope("dev", bed.url, branch="dev"))
+    clone = pygit2.Repository(str(bed.clone))
+    try:
+        clone.references.delete("refs/remotes/origin/dev")
+    finally:
+        clone.free()
+
+    with pytest.raises(BranchHeadNotFoundError):
+        fetcher.make_bundle(head=bed.dev)

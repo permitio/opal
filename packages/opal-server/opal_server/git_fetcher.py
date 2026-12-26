@@ -7953,16 +7953,20 @@ class GitPolicyFetcher(PolicyFetcher):
         return (str(self._repo_path), self._remote, head, base_hash, settings)
 
     @tracer.wrap("git_policy_fetcher.make_bundle")
-    def make_bundle(self, base_hash: str | None = None) -> PolicyBundle:
+    def make_bundle(self, base_hash: str | None = None, *, head: str | None = None) -> PolicyBundle:
         """Make the scope's policy bundle from its branch head in the clone.
 
         Args:
             base_hash: The full hash of a commit the client has; when it is
                 in the history of the scope's branch, the bundle is a diff
                 from it, else the full bundle.
+            head: The head of the scope's branch that bundle_key read: the
+                bundle is of that commit even when a fetch has moved the
+                branch since. The branch head now when None. The clone and
+                the branch are checked either way.
 
         Returns:
-            The policy bundle of the branch head.
+            The policy bundle of ``head``, or of the branch head.
 
         Raises:
             BranchHeadNotFoundError: The branch cannot be a ref, or the clone
@@ -7970,6 +7974,8 @@ class GitPolicyFetcher(PolicyFetcher):
             BranchHeadObjectMissingError: The clone has the branch's ref but
                 not the commit it names.
             CloneNotPopulatedError: The clone is not served yet.
+            ValueError: The clone no longer has ``head``'s commit (a force
+                push and a repack since bundle_key read it).
         """
         if not self.branch_can_be_a_ref():
             # No fetch brings such a branch (x~1, stored before PUT refused
@@ -7993,7 +7999,8 @@ class GitPolicyFetcher(PolicyFetcher):
                 root_manifest_path=self._source.manifest,
                 bundle_ignore=self._source.bundle_ignore,
             )
-            current_head_commit = repo.commit(self._get_current_branch_head())
+            branch_head = self._get_current_branch_head()
+            current_head_commit = repo.commit(branch_head if head is None else head)
             base_commit = diff_base_commit(repo, base_hash, current_head_commit)
             if base_commit is None:
                 return bundle_maker.make_bundle(current_head_commit)

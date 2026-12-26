@@ -107,7 +107,10 @@ def test_a_live_scope_whose_clone_fails_returns_retryable_503(
     default = _scope("default", "https://git/default.git")
     repo = FakeScopeRepository([live, default])
 
-    def fake_make_bundle(self: GitPolicyFetcher, _base_hash: str | None) -> PolicyBundle:
+    def fake_make_bundle(
+        self: GitPolicyFetcher, _base_hash: str | None, *, head: str | None = None
+    ) -> PolicyBundle:
+        del head  # the route passes it by keyword; the scope decides
         if self._scope_id == "live":
             raise fault
         return _default_bundle()
@@ -566,7 +569,10 @@ def test_default_bundle_build_does_not_block_the_event_loop(
     repo = FakeScopeRepository([default])
     seen: dict[str, bool] = {}
 
-    def fake_make_bundle(_self: GitPolicyFetcher, _base_hash: str | None) -> PolicyBundle:
+    def fake_make_bundle(
+        _self: GitPolicyFetcher, _base_hash: str | None, *, head: str | None = None
+    ) -> PolicyBundle:
+        del head  # the route passes it by keyword; only the thread is checked
         # asyncio.get_running_loop() succeeds ONLY on the thread running the
         # loop. In an executor thread it raises RuntimeError. That is the exact
         # discriminator; comparing thread NAMES is not — TestClient runs the
@@ -610,7 +616,10 @@ def test_transient_fault_building_the_default_bundle_is_503_not_404(
     default = _scope("default", "https://git/default.git")
     repo = FakeScopeRepository([default])  # "default" EXISTS
 
-    def fake_make_bundle(_self: GitPolicyFetcher, _base_hash: str | None) -> Never:
+    def fake_make_bundle(
+        _self: GitPolicyFetcher, _base_hash: str | None, *, head: str | None = None
+    ) -> Never:
+        del head  # the route passes it by keyword; it fails whatever it is given
         raise OSError(5, "Input/output error")
 
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake_make_bundle)

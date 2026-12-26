@@ -1055,7 +1055,10 @@ async def test_a_clone_wait_is_held_no_longer_than_its_max_wait(
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5.0)
 
-    def populating(_self: GitPolicyFetcher, _base_hash: str | None = None) -> Never:
+    def populating(
+        _self: GitPolicyFetcher, _base_hash: str | None = None, *, head: str | None = None
+    ) -> Never:
+        del head  # the route passes it by keyword; the clone is never populated
         msg = "No refs yet"
         raise git_fetcher.CloneNotPopulatedError(msg)
 

@@ -134,7 +134,7 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(
         GitPolicyFetcher,
         "make_bundle",
-        lambda self, _base_hash: PolicyBundle(
+        lambda self, _base_hash, **_kwargs: PolicyBundle(
             manifest=[],
             hash=f"{self._scope_id}-head",
             data_modules=[],
