@@ -101,11 +101,12 @@ setting must change at once.
   | --- | --- |
   | `Broadcaster listener connected to channel`, `Broadcaster listener subscribed to channel ... again after` | `Broadcast reader subscribed` (INFO), with `again after Ns without a subscription` after a gap |
   | `Broadcaster listener error (attempt N)` (ERROR), `Broadcast subscriber ended ...` (WARNING) | `Broadcast connection failed (<error type>)` and `Broadcast connection lost (<cause>). Reconnecting` (WARNING), then `Connecting to the broker again in Ns` (INFO) |
-  | `Broadcaster reconnect exhausted after N attempts; giving up so the worker can restart` (ERROR), and `Restarting the worker in Ns` (INFO) | `Broadcast reader gave up after N failed attempts` (ERROR). OPAL's `Broadcaster gave up reconnecting to the backbone; restarting this worker` (ERROR) follows it, as before, and the worker restarts at once |
+  | `Broadcaster reconnect exhausted after N attempts; giving up so the worker can restart` (ERROR) | `Broadcast reader gave up after N failed attempts` (ERROR). OPAL's `Broadcaster gave up reconnecting to the backbone; restarting this worker` (ERROR) follows it, as before, then `Restarting the worker in Ns` (INFO) when the worker began reading the backbone less than `OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS` ago, as in 0.10.0: the worker restarts once that wait is over |
   | `Broadcast to backbone failed (...); buffered for replay` (WARNING) | `Broadcasting failed (...). Holding N broadcasts, dropped N` (WARNING at the first failure of an outage, INFO after); broadcasts made once the outage is known are held without a line |
   | `Broadcast replay buffer full` (INFO) | `Dropping broadcasts that do not fit in the buffer, oldest first` (WARNING, once an outage) |
   | `Replaying N buffered broadcast(s)`, `Replayed N of N buffered broadcasts` | `Sent N held broadcasts, dropped N` (INFO) |
   | `Dropped a broadcast on topic ...` and `Dropped a buffered broadcast on topic ...` (WARNING), and on Postgres `Dropped a broadcast on topic ... unsent: Postgres's NOTIFY takes less than 8000 bytes` (ERROR) | `The broker refused a broadcast on <topics> of <size> bytes (<error type>). Dropped` (WARNING) |
+  | `Dropping malformed incoming broadcast: N validation error(s) at ...` (ERROR) | `Discarding an invalid broadcast notification on channel '<channel>'` (WARNING) |
   | `Broadcaster recovered after a gap; resyncing this worker's clients ...` | `Broadcaster recovered after a gap; resyncing this worker's N clients ...` (WARNING) |
   | `Pub/sub subscriber <id> disconnected with messages ...` (WARNING) | `Pub/sub peer <id> left with N messages unacknowledged` (INFO) |
   | `A pub/sub peer has ... it has not acknowledged ...; closing its connection`, `A pub/sub peer did not acknowledge a message on topic <topic> within N seconds; closing its connection` | `Closing peer <id>: <reason> (N messages and N bytes pending, silent for N seconds)` (WARNING) |
@@ -386,6 +387,13 @@ refused source and a failure on the server's own side.
   every connection, which its Unix socket connection does not take, so each scope store command
   failed with a TypeError. Connections over TCP keep their 5-second command and connect timeouts
   and their keepalive, now from redis-py's own defaults.
+
+- **Scopes: reflogs that a repack set aside no longer count toward a clone's size.** With
+  [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes)
+  set, as it is by default, the server measures a clone's git directory before and after each
+  fetch. That walk also went through the reflogs a repack moved aside for removal, a file per
+  ref, until they were removed: on a clone with 250,000 of them a fetch took about 3 seconds
+  longer, and they counted toward the limit, so they could put the clone past it.
 
 - **`GET /statistics` lists a quiet worker's clients again once the worker is heard.** With
   [`OPAL_STATISTICS_ENABLED`](/getting-started/configuration#opal_statistics_enabled), 0.10.0
