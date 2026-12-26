@@ -67,8 +67,9 @@ The service keeps its name, `broadcast_channel`, so the outage tests restart, ki
 Redis the way they do PostgreSQL. CI runs this lane in the E2E job of `tests.yml`, after the run
 on PostgreSQL and on the same images:
 - on a pull request that changes the Redis code: `opal_server/backbone.py`, `pubsub.py`,
-  `publisher.py` or `redis_utils.py`, a line that names redis in a `pyproject.toml`
-  or in `uv.lock`, or `docker-compose-redis.yml`
+  `publisher.py` or `redis_utils.py`, `docker-compose.yml` or `docker-compose-redis.yml`, a
+  line that names redis in the suite's own modules (`app-tests/*.py`), or a line that names
+  redis, permit-broadcaster or fastapi-websocket-pubsub in a `pyproject.toml` or in `uv.lock`
   (`.github/scripts/redis-paths-changed.sh` decides)
 - on every push to master or a release branch, and on every manual run, since the release
   runs no E2E tests of its own
@@ -132,8 +133,8 @@ Where the suite checks more than `run.sh` did:
 - The statistics check fails when a server reports other counts. In `run.sh` its `grep` could
   not fail the run.
 - The outage checks look only at lines logged during their own outage, not at the whole run:
-  every worker reconnects after the kill, and the buffering of internal topics happens during
-  the consistency outage, before the channel comes back.
+  every worker reconnects after the kill, and in the consistency outage a webhook posted while
+  the channel is down is held and goes out once it is back.
 - A data update fetches the servers' own `/policy-data` route, not a third-party API, so no
   update leaves the stack, and none fetches over HTTPS.
   `test_each_client_trusts_a_full_ca_bundle` checks instead, with no network, that each client's
