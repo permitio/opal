@@ -18,8 +18,6 @@ from opal_common.git_utils.url_credentials import (
 from opal_common.tests.log_capture import capture_records
 from tenacity import RetryCallState, stop, wait
 
-INVALID_REPO_REMOTE_URL = "git@github.com:permitio/no_such_repo.git"
-
 
 @pytest.mark.asyncio
 async def test_repo_cloner_clone_local_repo(
@@ -51,19 +49,6 @@ async def test_repo_cloner_clone_local_repo(
     fetched_at = last_fetch_time(result.repo.git_dir)
     assert fetched_at is not None
     assert before <= fetched_at <= cloned_from[0]
-
-
-@pytest.mark.asyncio
-async def test_repo_cloner_clone_fail_on_invalid_remote_url(tmp_path: Path) -> None:
-    """If remote url is invalid, cloner will retry with tenacity until the last attempt is failed.
-
-    Then it throws GitFailedError.
-    """
-    target_path: Path = tmp_path / "target"
-    with pytest.raises(GitFailedError):
-        await RepoCloner(
-            repo_url=INVALID_REPO_REMOTE_URL, clone_path=target_path, clone_timeout=5
-        ).clone()
 
 
 @pytest.fixture

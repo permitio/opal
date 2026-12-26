@@ -72,7 +72,15 @@ MANIFEST_CASES = {
             "other/.manifest": lines("data.json", "abac.rego"),
             "some/dir/.manifest": lines("to"),
             "some/dir/to/.manifest": lines("file.rego"),
-        }
+        },
+        # All of the bundle's files, in this order: other/data.json, referenced again, is
+        # skipped, and some, which holds no .manifest, adds nothing.
+        bundle_starts_with=(
+            "other/data.json",
+            "some/dir/to/file.rego",
+            "other/abac.rego",
+            "rbac.rego",
+        ),
     ),
     "duplicates and missing lines": ManifestCase(
         {
@@ -462,46 +470,6 @@ def test_a_manifest_of_json_that_is_not_an_object_is_read_as_paths(
     assert bundle.manifest[0] == "rbac.rego"
     warnings = [r["message"] for r in records.emitted if r["level"].name == "WARNING"]
     assert any(text in warning for warning in warnings)
-
-
-def test_bundle_maker_sorts_according_to_explicit_manifest_nested(
-    local_repo: Repo, helpers: Helpers
-) -> None:
-    """Test bundle maker filtered on directory only returns opa files from that directory."""
-    repo: Repo = local_repo
-    root = Path(repo.working_dir)
-
-    # Create multiple recursive .manifest files
-    helpers.create_new_file_commit(
-        repo,
-        root / ".manifest",
-        contents="other/data.json\nsome/dir\nother\nrbac.rego\nsome",
-    )
-    helpers.create_new_file_commit(
-        repo,
-        root / "other/.manifest",
-        contents="data.json\nabac.rego",
-    )
-    helpers.create_new_file_commit(repo, root / "some/dir/.manifest", contents="to")
-    helpers.create_new_file_commit(repo, root / "some/dir/to/.manifest", contents="file.rego")
-
-    commit = cast(Commit, repo.head.commit)
-
-    maker = BundleMaker(repo, in_directories={Path()}, extensions=OPA_FILE_EXTENSIONS)
-    bundle: PolicyBundle = maker.make_bundle(commit)
-    # assert the bundle is a complete bundle (no old hash, etc)
-    assert_is_complete_bundle(bundle)
-    # assert the commit hash is correct
-    assert bundle.hash == commit.hexsha
-
-    # assert manifest compiled in right order, redundant references skipped ('other/data.json'),
-    # and empty directories ignored ('some')
-    assert bundle.manifest == [
-        "other/data.json",
-        "some/dir/to/file.rego",
-        "other/abac.rego",
-        "rbac.rego",
-    ]
 
 
 def test_bundle_maker_nested_manifest_cycle(local_repo: Repo, helpers: Helpers) -> None:
