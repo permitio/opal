@@ -41,7 +41,7 @@ HTTP_PROXY=http://username:password@proxy.example.com:8080
 HTTPS_PROXY=http://username:password@proxy.example.com:8080
 ```
 
-Without credentials in its URL, the proxy's credentials are taken from the entry for the proxy's host in `~/.netrc` (or the file `NETRC` names). OPAL sends them to the proxy only, in a `Proxy-Authorization` header: with each `http://` request, and with the `CONNECT` of each `https://` request.
+Without credentials in its URL, the proxy's credentials for OPAL's HTTP requests are taken from the entry for the proxy's host in `~/.netrc` (or the file `NETRC` names). OPAL sends them to the proxy only, in a `Proxy-Authorization` header: with each `http://` request, and with the `CONNECT` of each `https://` request. The client's WebSocket connections to the server, and data fetches with [`OPAL_HTTP_FETCHER_PROVIDER_CLIENT`](/getting-started/configuration#opal_http_fetcher_provider_client)`=httpx`, read no `~/.netrc`: they send the proxy only the credentials in its URL, so a proxy that requires credentials needs them there.
 
 A request that carries its own token, such as the client's requests to the server, takes no credentials from `~/.netrc` for the host it goes to, so an entry for that host, or a `default` entry, does not stop it.
 
@@ -136,7 +136,7 @@ For more advanced configurations, you can check the Proxy Configuration section 
 
 If experiencing timeouts, ensure:
 1. Proxy allows WebSocket connections (for OPAL real-time updates)
-2. Proxy idle timeout is long enough for WebSocket connections: the client keeps its connections to the server open, and they can be quiet for a long time between updates. Raise the timeout, or set [`OPAL_KEEP_ALIVE_INTERVAL`](/getting-started/configuration#opal_keep_alive_interval) to fewer seconds than it, so that the client pings the server before the proxy closes a quiet connection
+2. Proxy idle timeout is long enough for WebSocket connections: the client keeps its connections to the server open, and sends a WebSocket ping on each every 20 seconds, so a connection without updates is never quiet for longer. For a proxy that closes connections idle for less, raise its timeout, or set [`OPAL_KEEP_ALIVE_INTERVAL`](/getting-started/configuration#opal_keep_alive_interval) to fewer seconds than it, so that the client also sends keep-alive messages more often
 3. Network policies allow traffic between proxy and both networks
 
 ### Authentication Errors
