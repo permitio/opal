@@ -5,8 +5,9 @@
 # manual runs always run it.
 #
 # The Redis code, the files and lines that shape the run on Redis:
-#   - the Redis broadcaster, the pub/sub code and the broadcast URI check of opal-server, the E2E
-#     suite's Redis compose file and the stack it sits on (REDIS_FILES below);
+#   - what opal-server adds to the pub/sub library's broadcaster (backbone.py), its pub/sub code
+#     and its broadcast URI check, the E2E suite's Redis compose file and the stack it sits on
+#     (REDIS_FILES below);
 #   - an added or removed line that names redis, in any case, in the E2E suite's own modules
 #     (app-tests/*.py, not app-tests/git-leak): the Redis run's readiness check and compose file;
 #   - an added or removed line that names redis, in any case, or permit-broadcaster or
