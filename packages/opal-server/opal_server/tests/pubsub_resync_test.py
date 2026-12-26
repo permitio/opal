@@ -4,7 +4,9 @@ The clients of a worker miss the other workers' publishes during a gap. Once the
 back and the broadcaster sent what it held, the worker closes each client with code 1012
 and no reason, as before (``OPAL_BROADCAST_RESYNC_ON_RECONNECT``, on by default): a client
 connects again and fetches its policy and data, once for an outage, also one that flaps. A
-publish made during the gap reaches the other workers once the backbone is back, as the
+client that stopped reading, whose close cannot be written, is given up after a while, so the
+other clients and the broadcaster's later reconnect hooks do not wait for it. A publish made
+during the gap reaches the other workers once the backbone is back, as the
 broadcaster held it; with ``OPAL_BROADCAST_FREEZE_ON_DISCONNECT`` on, the server's publishes
 freeze instead, but only with the resync on. A peer that leaves with messages it did not
 acknowledge is counted.
@@ -13,12 +15,14 @@ acknowledge is counted.
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, cast
 
 import pytest
 import websockets
 from opal_common.monitoring import metrics
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.utils import get_authorization_header
+from opal_server import pubsub as pubsub_module
 from opal_server.config import opal_server_config
 from opal_server.pubsub import NOTIFY_CHANNEL_CLOSED_METRIC, PubSub
 from opal_server.tests.pubsub_reply_timeout_test import _NeverAcknowledges, _scoped_peer
@@ -33,7 +37,11 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 from opal_server.tests.shared_backbone import SharedBackbone
+from starlette.websockets import WebSocketState
 from websockets.asyncio.client import ClientConnection
+
+if TYPE_CHECKING:
+    from fastapi import WebSocket
 
 
 @pytest.fixture(autouse=True)
@@ -82,6 +90,57 @@ async def test_after_a_backbone_gap_the_worker_closes_its_clients_with_1012() ->
         assert (peer.close_code, peer.close_reason) == (1012, "")
     [line] = starting_with(logs.emitted, "Broadcaster recovered after a gap")
     assert line["level"].name == "WARNING"
+    [line] = starting_with(logs.emitted, "Resynced this worker's clients")
+    assert line["message"].endswith("closed 2 connection(s)")
+
+
+class _StopsReading:
+    """A ``/ws`` connection whose peer stopped reading, so the server cannot write its close.
+
+    As Starlette's does, its close marks the application's side closed before it waits to write
+    the frame; here the wait never ends.
+    """
+
+    def __init__(self) -> None:
+        self.application_state = WebSocketState.CONNECTED
+        self.client_state = WebSocketState.CONNECTED
+
+    async def close(self, code: int = 1000, reason: str | None = None) -> None:
+        del code, reason
+        self.application_state = WebSocketState.DISCONNECTED
+        await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_stopped_reading_holds_up_neither_the_resync_nor_the_later_hooks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its close is given up after a while: the next clients are closed, and the hooks run.
+
+    The broadcaster runs its reconnect hooks one after the other, and the server's catch-up
+    hooks come after the resync.
+    """
+    monkeypatch.setattr(pubsub_module, "CLOSE_TIMEOUT", 0.05)
+    backbone = SharedBackbone()
+    pubsub = _worker(backbone)
+    broadcaster = pubsub.broadcaster
+    assert broadcaster is not None
+    later_hook_ran = asyncio.Event()
+
+    async def later_hook() -> None:
+        later_hook_ran.set()
+
+    broadcaster.on_reconnect(later_hook)
+    with capture_records() as logs:
+        async with _serving(_app(pubsub)) as host:
+            await pubsub.connection_manager.connect(cast("WebSocket", _StopsReading()))
+            async with _client(host) as first, _client(host) as second:
+                await _gap(pubsub, backbone)
+                for peer in (first, second):
+                    await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
+                await asyncio.wait_for(later_hook_ran.wait(), TIMEOUT)
+    for peer in (first, second):
+        assert (peer.close_code, peer.close_reason) == (1012, "")
     [line] = starting_with(logs.emitted, "Resynced this worker's clients")
     assert line["message"].endswith("closed 2 connection(s)")
 

@@ -23,6 +23,7 @@ from fastapi_websocket_pubsub.rpc_event_methods import (
     parse_topics,
 )
 from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
+    CLOSE_TIMEOUT,
     DeliveryLimits,
     PendingDeliveries,
     WebSocketRpcEventNotifier,
@@ -976,6 +977,10 @@ async def _close_unless_gone(
     The server closed it itself when the peer did not acknowledge in time
     (``_PeerNotifier``), or the peer dropped or closed it first; a close
     then has nothing to close, and would raise into the ASGI server.
+
+    A peer that stopped reading can keep the close frame from being written, so the close
+    gets at most the library's ``CLOSE_TIMEOUT``, as the library's own closes do; past it
+    the connection counts as not closed.
     """
     if WebSocketState.DISCONNECTED in (
         websocket.application_state,
@@ -983,7 +988,15 @@ async def _close_unless_gone(
     ):
         return False
     try:
-        await websocket.close(code, reason)
+        async with asyncio.timeout(CLOSE_TIMEOUT):
+            await websocket.close(code, reason)
+    # Before OSError, which TimeoutError is a subclass of.
+    except TimeoutError:
+        logger.debug(
+            "A pub/sub peer's connection took no close within {seconds}s",
+            seconds=CLOSE_TIMEOUT,
+        )
+        return False
     except (WebSocketDisconnect, RuntimeError, OSError) as exc:
         logger.debug("A pub/sub peer's connection was gone at close: {exc!r}", exc=exc)
         return False
@@ -1222,7 +1235,9 @@ class PubSub:
         The broadcaster calls it once it sent what it held. Every worker had the same gap and
         resyncs its own clients, after a random wait up to BROADCAST_RESYNC_SETTLE_SECONDS so
         that the workers do not all at once. Each client is closed with 1012, without a reason
-        as before 0.10.1, and connects again; the closes are spaced out too.
+        as before 0.10.1, and connects again; the closes are spaced out too. A close that a
+        peer does not take in time (``_close_unless_gone``) counts as not closed, so the next
+        clients, and the broadcaster's reconnect hooks after this one, do not wait for it.
         """
         if not opal_server_config.BROADCAST_RESYNC_ON_RECONNECT:
             logger.info("Broadcaster recovered after a gap; client resync disabled")
