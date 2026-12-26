@@ -135,7 +135,7 @@ convention = "google"
 ban-relative-imports = "all"
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-"websockets.legacy".msg = "Deprecated in websockets 17, and pytest cannot report its use here."
+"websockets.legacy".msg = "Deprecated by websockets: use websockets.asyncio."
 
 [tool.ruff.lint.flake8-type-checking]
 # pydantic and FastAPI evaluate annotations at runtime, so the imports they use must never
