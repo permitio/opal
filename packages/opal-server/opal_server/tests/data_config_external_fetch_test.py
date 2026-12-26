@@ -364,8 +364,17 @@ def no_env_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest_asyncio.fixture
-async def env_proxy(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Proxy]:
+async def env_proxy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[_Proxy]:
+    """A proxy that HTTP_PROXY names, with no netrc credentials for it.
+
+    The proxy's credentials may come from the netrc file, and the developer's ~/.netrc could
+    have an entry for 127.0.0.1, or a default one.
+    """
     _clear_env_proxy(monkeypatch)
+    no_credentials = tmp_path / "empty-netrc"
+    no_credentials.write_text("")
+    no_credentials.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(no_credentials))
     proxy = _Proxy()
     await proxy.server.start_server()
     monkeypatch.setenv("HTTP_PROXY", str(proxy.server.make_url("")))
