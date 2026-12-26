@@ -22,3 +22,16 @@ reason = """\
 Listed by pip's vendored SBOM (pip/_vendor), not installed: pip vendors only pkg_resources from \
 that setuptools release, and the advisory is in package_index, which it does not vendor. The \
 installed setuptools is 84.1 or newer."""
+
+[[waiver]]
+id = "GHSA-wwq9-3cpr-mm53"
+package = "hashbrown"
+version = "0.15.0"
+images = ["permitio/opal-client-cedar"]
+expires = 2027-06-08
+reason = """\
+A crate of the cedar-agent 0.2.2 binary, from its Cargo.lock. The latest GA release, 0.10.0, \
+ships that binary, and the weekly rebuild keeps it and gates it against this file; this tree \
+ships cedar-agent 0.3.0, so the pull-request gate reports that the waiver covers no finding. \
+The advisory is in hashbrown's borsh serialization, built only with its borsh feature, and the \
+lock has no borsh crate. Delete it once a GA release with cedar-agent 0.3.0 is the latest."""
