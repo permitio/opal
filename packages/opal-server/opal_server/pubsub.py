@@ -6,6 +6,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
+from itertools import batched
 from threading import Lock
 from typing import TYPE_CHECKING, Annotated, NoReturn, override
 from uuid import uuid4
@@ -846,7 +847,9 @@ class _PeerRpcMethods(RpcEventServerMethods):
         before any subscriber gets it: a bigger one would reach this worker's
         subscribers and no other's. A client's statistics record is no data
         update and is not held to NOTIFY: refusing it would close the
-        client's connection each time it connects.
+        client's connection each time it connects. As in 0.10.0, a publish is
+        not held to ``OPAL_PUBSUB_CLIENT_MAX_TOPICS``, which limits the topics
+        a peer subscribes to.
 
         Raises:
             RpcRefusedError: the call is past a limit, names a topic the peer's token
@@ -880,7 +883,25 @@ class _PeerRpcMethods(RpcEventServerMethods):
             )
             if not names:
                 return published
-        return await super().publish(names, data, sync=sync, notifier_id=notifier_id)
+        return await self._publish_through_the_library(
+            names, data, sync=sync, notifier_id=notifier_id
+        )
+
+    async def _publish_through_the_library(
+        self, topics: list[str], data: object, *, sync: bool, notifier_id: str | None
+    ) -> bool:
+        """Hand a publish that passed every check to the library, in calls it takes.
+
+        The library refuses a call naming more topics than ``OPAL_PUBSUB_CLIENT_MAX_TOPICS``,
+        so a publish naming more goes in parts of that many topics, in order. That happens
+        only with ``OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE`` off or above it.
+        """
+        held = self.event_notifier.topic_limits.max_topics
+        if held is None or len(topics) <= held:
+            return await super().publish(topics, data, sync=sync, notifier_id=notifier_id)
+        for part in batched(topics, held, strict=False):
+            await super().publish(list(part), data, sync=sync, notifier_id=notifier_id)
+        return True
 
     def _refuse_publishes_in_own_scope(self, topics: list[str], claims: JWTClaims) -> None:
         """Refuse a publish on the token's own scopes' topics, unless a setting allows it.

@@ -10,7 +10,8 @@ a topic once however often it subscribes to it, so a publish reaches it once.
 
 A publish and an unsubscribe are de-duplicated and held to the topics one
 call may name too, refused past it like a subscribe (one WARNING, the
-connection closed). A publish naming an allowed topic many times is delivered,
+connection closed), but not to the topics a peer may hold, as in 0.10.0.
+A publish naming an allowed topic many times is delivered,
 to the subscribers and to the broadcaster, once. An unsubscribe skips the
 topics the peer does not hold with one DEBUG line for the call, not one log
 line each.
@@ -453,6 +454,30 @@ async def test_a_publish_of_more_topics_than_one_call_may_name_is_refused(limits
     [line] = starting_with(logs.emitted, "Refused a pub/sub publish: it comes to")
     assert "6 topics" in line["message"]
     assert "OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE" in line["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_on")
+async def test_a_publish_is_not_held_to_the_topics_a_peer_may_hold(limits: _Limits) -> None:
+    """As in 0.10.0: that limit is on what a peer subscribes to, not on what it publishes.
+
+    With no limit on the topics of one call, a publish naming more topics than a peer may hold
+    reaches the subscribers of every one of them, and the publisher stays connected.
+    """
+    limits(per_subscribe=0, per_peer=3)
+    pubsub = _pubsub()
+    topics = [f"tenant-a:data:t{n}" for n in range(7)]
+    async with _connected_peers(
+        pubsub,
+        _token(peer_type="client", allowed_scopes=["tenant-a"]),
+        [topics[0], topics[-1]],
+    ) as (listener, publisher):
+        answer = await _remote(publisher).publish(topics=topics, data={}, sync=True)
+        assert answer.result is True
+        await _publish(pubsub, "sentinel")
+        delivered = await listener.topics_up_to("sentinel")
+        assert publisher.connections == 1
+    assert sorted(delivered) == sorted([topics[0], topics[-1], "sentinel"])
 
 
 @pytest.mark.asyncio
