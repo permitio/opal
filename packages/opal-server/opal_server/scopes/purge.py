@@ -375,8 +375,9 @@ class LeaderScopePurger:
         This CAN block for a long time and the caller must bound it: a purge's
         first act is to take ``lock_source``, held by a sync across a whole
         clone/fetch (unbounded when ``SCOPES_GIT_FETCH_TIMEOUT`` is 0), and it
-        then does a ``scopes.all()`` and a confirmation ``publish()`` against a
-        Redis/broadcaster client with no socket timeout. The watcher calls this
+        then does a ``scopes.all()``, which only SCOPES_STORE_READ_TIMEOUT
+        bounds as a whole (the Redis client's own timeouts bound each connect
+        and each reply), and a confirmation ``publish()``. The watcher calls this
         after cancelling its tasks (so the lock holders are gone) and under an
         ``asyncio.wait_for``.
         """
@@ -434,10 +435,11 @@ class LeaderScopePurger:
                         asyncio.wait_for(check, timeout=timeout) if timeout > 0 else check
                     )
                 except TimeoutError:
-                    # Bounded because this read is held under lock_source and the
-                    # Redis client has no socket timeout — an unreachable store
-                    # would otherwise wedge this source's lock for the life of
-                    # the process.
+                    # Bounded as a whole because this read is held under
+                    # lock_source, and the Redis client's own timeouts bound
+                    # only each connect and each reply, of which a read of
+                    # every scope makes many: a slow store would otherwise
+                    # hold this source's lock for as long as the read goes on.
                     #
                     # Direction follows master's rule: over-purging self-heals,
                     # under-purging is a permanent leak. A repoint's old source

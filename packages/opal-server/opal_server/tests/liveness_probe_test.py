@@ -487,8 +487,9 @@ async def test_a_store_that_does_not_answer_does_not_hold_the_sync(
 ) -> None:
     """The scope check gives up after SCOPES_STORE_READ_TIMEOUT and the sync goes on (fails open).
 
-    It is made holding the clone's lock, and the Redis client has no socket timeout: unbounded, a
-    store that never answers would hold every later sync and purge of the source.
+    It is made holding the clone's lock, and the Redis client's own timeouts bound only each
+    connect and each reply: unbounded, a slow store would hold every later sync and purge of the
+    source for as long as the read goes on.
     """
     monkeypatch.setattr(
         "opal_server.scopes.service.opal_server_config.SCOPES_STORE_READ_TIMEOUT", 0.05

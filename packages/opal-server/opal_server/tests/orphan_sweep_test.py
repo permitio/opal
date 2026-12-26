@@ -858,10 +858,9 @@ async def test_the_look_s_own_read_is_bounded_by_the_store_read_timeout(
 ) -> None:
     """The look's own read of the store is bounded by SCOPES_STORE_READ_TIMEOUT.
 
-    A read that never answers (a connection left half-open after a
-    failover: the Redis client has no socket timeout) ends the look as a
-    store_error once SCOPES_STORE_READ_TIMEOUT runs out, and the next look
-    reads again.
+    A read that does not end (a slow store: the Redis client's own timeouts
+    bound only each connect and each reply) ends the look as a store_error
+    once SCOPES_STORE_READ_TIMEOUT runs out, and the next look reads again.
     """
     read_timeout = _ReadTimeout(monkeypatch)
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)

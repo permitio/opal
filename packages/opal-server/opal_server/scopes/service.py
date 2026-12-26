@@ -690,10 +690,10 @@ class ScopesService:
             # already purged, so cloning it again would strand a dir that
             # nothing reclaims (no later purge names that source).
             # Bounded as a whole: the fetcher asks under the clone's
-            # lock_source, and the Redis client's own timeouts (each connect
-            # and each reply, retried once; the URL can change them) bound
-            # only each step. A TimeoutError fails open there, as any other
-            # error of the read does.
+            # lock_source, and the Redis client's own timeouts bound only
+            # each connect and each reply (the URL can change them; a
+            # connection error is retried once). A TimeoutError fails open
+            # there, as any other error of the read does.
             timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
             read = self._scopes.get(scope_id)
             try:
@@ -808,7 +808,9 @@ class ScopesService:
         with two changes master did not have:
 
         - the store read is bounded by SCOPES_STORE_READ_TIMEOUT, because it is
-          taken under ``lock_source`` and the Redis client has no socket timeout;
+          taken under ``lock_source`` and the Redis client's own timeouts bound
+          only each connect and each reply, of which a read of every scope
+          makes many;
         - the removal is skipped while a git op is in flight for the source.
           Master freed the handle unconditionally; freeing one a lingering
           timed-out call still holds on a pool thread is the
