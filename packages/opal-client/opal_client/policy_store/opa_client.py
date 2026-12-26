@@ -111,8 +111,10 @@ class _RefusedOAuthToken(retry_base):
 
 
 #: The attempts of OPAL_POLICY_STORE_CONN_RETRY, for a call that did not reach OPA (or the OAuth
-#: server) or that it could not serve then, and for OPA's 401 to an OAuth token. One that it
-#: refused (any other 4xx status but 408, 425 and 429), or that failed in the client, would fail
+#: server) or that it could not serve then, and for OPA's 401 to an OAuth token. Any
+#: aiohttp.ClientError or OSError counts as not reaching it, a URL that is not valid and a
+#: certificate that does not verify too. A call that it refused (any other 4xx status but 408, 425
+#: and 429), or that the client could not make (such as for data it cannot encode), would fail
 #: again, so it is made once.
 _CONN_RETRY = opal_client_config.POLICY_STORE_CONN_RETRY.toTenacityConfig()
 RETRY_CONFIG: _RetryConfig = {

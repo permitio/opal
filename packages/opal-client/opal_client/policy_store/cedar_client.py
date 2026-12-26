@@ -40,8 +40,10 @@ if TYPE_CHECKING:
 
 
 #: The attempts of OPAL_POLICY_STORE_CONN_RETRY, for a call that did not reach cedar-agent or that
-#: it could not serve then. One that it refused (a 4xx status but 408, 425 and 429), or that
-#: failed in the client, would fail again, so it is made once.
+#: it could not serve then. Any aiohttp.ClientError or OSError counts as not reaching it, a URL
+#: that is not valid and a certificate that does not verify too. A call that it refused (a 4xx
+#: status but 408, 425 and 429), or that the client could not make (such as for data it cannot
+#: encode), would fail again, so it is made once.
 _RETRY_CONFIG: _RetryConfig = {
     "wait": RETRY_CONFIG["wait"],
     "stop": RETRY_CONFIG["stop"],
