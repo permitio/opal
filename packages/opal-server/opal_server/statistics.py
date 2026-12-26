@@ -89,6 +89,13 @@ class ServerKeepalive(BaseModel):
     """A worker's periodic notice that it is alive."""
 
     worker_id: str
+    heard_again: list[str] = Field(
+        default_factory=list,
+        description="the workers this one dropped for silence, with their clients' records, "
+        "and has heard again since: each of them sends those records again. Its keepalives "
+        "name each such worker once. Empty from a worker of an earlier release, and a worker "
+        "of an earlier release ignores it.",
+    )
 
 
 logger = get_logger("opal.statistics")
@@ -189,11 +196,30 @@ SLEEP_TIME_FOR_BROADCASTER_READER_TO_START = 2
 # (OpalStatistics._send_records_again): about 100 records a second from each worker.
 _RESEND_INTERVAL_SECONDS = 0.02
 # How many of the workers it dropped for silence a worker remembers, the latest
-# ones, to tell when it hears one of them again.
+# ones, to tell when it hears one of them again; and how many of those it heard
+# again it keeps for its keepalives to name (ServerKeepalive.heard_again).
 _DROPPED_SERVERS_KEPT = 1000
+# The most bytes the workers a keepalive names as heard again take as JSON: with
+# the rest of the keepalive, well under what Postgres's NOTIFY takes
+# (POSTGRES_NOTIFY_MAX_BYTES), about 110 worker ids. The others wait for the
+# keepalives after.
+_HEARD_AGAIN_MAX_BYTES = 4000
 # The part of the keepalive timeout a worker leaves for keepalives that reach it
 # late, or wait while its own event loop is held up (OpalStatistics._keepalive_round).
 _KEEPALIVE_MARGIN = 0.25
+
+_STRING_JSON = pydantic.TypeAdapter(str)
+
+
+def _json_bytes(text: str) -> int | None:
+    """How many bytes ``text`` takes as JSON, as the broadcaster sends it.
+
+    None when it has no JSON form, as with a lone surrogate.
+    """
+    try:
+        return len(_STRING_JSON.dump_json(text))
+    except ValueError:  # pydantic's PydanticSerializationError
+        return None
 
 
 class OpalStatistics:
@@ -252,6 +278,9 @@ class OpalStatistics:
         self._seen_servers: dict[str, datetime] = {}
         # The workers dropped for silence, oldest first (at most _DROPPED_SERVERS_KEPT).
         self._dropped_servers: dict[str, None] = {}
+        # The workers dropped for silence and heard again that no keepalive of this worker
+        # has named yet, oldest first (at most _DROPPED_SERVERS_KEPT).
+        self._heard_again: dict[str, None] = {}
         self._periodic_keepalive_task: asyncio.Task[None] | None = None
         # When this worker last sent its keepalive (_keepalive_round).
         self._last_keepalive: datetime | None = None
@@ -354,20 +383,48 @@ class OpalStatistics:
         up, often kept this worker's from it too: then it dropped this worker's
         clients, and lists them again once it has their records. When it did not
         drop this worker, as when only ``worker_id``'s own broadcasts could not be
-        sent, it holds them already, and nothing sends this worker the records of
-        ``worker_id``'s clients: they are listed here again only when they connect
-        again.
+        sent, or in an outage that ended between the two workers' checks, it holds
+        them already, and does not know that this worker dropped its own. So this
+        worker's next keepalive names ``worker_id`` as heard again
+        (``_take_heard_again``), and ``worker_id`` sends the records of its clients
+        again when it gets it.
 
         Call with ``_lock`` held.
         """
         if worker_id not in self._dropped_servers:
             return
         del self._dropped_servers[worker_id]
+        self._heard_again.pop(worker_id, None)
+        self._heard_again[worker_id] = None
+        if len(self._heard_again) > _DROPPED_SERVERS_KEPT:
+            del self._heard_again[next(iter(self._heard_again))]
         logger.debug(
             "Statistics: heard worker {worker} again after dropping it for silence",
             worker=topic_for_log(worker_id),
         )
         self._send_records_again_soon()
+
+    def _take_heard_again(self) -> list[str]:
+        """The workers heard again that this worker's next keepalive names, no longer kept.
+
+        They are the oldest first, as many as take at most ``_HEARD_AGAIN_MAX_BYTES``
+        as JSON; the others wait for the keepalives after. Any peer may publish a
+        keepalive, so a worker id may be one that alone takes more, or that has no
+        JSON form: such an id is never named, and is no longer kept.
+        """
+        named: list[str] = []
+        size = len("[]")
+        for worker_id in list(self._heard_again):
+            id_bytes = _json_bytes(worker_id)
+            if id_bytes is None or len("[]") + id_bytes > _HEARD_AGAIN_MAX_BYTES:
+                del self._heard_again[worker_id]
+                continue
+            if size + id_bytes + len(",") > _HEARD_AGAIN_MAX_BYTES:
+                break
+            del self._heard_again[worker_id]
+            named.append(worker_id)
+            size += id_bytes + len(",")
+        return named
 
     def _send_records_again_soon(self) -> None:
         """Have the records of this worker's clients sent again (``_send_records_again``).
@@ -449,6 +506,9 @@ class OpalStatistics:
         dropped them. A worker that counts as this one does drops a worker only
         after keepalives that far apart, and one of 0.10.0, which counts to when
         its round runs, after keepalives the timeout apart.
+
+        The keepalive names the workers this one dropped for silence and heard
+        again that no keepalive before named (``_take_heard_again``).
         """
         timeout = opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT
         margin = timeout * _KEEPALIVE_MARGIN
@@ -460,9 +520,9 @@ class OpalStatistics:
             else min(started, last + timedelta(seconds=timeout / 2 - margin))
         )
         await self._expire_old_servers(as_of=as_of)
+        keepalive = ServerKeepalive(worker_id=self._worker_id, heard_again=self._take_heard_again())
         self._publish(
-            opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL,
-            ServerKeepalive(worker_id=self._worker_id).model_dump(),
+            opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL, keepalive.model_dump()
         )
         now = datetime.now(UTC)
         self._last_keepalive = now
@@ -666,6 +726,18 @@ class OpalStatistics:
     async def _receive_other_worker_keepalive_message(
         self, _subscription: Subscription, keepalive_message: object
     ) -> None:
+        """Count the worker that sent a keepalive as heard from now.
+
+        This worker sends the records of its clients again when it dropped that
+        worker for silence (``_send_again_if_dropped``), and when the keepalive
+        names this worker among those its sender heard again: the sender dropped
+        them while this worker kept hearing it. A keepalive of a worker of an
+        earlier release names none.
+
+        Args:
+            _subscription (Subscription): not used, we get it from callbacks.
+            keepalive_message (ServerKeepalive): the other worker's keepalive.
+        """
         keepalive = _parsed(
             ServerKeepalive,
             keepalive_message,
@@ -677,6 +749,13 @@ class OpalStatistics:
             self._seen_servers[keepalive.worker_id] = datetime.now(UTC)
             self._state.servers.add(keepalive.worker_id)
             self._send_again_if_dropped(keepalive.worker_id)
+            if self._worker_id in keepalive.heard_again:
+                logger.debug(
+                    "Statistics: worker {worker} heard this worker again after dropping it "
+                    "for silence",
+                    worker=topic_for_log(keepalive.worker_id),
+                )
+                self._send_records_again_soon()
 
     async def _add_client(self, _subscription: Subscription, stats_message: object) -> None:
         """Add client record to statistics state.

@@ -12,11 +12,18 @@ A record from a worker of an earlier release names no worker, and stays until
 its channel goes.
 
 A worker that was only quiet, as in a broadcaster outage or with its event loop
-held up, gets its clients listed again without any of them connecting again
-when it dropped the worker that dropped it, or when its own keepalives were
-three quarters of the timeout or more apart. A worker that hears again a worker
-it dropped sends the records of its own clients again, as the other often
-dropped them too; so does a worker whose keepalives were that far apart. A
+held up, gets its clients listed again without any of them connecting again. A
+worker that hears again a worker it dropped sends the records of its own
+clients again, as the other often dropped them too; so does a worker whose
+keepalives were three quarters of the timeout or more apart. Its next keepalive
+names the worker it heard again, which sends the records of its own clients
+again too: so a worker dropped by one side only, as when only its own
+broadcasts could not be sent, or in an outage that ended between the two
+workers' checks, gets its clients listed there again. A keepalive names those
+workers once each, at most the latest ``_DROPPED_SERVERS_KEPT``, and only as
+many as fit well under what Postgres's NOTIFY takes: the others go in the
+keepalives after. A worker of 0.10.0 reads such a keepalive as one without
+them, and a worker of this release reads one of 0.10.0 as naming none. A
 worker counts the time since it heard another only up to a quarter of the
 timeout after its keepalive before, so that one held up drops no worker whose
 keepalives waited for it. The records go out spread out, each as the worker
@@ -30,20 +37,29 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, tzinfo
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, cast, override
 from uuid import uuid4
 
 import pytest
+from broadcaster import Broadcast
 from fastapi_websocket_pubsub import EventBroadcaster, PubSubEndpoint
+from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
 from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server import statistics
+from opal_server.backbone import POSTGRES_NOTIFY_MAX_BYTES
 from opal_server.config import opal_server_config
 from opal_server.statistics import ChannelStats, OpalStatistics, ServerKeepalive, SyncResponse
 from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT, TopicListPubSub
 from opal_server.tests.scope_policy_clone_wait_test import until
-from opal_server.tests.shared_backbone import CHANNEL, SharedBackbone
+from opal_server.tests.shared_backbone import (
+    CHANNEL,
+    SharedBackbone,
+    _Connection,
+    _SharedBroadcast,
+)
+from pydantic import BaseModel
 
 ADD_CLIENT = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
 KEEPALIVE = opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL
@@ -81,9 +97,10 @@ class _Backbone:
     """The broadcaster: a publish reaches every worker listening, its own too, as JSON.
 
     A killed worker hears nothing, and nothing it publishes goes out. A publish
-    made while the backbone is ``down`` reaches only its own worker: the others
-    never get it. A worker whose event loop is ``held`` up handles what reaches
-    it only once it is released.
+    made while the backbone is ``down``, or by a ``muted`` worker, reaches only
+    its own worker: the others never get it. A muted worker still hears the
+    others. A worker whose event loop is ``held`` up handles what reaches it
+    only once it is released.
     """
 
     def __init__(self) -> None:
@@ -101,7 +118,7 @@ class _Backbone:
         self._pending += 1
         self._idle.clear()
         data = json.loads(json.dumps(data))
-        return self._delivered(sender, topics, data, to_others=not self.down)
+        return self._delivered(sender, topics, data, to_others=not self.down and not sender.muted)
 
     async def _delivered(
         self, sender: _Endpoint, topics: list[str], data: object, *, to_others: bool
@@ -133,6 +150,7 @@ class _Endpoint:
     def __init__(self, backbone: _Backbone) -> None:
         self.backbone = backbone
         self.killed = False
+        self.muted = False
         self.held = False
         self.waiting: list[tuple[_Callback, Subscription, object]] = []
 
@@ -222,6 +240,18 @@ async def _outage(backbone: _Backbone, clock: type[_Clock], workers: tuple[_Work
             await worker.keepalive_round()
     await backbone.settled()
     backbone.down = False
+
+
+async def _rounds(clock: type[_Clock], *workers: _Worker) -> None:
+    """Each of ``workers`` in turn runs its round a quarter of the timeout after the one before.
+
+    That is the keepalive task's round (``OpalStatistics._keepalive_round``). Its
+    keepalive reaches the workers it can reach before the next round runs.
+    """
+    for worker in workers:
+        clock.seconds += TIMEOUT_S / 4
+        await worker.stats._keepalive_round()
+        await worker.endpoint.backbone.settled()
 
 
 @pytest.fixture
@@ -490,6 +520,94 @@ async def test_a_client_that_leaves_while_the_records_go_out_again_is_not_listed
             await worker.stats.stop()
 
 
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_a_worker_dropped_by_the_other_side_only_gets_its_clients_listed_there_again(
+    clock: type[_Clock],
+) -> None:
+    """As when only the quiet worker's broadcasts cannot be sent, for longer than the timeout.
+
+    The quiet worker hears the other all along, so it drops no one, and its
+    keepalives are never far apart: only the keepalive of the other, which
+    names it as heard again, tells it that its client was dropped there. No
+    client connects again.
+
+    Mutation: without the records sent again by a worker that a keepalive
+    names, the other worker did not list kit-one.
+    """
+    backbone = _Backbone()
+    quiet, other = await _started(backbone), await _started(backbone)
+    try:
+        await backbone.settled()
+        await quiet.connect("kit-one")
+        await other.connect("kit-two")
+        await backbone.settled()
+        channels = other.channels()
+        assert quiet.channels() == channels
+
+        quiet.endpoint.muted = True
+        await _rounds(clock, quiet, other, quiet, other, quiet, other)
+        assert other.listed() == {"kit-two": 1}
+        assert quiet.listed() == BOTH
+
+        quiet.endpoint.muted = False
+        await _rounds(clock, quiet)
+        await other.records_sent_again()
+        await _rounds(clock, other)
+        await quiet.records_sent_again()
+
+        assert other.listed() == quiet.listed() == BOTH
+        assert other.channels() == channels
+    finally:
+        for worker in (quiet, other):
+            await worker.stats.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_after_an_outage_that_ends_between_two_checks_each_worker_lists_every_client(
+    clock: type[_Clock],
+) -> None:
+    """The backbone is down for the rounds at 15, 20 and 25 seconds, 5 seconds out of phase.
+
+    one's round at 30 seconds counts the time to 25 seconds, 20 seconds after
+    it last heard two, and drops two's client. two last heard one at 10
+    seconds, and hears it again at 30, before its own check could drop one: it
+    still lists kit-one, and has no reason to send its records again until
+    one's keepalive names it. No client connects again.
+
+    Mutation: without the records sent again by a worker that a keepalive
+    names, one did not list kit-two.
+    """
+    backbone = _Backbone()
+    one, two = await _started(backbone), await _started(backbone)
+    try:
+        await backbone.settled()
+        await one.connect("kit-one")
+        await two.connect("kit-two")
+        await backbone.settled()
+        channels = one.channels()
+
+        await _rounds(clock, two, one)
+        backbone.down = True
+        await _rounds(clock, two, one, two)
+        backbone.down = False
+        await _rounds(clock, one)
+        assert one.listed() == {"kit-one": 1}
+        assert two.listed() == BOTH
+
+        await _rounds(clock, two)
+        await one.records_sent_again()
+        await _rounds(clock, one)
+        await two.records_sent_again()
+
+        assert one.listed() == two.listed() == BOTH
+        assert one.channels() == two.channels() == channels
+    finally:
+        for worker in (one, two):
+            await worker.stats.stop()
+
+
 async def _keepalives(stats: OpalStatistics, *workers: str) -> None:
     for worker in workers:
         await stats._receive_other_worker_keepalive_message(KEEPALIVES, {"worker_id": worker})
@@ -615,6 +733,186 @@ async def test_a_worker_remembers_only_the_latest_workers_it_dropped(
     await _records_sent_again(stats)
 
     assert endpoint.published == [([ADD_CLIENT], own.model_dump())]
+
+
+async def _dropped_and_heard_again(
+    stats: OpalStatistics, clock: type[_Clock], *workers: str
+) -> None:
+    """``stats`` hears ``workers``, drops them after the timeout, and hears them again."""
+    await _keepalives(stats, *workers)
+    clock.seconds += TIMEOUT_S
+    await stats._expire_old_servers()
+    await _keepalives(stats, *workers)
+
+
+def _keepalives_sent(endpoint: TopicListPubSub) -> list[dict[str, Any]]:
+    """The keepalives published on ``endpoint``, as JSON brings them to the other workers."""
+    return [
+        json.loads(json.dumps(data)) for topics, data in endpoint.published if topics == [KEEPALIVE]
+    ]
+
+
+def _heard_again_named(endpoint: TopicListPubSub) -> list[list[str]]:
+    """The workers each keepalive published on ``endpoint`` names as heard again."""
+    return [keepalive["heard_again"] for keepalive in _keepalives_sent(endpoint)]
+
+
+def _broadcast_bytes(keepalive: dict[str, Any]) -> int:
+    """The size of ``keepalive`` as the broadcaster sends it to the backbone."""
+    notification = BroadcastNotification(notifier_id="0" * 32, topics=[KEEPALIVE], data=keepalive)
+    return len(notification.model_dump_json().encode())
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_a_keepalive_names_each_worker_heard_again_once(clock: type[_Clock]) -> None:
+    """Mutation: without the workers named taken out, the keepalive after named quiet again."""
+    endpoint = TopicListPubSub()
+    stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
+    await _dropped_and_heard_again(stats, clock, "quiet")
+
+    for _ in range(2):
+        await stats._keepalive_round()
+    await _records_sent_again(stats)
+
+    assert _heard_again_named(endpoint) == [["quiet"], []]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_keepalives_name_a_thousand_workers_heard_again_within_postgres_notify(
+    clock: type[_Clock],
+) -> None:
+    """As after an outage in a fleet of a thousand workers, each with a 32-character id.
+
+    Postgres's NOTIFY takes a payload shorter than 8000 bytes: a keepalive it
+    refused would reach no other worker, and they would drop its sender. Each
+    keepalive names as many as fit well under that, the oldest first, and the
+    next ones the rest.
+
+    Mutation: without the limit, one keepalive named them all, in about 35 kB.
+    """
+    endpoint = TopicListPubSub()
+    stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
+    workers = [f"{number:032x}" for number in range(statistics._DROPPED_SERVERS_KEPT)]
+    await _dropped_and_heard_again(stats, clock, *workers)
+
+    for _ in range(10):
+        await stats._keepalive_round()
+    await _records_sent_again(stats)
+
+    named = _heard_again_named(endpoint)
+    assert [worker for heard_again in named for worker in heard_again] == workers
+    assert named[-1] == []
+    assert max(map(_broadcast_bytes, _keepalives_sent(endpoint))) < POSTGRES_NOTIFY_MAX_BYTES
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+@pytest.mark.parametrize(
+    "unfit",
+    [pytest.param("w" * 4000, id="too-long"), pytest.param("w\ud800", id="no-json-form")],
+)
+async def test_a_worker_id_no_keepalive_can_carry_is_never_named_and_holds_up_no_other(
+    clock: type[_Clock], unfit: str
+) -> None:
+    """Any peer may publish a keepalive, under any worker id.
+
+    Mutation: without such an id left out, no keepalive named quiet (too long),
+    or the keepalive named an id the broadcaster cannot send as JSON (a lone
+    surrogate).
+    """
+    endpoint = TopicListPubSub()
+    stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
+    await _dropped_and_heard_again(stats, clock, unfit, "quiet")
+
+    for _ in range(2):
+        await stats._keepalive_round()
+    await _records_sent_again(stats)
+
+    assert _heard_again_named(endpoint) == [["quiet"], []]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_a_keepalive_names_only_the_latest_workers_heard_again(
+    clock: type[_Clock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As when more workers are heard again than keepalives named since.
+
+    Mutation: without the limit, the keepalive named quiet-1 and quiet-2 too.
+    """
+    monkeypatch.setattr(statistics, "_DROPPED_SERVERS_KEPT", 2)
+    endpoint = TopicListPubSub()
+    stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
+    await _dropped_and_heard_again(stats, clock, "quiet-1", "quiet-2")
+    await _dropped_and_heard_again(stats, clock, "quiet-3", "quiet-4")
+
+    await stats._keepalive_round()
+    await _records_sent_again(stats)
+
+    assert _heard_again_named(endpoint) == [["quiet-3", "quiet-4"]]
+
+
+class _KeepaliveOf0100(BaseModel):
+    """The keepalive as a worker of opal-server 0.10.0 reads it: a plain model, as there.
+
+    pydantic ignores the keys of a message that such a model does not name.
+    """
+
+    worker_id: str
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_a_worker_of_0_10_0_reads_a_keepalive_that_names_workers_heard_again(
+    clock: type[_Clock],
+) -> None:
+    """As in a rolling upgrade, with workers of both releases on one backbone.
+
+    A worker of 0.9 reads only the keepalive's ``worker_id`` key.
+    """
+    endpoint = TopicListPubSub()
+    stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
+    await _dropped_and_heard_again(stats, clock, "quiet")
+
+    await stats._keepalive_round()
+    await _records_sent_again(stats)
+
+    [keepalive] = _keepalives_sent(endpoint)
+    assert keepalive["heard_again"] == ["quiet"]
+    assert _KeepaliveOf0100.model_validate(keepalive).worker_id == stats._worker_id
+    assert keepalive["worker_id"] == stats._worker_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+@pytest.mark.parametrize(
+    "keepalive",
+    [
+        pytest.param({"worker_id": "sender"}, id="of-0.10.0"),
+        pytest.param({"worker_id": "sender", "heard_again": ["other"]}, id="naming-another"),
+    ],
+)
+async def test_a_keepalive_that_does_not_name_this_worker_is_counted_and_sends_no_records(
+    keepalive: dict[str, Any],
+) -> None:
+    """As in a rolling upgrade: a worker of 0.10.0 sends keepalives without ``heard_again``.
+
+    Mutation: sending the records again for a keepalive that names any worker,
+    this worker sent its record for the one naming another.
+    """
+    endpoint = TopicListPubSub()
+    stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
+    await stats._add_client(ADDED, _own_record(stats).model_dump())
+
+    with capture_records() as logs:
+        await stats._receive_other_worker_keepalive_message(KEEPALIVES, keepalive)
+    await _records_sent_again(stats)
+
+    assert stats.state.servers == {stats._worker_id, "sender"}
+    assert endpoint.published == []
+    assert starting_with(logs.emitted, "Got invalid statistics keepalive") == []
 
 
 @pytest.mark.asyncio
@@ -758,13 +1056,16 @@ class _Member:
         return _channels(self.stats)
 
 
-def _member(backbone: SharedBackbone) -> _Member:
+def _member(
+    backbone: SharedBackbone, broadcast_type: Callable[[str], Broadcast] | None = None
+) -> _Member:
+    """A worker whose broadcaster connects with ``broadcast_type``, the backbone's own if None."""
     notifier = EventNotifier()
     broadcaster = EventBroadcaster(
         "memory://",
         notifier,
         channel=CHANNEL,
-        broadcast_type=backbone.factory,
+        broadcast_type=broadcast_type or backbone.factory,
         backoff_min=0.01,
         backoff_max=0.02,
         operation_timeout=1.0,
@@ -775,15 +1076,16 @@ def _member(backbone: SharedBackbone) -> _Member:
 
 
 @asynccontextmanager
-async def _fleet(backbone: SharedBackbone, count: int) -> AsyncGenerator[list[_Member]]:
-    """``count`` workers, each listening to the backbone, with their statistics running."""
-    members = [_member(backbone) for _ in range(count)]
+async def _fleet(
+    backbone: SharedBackbone, *members: _Member
+) -> AsyncGenerator[tuple[_Member, ...]]:
+    """``members``, each listening to the backbone, with their statistics running."""
     async with AsyncExitStack() as stack:
         for member in members:
             await stack.enter_async_context(member.broadcaster.get_listening_context())
             stack.push_async_callback(member.stats._publish_tasks.shutdown)
             stack.push_async_callback(member.stats.stop)
-        await until(lambda: backbone.subscriber_count() == count)
+        await until(lambda: backbone.subscriber_count() == len(members))
         for member in members:
             await member.stats.run()
         yield members
@@ -806,7 +1108,7 @@ async def test_on_the_library_broadcaster_each_worker_lists_every_client_after_a
     monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", statistics.MIN_TIME_TO_WAIT)
     monkeypatch.setattr(statistics, "_RESEND_INTERVAL_SECONDS", 0)
     backbone = SharedBackbone()
-    async with _fleet(backbone, 2) as (one, two):
+    async with _fleet(backbone, _member(backbone), _member(backbone)) as (one, two):
         await one.connect("kit-one")
         await two.connect("kit-two")
         await until(lambda: one.listed() == two.listed() == BOTH)
@@ -818,3 +1120,68 @@ async def test_on_the_library_broadcaster_each_worker_lists_every_client_after_a
         await until(lambda: one.listed() == two.listed() == BOTH)
 
         assert one.channels() == two.channels() == channels
+
+
+class _Muting:
+    """A broadcaster's ``broadcast_type`` whose connections cannot publish while ``muted``.
+
+    They still read: the worker hears the others.
+    """
+
+    def __init__(self, backbone: SharedBackbone) -> None:
+        self.muted = False
+        self._backbone = backbone
+
+    def __call__(self, _url: str) -> Broadcast:
+        return _SharedBroadcast(_MutedConnection(self._backbone, self))
+
+
+class _MutedConnection(_Connection):
+    def __init__(self, backbone: SharedBackbone, muting: _Muting) -> None:
+        super().__init__(backbone)
+        self._muting = muting
+
+    @override
+    async def publish(self, channel: str, message: str) -> None:
+        if self._muting.muted:
+            msg = "publish refused"
+            raise ConnectionError(msg)
+        await super().publish(channel, message)
+
+
+@pytest.mark.asyncio
+async def test_on_the_library_broadcaster_a_worker_whose_broadcasts_failed_is_listed_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the quiet worker's publishes fail, for longer than the timeout; it reads all along.
+
+    The broadcaster holds its broadcasts meanwhile, and sends them once it can
+    publish again. No client connects again. The clients connect once each
+    worker has heard the other's keepalive, which comes after its wakeup: no
+    worker has a client when it handles a wakeup, so none answers one, and no
+    answer held by the quiet worker's broadcaster lists kit-one again.
+
+    Mutation: without the records sent again by a worker that a keepalive
+    names, the other worker did not list kit-one.
+    """
+    monkeypatch.setattr(opal_server_config, "STATISTICS_SERVER_KEEPALIVE_TIMEOUT", 0.5)
+    monkeypatch.setattr(statistics, "SLEEP_TIME_FOR_BROADCASTER_READER_TO_START", 0)
+    monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", statistics.MIN_TIME_TO_WAIT)
+    monkeypatch.setattr(statistics, "_RESEND_INTERVAL_SECONDS", 0)
+    backbone = SharedBackbone()
+    muting = _Muting(backbone)
+    async with _fleet(backbone, _member(backbone, muting), _member(backbone)) as (quiet, other):
+        workers = {quiet.stats._worker_id, other.stats._worker_id}
+        await until(lambda: quiet.stats.state.servers == other.stats.state.servers == workers)
+        await quiet.connect("kit-one")
+        await other.connect("kit-two")
+        await until(lambda: quiet.listed() == other.listed() == BOTH)
+        channels = other.channels()
+
+        muting.muted = True
+        await until(lambda: other.listed() == {"kit-two": 1})
+        assert quiet.listed() == BOTH
+        muting.muted = False
+        await until(lambda: other.listed() == BOTH)
+
+        assert other.channels() == channels

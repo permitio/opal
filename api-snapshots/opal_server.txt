@@ -774,6 +774,7 @@ opal_server.statistics:PROBLEMS_LISTED attribute
 opal_server.statistics:RECORD_OVERHEAD_BYTES attribute
 opal_server.statistics:SLEEP_TIME_FOR_BROADCASTER_READER_TO_START attribute
 opal_server.statistics:ServerKeepalive class (pydantic.BaseModel)
+opal_server.statistics:ServerKeepalive.heard_again attribute
 opal_server.statistics:ServerKeepalive.worker_id attribute required
 opal_server.statistics:ServerStats class (pydantic.BaseModel)
 opal_server.statistics:ServerStats.clients attribute required

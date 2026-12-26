@@ -3,8 +3,9 @@
 With ``OPAL_STATISTICS_ENABLED`` on, each worker hands the messages of the
 statistics channels to its handlers. A message is whatever its publisher
 sent, and any token may publish on the add-client channel. A message that is
-not a JSON object (a list, a string, null), a keepalive without a worker id,
-or a remove-client message that is not a channel id, gets the handler's
+not a JSON object (a list, a string, null), a keepalive without a worker id or
+whose ``heard_again`` is not a list of worker ids, or a remove-client message
+that is not a channel id, gets the handler's
 WARNING and changes nothing. The WARNING says what is wrong, not what the
 message held, and stays short however many problems the message has or
 however long its keys are. The handler takes the next message as before,
@@ -164,7 +165,12 @@ async def test_a_sync_response_after_ones_that_are_not_objects_is_applied() -> N
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "message", [*NOT_OBJECTS, pytest.param({"id": "worker-1"}, id="no-worker-id")]
+    "message",
+    [
+        *NOT_OBJECTS,
+        pytest.param({"id": "worker-1"}, id="no-worker-id"),
+        pytest.param({"worker_id": "worker-1", "heard_again": STRING}, id="heard-again-not-a-list"),
+    ],
 )
 async def test_a_keepalive_that_is_not_an_object_with_a_worker_id_is_refused(
     message: object,
