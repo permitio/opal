@@ -25,6 +25,487 @@ Read more about **[OPAL+ here](/opal-plus/introduction)**.
 
 ---
 
+## OPAL - 0.10.1
+
+#### Pub/sub libraries
+
+OPAL now runs on fastapi-websocket-pubsub 2.0, fastapi-websocket-rpc 0.2 and permit-broadcaster
+0.3, which reconnect to the backbone, hold broadcasts during an outage and back clients off
+after a refusal. OPAL's own code for these is gone. The wire format is unchanged: opal-client
+0.8, 0.9 and 0.10.0 work against a 0.10.1 server, and a 0.10.1 client against a 0.10.0 server. No
+setting must change at once.
+
+- **Broker outages.** A worker that loses the backbone, or cannot reach it when it starts,
+  keeps its clients connected, holds its broadcasts (up to
+  [`OPAL_BROADCAST_REPLAY_BUFFER_SIZE`](/getting-started/configuration#opal_broadcast_replay_buffer_size)
+  and `OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES`) and sends them in order once it is subscribed
+  again. It then closes its clients with code 1012 so they fetch their policy and data again,
+  as before. A broadcast that the backbone takes longer than 10 seconds to accept is held too.
+  With [`OPAL_BROADCAST_FREEZE_ON_DISCONNECT`](/getting-started/configuration#opal_broadcast_freeze_on_disconnect)
+  on, a worker that has not reached the backbone since it started now freezes its publishes as
+  well. Outside scopes mode, the policy watcher's leader now pulls the policy repository once
+  after each outage, for the webhooks it missed, whatever
+  [`OPAL_BROADCAST_RESYNC_ON_RECONNECT`](/getting-started/configuration#opal_broadcast_resync_on_reconnect)
+  is set to. In scopes mode the leader runs one sync pass of every scope after an outage, as in
+  0.10.0: only with `OPAL_BROADCAST_RESYNC_ON_RECONNECT` on, and a source in backoff waits for
+  its delay. A broadcaster that gives up
+  ([`OPAL_BROADCAST_RECONNECT_MAX_RETRIES`](/getting-started/configuration#opal_broadcast_reconnect_max_retries))
+  closes the worker's clients with code 1013, and the worker restarts, as in 0.10.0 at most once
+  per [`OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`](/getting-started/configuration#opal_broadcast_reconnect_backoff_max_seconds).
+- **Postgres backbone: 2 connections per worker.** The Postgres pool opens 2 connections, and
+  grows to at most 10 (`BROADCASTER_PG_MAX_POOL_SIZE`). 0.10.0 opened 10 per worker at once,
+  which could exhaust the database's `max_connections` during a rolling restart. A broadcast
+  that Postgres refuses (a NOTIFY payload of 8000 bytes or more) is dropped with a WARNING that
+  names its topics and size, and the broadcaster goes on with the next.
+- **Postgres backbone: a driver in the scheme.** A Postgres `OPAL_BROADCAST_URI` that names a
+  driver in its scheme, as SQLAlchemy writes it (`postgresql+asyncpg://`), which
+  permit-broadcaster 0.3 takes and 0.10.0 refused, gets the NOTIFY size checks of `postgres://`:
+  a data update too big for NOTIFY answers 413, and a big policy update is published per
+  directory.
+- **Redis backbone: broadcasts go out on a connection opened for them.** A worker reads the
+  backbone on 2 Redis connections: one subscribes, and the other is a publishing connection that
+  the backend opens beside it and that the worker does not use. The worker sends its broadcasts
+  on a third connection, which it opens when it has broadcasts to send and closes once none are
+  left. So at a low rate of broadcasts each one opens a new connection, with its AUTH and, on
+  `rediss://`, its TLS handshake, and a worker that publishes holds 3 connections while it sends.
+  0.10.0 kept a pool of up to 10 connections per worker open and reused them. See the connection
+  budget under [`OPAL_BROADCAST_URI`](/getting-started/configuration#opal_broadcast_uri).
+- **Redis URI.** The Redis password in
+  [`OPAL_BROADCAST_URI`](/getting-started/configuration#opal_broadcast_uri) is sent to Redis as
+  written, as by every earlier release, and the server warns at startup when it has a `%`. A
+  `username` or `password` in the URI's query, which 0.10.0 handed to redis-py, is still used
+  when the URI has none before its host, percent-decoded as in 0.10.0. Of the other query
+  parameters, only the TLS options `ssl_ca_certs`, `ssl_cert_reqs`, `ssl_certfile`,
+  `ssl_check_hostname` and `ssl_keyfile` of a `rediss://` URI have an effect. The server drops
+  the rest, with a warning that names them, and still starts: options such as `socket_timeout`
+  or `max_connections`, an option without a value (such as `ssl_cert_reqs=`), which 0.10.0
+  ignored, the values after the first of a TLS option given more than once, which 0.10.0
+  ignored too, and the other TLS options that 0.10.0 handed to redis-py (`ssl_ca_path`,
+  `ssl_ca_data`, `ssl_password`, `ssl_min_version`, `ssl_ciphers`). Give a private CA in
+  `ssl_ca_certs`, as a file, and a client key that needs no password, or TLS with Redis fails;
+  the TLS versions and ciphers are Python's defaults. The `ssl_*` options take fewer spellings:
+  `ssl_cert_reqs` is `none`, `optional` or `required`, and `ssl_check_hostname` is `true`,
+  `false`, `yes`, `no`, `1` or `0`. 0.10.0 took any value of `ssl_check_hostname`: `off`, `f`
+  and `n` meant false too, in any case, any other value true, and with `ssl_cert_reqs=none` it
+  checked no host name. The server replaces a value the backend does not take, or `true` beside
+  `ssl_cert_reqs=none`, by `true` or `false` as 0.10.0 read it, with a warning at startup that
+  names the value it uses. `ssl_keyfile` without `ssl_certfile` is refused. A URI the broadcaster
+  refuses stops the server at start with exit code 3, as in 0.10.0, after one ERROR without the
+  password: `Cannot start: OPAL_BROADCAST_URI cannot be used: <why>`.
+- **Close codes.** The server closes a `/ws` peer with 1008 and a reason when it refuses the
+  peer (a topic it may not use, too many topics, too much data in a publish), with 1013 when the
+  peer falls behind or the broadcaster gave up, and with 1012 for the resync after a backbone
+  outage. A call of a method the server does not have now gets 1008 too, with the reason
+  `The requested RPC method is not available.`, and a call that fails on the server gets 1011
+  with the reason `internal error`; 0.10.0 closed both with 1000 and no reason. The client waits
+  before it connects again: a random time of up to a second, twice as long after each failure
+  that follows, at most 30 seconds after a refusal (a 1008 or 1013) and 120 seconds after
+  another failure. A failure is a refusal, a failed attempt to connect, or the close of a
+  connection that lasted less than a minute: the client keeps counting across such connections,
+  where 0.10.0 counted again from each connection and reconnected at once after a close that was
+  no refusal. So a server that keeps closing connections soon after they open is tried again
+  after up to 120 seconds. A connection that lasted a minute starts the count again, and after
+  its close the client reconnects at once, unless the server refused it.
+- **Slow peers.** [`OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT`](/getting-started/configuration#opal_pubsub_client_reply_timeout)
+  is now the time a peer may go without acknowledging any message while it has some pending;
+  each acknowledgement starts it again. `OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES` counts each
+  message's data, its topic and 1 KiB of overhead. `opal_server.pubsub.notify_channel_closed` is
+  sent once per connection that ended with messages unacknowledged, with their number as its
+  value. The server gives each `/ws` close at most 10 seconds, as the pub/sub library gives its
+  own closes, so a client that stopped reading no longer holds up the resync of the other
+  clients after a backbone gap, or the policy watcher's catch-up that runs after it.
+- **A negative `OPAL_PUBSUB_CLIENT_*` limit stops the server at start**, with a message that names
+  the setting (`OPAL_<setting> must be 0 (no limit) or more`). This covers
+  `OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT`, `_MAX_PENDING`, `_MAX_PENDING_BYTES`,
+  `_MAX_TOPICS_PER_SUBSCRIBE`, `_MAX_TOPICS` and `_MAX_TOPIC_LENGTH`; `0` still sets no limit.
+  0.10.0 started with such a limit, and then closed every `/ws` peer or refused its calls.
+- **Settings.** `OPAL_BROADCAST_RECONNECT_ENABLED` has no effect: the broadcaster always
+  reconnects. The server still accepts it, and logs a warning at startup when it is `false`;
+  remove it. `OPAL_BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS` is the longest first wait, which
+  doubles up to `OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS` with half of each wait random.
+  `OPAL_BROADCAST_RESYNC_SETTLE_SECONDS` is the shortest wait after a reconnect before the held
+  broadcasts are sent. The other broadcaster settings keep their meaning.
+- **Log lines.** The libraries log the backbone and the client connections, so these lines
+  change. Update log monitors and searches built on the old ones.
+
+  | Before (0.10.0) | Since 0.10.1 |
+  | --- | --- |
+  | `Broadcaster listener connected to channel`, `Broadcaster listener subscribed to channel ... again after` | `Broadcast reader subscribed` (INFO), with `again after Ns without a subscription` after a gap |
+  | `Broadcaster listener error (attempt N)` (ERROR), `Broadcast subscriber ended ...` (WARNING) | `Broadcast connection failed (<error type>)` and `Broadcast connection lost (<cause>). Reconnecting` (WARNING), then `Connecting to the broker again in Ns` (INFO) |
+  | `Broadcaster reconnect exhausted after N attempts; giving up so the worker can restart` (ERROR), then `Restarting the worker in Ns` (INFO) when the worker waited, and OPAL's `Broadcaster gave up reconnecting to the backbone; restarting this worker` (ERROR) only as the worker restarted | `Broadcast reader gave up after N failed attempts` (ERROR), then at once OPAL's `Broadcaster gave up reconnecting to the backbone; restarting this worker` (ERROR). When the worker began reading the backbone less than `OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS` ago, `Restarting the worker in Ns` (INFO) follows, and the worker restarts once that wait is over, as in 0.10.0; otherwise it restarts at once |
+  | `Broadcast to backbone failed (...); buffered for replay` (WARNING) | `Broadcasting failed (...). Holding N broadcasts, dropped N` (WARNING at the first failure of an outage, INFO after); broadcasts made once the outage is known are held without a line |
+  | `Broadcast replay buffer full` (INFO) | `Dropping broadcasts that do not fit in the buffer, oldest first` (WARNING, once an outage) |
+  | `Replaying N buffered broadcast(s)`, `Replayed N of N buffered broadcasts` | `Sent N held broadcasts, dropped N` (INFO) |
+  | `Dropped a broadcast on topic ...` and `Dropped a buffered broadcast on topic ...` (WARNING), and on Postgres `Dropped a broadcast on topic ... unsent: Postgres's NOTIFY takes less than 8000 bytes` (ERROR) | `The broker refused a broadcast on <topics> of <size> bytes (<error type>). Dropped` (WARNING) |
+  | `Dropping malformed incoming broadcast: N validation error(s) at ...` (ERROR) | `Discarding an invalid broadcast notification on channel '<channel>'` (WARNING) |
+  | `Broadcaster recovered after a gap; resyncing this worker's clients ...` | `Broadcaster recovered after a gap; resyncing this worker's N clients ...` (WARNING) |
+  | `Pub/sub subscriber <id> disconnected with messages ...` (WARNING) | `Pub/sub peer <id> left with N messages unacknowledged` (INFO) |
+  | `A pub/sub peer has ... it has not acknowledged ...; closing its connection`, `A pub/sub peer did not acknowledge a message on topic <topic> within N seconds; closing its connection` | `Closing peer <id>: <reason> (N messages and N bytes pending, silent for N seconds)` (WARNING) |
+  | A `/ws` call the server refuses: only the server's own line | The server's line, then the RPC library's `RPC connection refused (<code>) in method '<method>': '<reason>'. Further such refusals of this token or address for 60 seconds log at DEBUG.` (WARNING once a minute for a token or address, DEBUG between, as the server's own refusal lines; not limited with `WS_RPC_LOGGING=LOGURU`). A message that is not an RPC message gets the library's line alone, without a method and with the reason `a message is not an RPC message` |
+  | opal-client: `Trying to connect to Pub/Sub server - <url>`, `Connected to PubSub server <url>` (INFO) | `Connected to <host:port>` (INFO), once connected; the URL's credentials and path are left out |
+  | opal-client: `The server closed the pub/sub connection to <url>: <reason>; retrying in Ns.` | `RPC connection closed (<code>): <reason>` (WARNING) and `Connecting to <host:port> again in Ns` (INFO) |
+  | opal-client: `The pub/sub connection to <url> failed (<error>); retrying in Ns.`, and `The server refused the pub/sub connection to <url> (HTTP <status>); retrying in Ns. Check that OPAL_CLIENT_TOKEN is valid ...` | `RPC connection failed (<error type>)`, `RPC connection failed (InvalidStatus, HTTP <status>)` for a refused handshake (WARNING), and `Connecting to <host:port> again in Ns` (INFO) |
+  | opal-client: `RPC Error` (ERROR, with a traceback) for a connect callback that failed | `RPC connection failed (<error type>) at <file>:<line>` (WARNING, no traceback) |
+  | opal-client: `Closed the pub/sub connection on a message from the server larger than OPAL_PUBSUB_MAX_MESSAGE_BYTES (N bytes): <reason>. ...` (WARNING), also when the server or a proxy closed the connection on a message the client published | `The pub/sub connection closed on a message too big for one side (code 1009): <reason>. ...` (WARNING). It names the client's limit, to compare with the limit the reason names, and gives the advice for each side: raise `OPAL_PUBSUB_MAX_MESSAGE_BYTES` together with the server's limits when the client refused a message from the server, or publish less at once when the server or a proxy refused one the client published |
+
+- **Code that imports the packages.** `opal_server.pubsub_resilience` and
+  `opal_server.broadcast_redis` are removed; the freeze moved to `opal_server.backbone`
+  (`FreezingPubSubEndpoint`). `opal_client.pubsub_connection.OpalPubSubClient` is removed: use
+  the library's `PubSubClient` with `pubsub_connect_kwargs()`, which takes no argument now.
+  `handshake_refused_status`, `HANDSHAKE_REFUSED_STATUSES` and `CLOSE_MESSAGE_TOO_BIG` are
+  removed. A call that the server does not answer in time raises `TimeoutError`, not
+  `RpcChannelClosedException`.
+
+#### Scopes
+
+- **`PUT /scopes` answers 422 for a source that no sync can use.** It stored such a scope with
+  201, and every clone and fetch then refused it, so the scope never got its policy. These
+  sources are: an scp-like URL with a password, a URL with a credential in its query string,
+  fragment or a path parameter, a URL that is not `http(s)` whose user holds its password, a
+  user, password or token with a newline or a NUL, and an SSH URL whose host the server cannot
+  tell. The reply gives the reason the sync logs, never the URL. Every URL form that a sync can
+  use is accepted as before. A scope stored with such a source is still read, and each sync
+  refuses it as before. A service that writes such a scope again and again now gets 422 instead
+  of 201. See [A scope's source URL](/overview/scopes#a-scopes-source-url).
+
+#### One ERROR for a broken scope repository
+
+In scopes mode, a repository that keeps failing no longer logs an ERROR on every attempt. A
+failed clone or fetch (a git error or a timeout) logs its ERROR the first time since the source
+last worked, then DEBUG; the next clone or fetch that succeeds logs
+`Source <url> recovered after <n> failures` at INFO. A branch the remote lacks logs its ERROR
+once, then DEBUG, until a sync finds it again
+(`Found target branch on remote again: <branch> (<url>)`, INFO). A worker that becomes the
+leader logs its own first failure of each source, and its own first missing branch, at ERROR: a
+source that is still failing logs one more ERROR when the leader changes. A repository in
+[`OPAL_SCOPES_READY_REQUIRED_REPOS`](/getting-started/configuration#opal_scopes_ready_required_repos)
+still logs an ERROR every time, and so do a changed SSH host key, a clone that is too large, a
+source whose URL the settings refuse and a failure on the server's own side. A source that git
+is not given (its host name resolves to no address, a redirect leads to a host the server does
+not fetch from, or its URL or credentials cannot be given to git safely) logs a WARNING every
+time.
+
+**An alert that counts these ERROR lines must move to the metrics:**
+
+| ERROR line | Metric |
+| --- | --- |
+| `Could not clone repo at <url>`, `Could not fetch policy for scope <scope_id>`, `Timed out fetching <url>` | `opal_server.scopes.git_op_failures`, with `reason:git_error` or `reason:timeout` |
+| `Did not find target branch on remote: <branch> (<url>)` | `opal_server.scopes.missing_branches` (new, no tags) |
+
+`git_op_failures` with `reason:git_error` has a new tag, `cause`: `key_rejected`,
+`repo_not_found`, `host_moved` or `other`. Metrics are sent with `OPAL_ENABLE_METRICS=true`
+(see [Monitoring OPAL](/tutorials/monitoring_opal#scope-git-metrics)).
+
+#### Policy bundles
+
+- **Requests for the same bundle at the same time share one build.** `GET /policy` and
+  `GET /scopes/{scope_id}/policy` build a bundle once for all the requests on a worker that ask
+  for it while it is being built: the same commit of the same branch, the same commit to diff
+  from, and the same folders and file settings. Each request gets the bytes it got before, and a
+  request whose `base_hash` gets the full bundle from `GET /scopes/{scope_id}/policy` logs its
+  INFO line under its own scope, also when it shares a build another scope started. A build that
+  fails fails each request that waited for it, and the next request builds again. A client that
+  disconnects does not stop the build for the others. Nothing is kept once a build ends.
+- **A worker builds at most 4 scope bundles at once**, as it reads the policy repository's clone
+  for at most 4 `GET /policy` requests at once; the other requests wait their turn. A request
+  whose scope's clone or branch cannot be read gets its answer at once, as before. A build that
+  waits for its turn is of the branch's commit when its requests arrived, as with `GET /policy`,
+  even when a fetch moves the branch meanwhile; requests that arrive after the fetch share their
+  own build of the new commit.
+- **Bundles with a `.manifest` build faster on big repositories.** Each line of a `.manifest`,
+  and each path a `GET /policy?path=` request names, used to walk the commit's whole tree, up to
+  twice per line. They now read only the folders on the way to the path, each once per build,
+  and a bundle no longer walks the tree to find out that it has no `.manifest`. A build keeps
+  only the entries of the folders it read: about as much memory as in 0.10.0. The bundles, their
+  order and their log lines are unchanged.
+- **Code that imports the packages.** `get_policy` in `opal_server.policy.bundles.api` takes the
+  folders as `paths`, and no longer takes `repo` and `input_paths`: the route reads the clone
+  only while it finds which bundle the request wants, and the build reads it on its own.
+  `GitPolicyFetcher.make_bundle` in `opal_server.git_fetcher` takes a keyword-only `head`, the
+  commit to build the bundle of; the clone and the branch are checked as before. Without it, the
+  bundle is of the branch head, as before.
+
+#### cedar-agent 0.3.0
+
+- **The `permitio/opal-client-cedar` image ships cedar-agent 0.3.0**, where 0.10.0 shipped 0.2.2.
+  It moves from Cedar 2.5 to Cedar 4.16, and refuses policies, data and settings that 0.2.2
+  accepted or ignored: among them two entities with the same `uid` and different contents, a
+  `uid` written as a string, a record with the same key twice, an attribute named `is` that is
+  not in quotes, and a `CEDAR_AGENT_*` variable with an invalid value. With a schema that has
+  action groups, and for `==` between two IP ranges, decisions can change. Before you upgrade,
+  load your own policies and data into the new image. See
+  [cedar-agent 0.3.0](/tutorials/cedar#cedar-agent-030) for what to check.
+- **The `permitio/opal-client-cedar` image runs cedar-agent with `MIMALLOC_PURGE_DELAY=0`**, as
+  cedar-agent's own image does. cedar-agent 0.3.0 is a static build that uses the mimalloc
+  allocator: with this setting it gives freed memory back at once, and without it the agent needs
+  about twice the memory. In exchange, decisions that bring entities are some 25% slower.
+  opal-client passes the variable on to the agent, so set it to another value in the container's
+  environment if you prefer speed to memory.
+- **When the agent does not enforce its token, opal-client no longer lists the other
+  `CEDAR_AGENT_*` variables that are set.** cedar-agent 0.3.0 does not start with an invalid one,
+  where 0.2.2 ignored them all, the token included, and opal-client logs the agent's reason. See
+  [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config).
+
+#### Code that embeds opal-client
+
+- **`OpalClient.add_start_hook()` and `add_stop_hook()` run your code as the client's app starts
+  and stops.** Each takes an async function without arguments; hooks run in the order they were
+  added. Start hooks run once the client launched its background tasks, and do not wait for the
+  policy store or the server. Stop hooks run before the client stops, so they can still use it;
+  each one runs even if one before it raised. Use them instead of `app.on_event`, which FastAPI
+  deprecates.
+- **The client's app has a lifespan.** Handlers added with `app.on_event` or
+  `app.router.add_event_handler` still run: startup handlers after the start hooks, shutdown
+  handlers after the client stopped, as before. Code that started the client's app by running
+  its router's startup handlers itself, such as a parent app that mounts it, now starts nothing
+  that way: enter `app.router.lifespan_context(app)` instead.
+- **A policy store can tell its instance id.** `get_instance_id()` of a policy store client raises
+  `NotImplementedError`, unless the store overrides it, as `OpaClient` does with OPA's
+  `labels.id`. A store of your own that restarts empty can return an id that each restart
+  changes: data source entries with `conditional_requests` then trust a `304` only while it
+  stays the same, and read the data at `dst_path` otherwise.
+- **`queue_url()` of the fetching engines takes `validators`**, a `CacheValidators` from
+  `opal_common.fetcher.conditional`, for a conditional fetch. A fetch provider of your own that
+  subclasses `HttpFetchProvider` and changes what `super()._process_()` returns gets a
+  `ValidatedData` or a `NotModified` there for an entry with `conditional_requests` on, and the
+  data as before otherwise; see
+  [Write your own fetch provider](/tutorials/write_your_own_fetch_provider).
+- **`DataFetcher.handle_url()` takes `validators`**, keyword only, a `CacheValidators`, and passes
+  it to the fetching engine. The data updater calls `handle_url()` for every fetch of a data
+  source entry, and passes `validators` only for the entries with `conditional_requests` on, so a
+  `DataFetcher` of your own that overrides `handle_url()` without the argument is called as
+  before for every other entry. To use `conditional_requests` with such an override, accept
+  `validators`, pass it on to `super().handle_url()`, and return what that returns. Until then
+  the client fetches those entries in full, and logs one WARNING that names the class.
+
+#### Package attestations
+
+- **Each sdist and wheel on PyPI has a signed build provenance attestation**, as each image has
+  since 0.10.0, so `gh attestation verify` checks a package file too. Before it signs them, the
+  release downloads every file back from PyPI and checks that its bytes are the ones it built and
+  tested. See [The packages](/overview/security#the-packages).
+
+#### Dependencies
+
+- **The pub/sub libraries.** All three packages require fastapi-websocket-pubsub 2.0 or later,
+  below 2.1, and fastapi-websocket-rpc 0.2 or later, below 0.3, where 0.10.0 took 1.0.1 and 0.1.29;
+  opal-server pins permit-broadcaster 0.3.0, where 0.10.0 pinned 0.2.7. A backend you install
+  beside it, such as Apache Pulsar's, must be of that version: see
+  [Run OPAL with Apache Pulsar](/tutorials/run_opal_with_pulsar).
+- **redis-py 8.2 or later.** opal-server requires redis-py 8.2 or later, below 9, where 0.10.0
+  took 6.1 or later: the Redis backend of permit-broadcaster 0.3 needs it. An opal-server
+  installed from PyPI beside your own code moves your redis-py with it. The images ship 8.2.1.
+- **websockets 17.4 or later, below 18**, where 0.10.0 took 16.0 or later with no upper bound: the
+  range of fastapi-websocket-pubsub 2.0 and fastapi-websocket-rpc 0.2. The images ship 17.4.
+- **tenacity 9.** fastapi-websocket-rpc 0.2 requires tenacity 9 or later, below 10, so an
+  environment that pins tenacity 8 must move it. opal-common and opal-client now state that
+  floor themselves. The images ship 9.2.1.
+- **slowapi 0.1.6 or later.** opal-server now states the floor an install already had: slowapi
+  0.1.5 requires a redis below 4, which the redis-py range leaves out. No install changes.
+- **Dependencies are past published advisories.** The packages require at least these versions:
+
+  | Dependency | Version | Advisories |
+  | --- | --- | --- |
+  | FastAPI | 0.163.2 | CVE-2026-155328 |
+  | pydantic | 2.14.2 | CVE-2026-133424, CVE-2026-133426, CVE-2026-133428, CVE-2026-133429 |
+  | Starlette | 1.11.2 | CVE-2026-152758, CVE-2026-155725, CVE-2026-155940, CVE-2026-156195 |
+  | urllib3 | 2.8.1 | CVE-2026-141412, CVE-2026-141413, CVE-2026-141414, CVE-2026-141415 |
+
+#### Added
+
+- **opal-client warns of very large data from any fetch provider**
+  ([#402](https://github.com/permitio/opal/issues/402),
+  [#1029](https://github.com/permitio/opal/pull/1029)). An entry's data over 10 MiB logs a
+  WARNING before the client saves it, with the entry's masked URL, its `dst_path` and the size,
+  whether a custom fetch provider brought the data, the HTTP one, or the update itself. The size
+  comes from the serialization the client already makes for the entry's report, so the data is
+  not serialized again. Nothing is refused, and `0` turns the warning off. A large HTTP response
+  can log this warning and the HTTP fetch provider's own. See
+  [`OPAL_DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES`](/getting-started/configuration#opal_data_updater_large_payload_warning_bytes).
+
+- **opal-client can refill an OPA that it does not run after OPA restarts**, off by default. An
+  OPA in its own container starts again with an empty store, and opal-client did not notice:
+  decisions were made on an empty store until the next updates, while `/healthy` answered 200.
+  With `OPAL_POLICY_STORE_REHYDRATION_ENABLED=true`, opal-client reads OPA's instance id every
+  `OPAL_POLICY_STORE_REHYDRATION_INTERVAL_SECONDS` (10 by default), and when it changes, loads the
+  whole policy and all data again, as it does for the inline OPA. Under OPA's authorization
+  policy, `system.authz` must allow `GET /v1/config`. See
+  [`OPAL_POLICY_STORE_REHYDRATION_ENABLED`](/getting-started/configuration#opal_policy_store_rehydration_enabled).
+
+- **API policy source: a signed bundle URL works**
+  ([#529](https://github.com/permitio/opal/issues/529)). The server added `/bundle.tar.gz` to
+  the end of [`OPAL_POLICY_BUNDLE_URL`](/getting-started/configuration#opal_policy_bundle_url),
+  which put it inside the query string of an Azure Blob Storage SAS URL or an S3 or Google Cloud
+  Storage pre-signed URL, and the download failed. A URL with a query string whose path ends in
+  `/bundle.tar.gz` is now requested as written; every other URL is requested as before. See
+  [signed URLs](/tutorials/track_an_api_bundle_server#signed-urls). With
+  `OPAL_POLICY_BUNDLE_SERVER_TYPE=AWS-S3`, the signature now covers the path and the query
+  string of the URL requested; it covered no query string, and took a `;` parameter off the
+  path. `opal_common.utils.build_aws_rest_auth_headers()` takes the query string as `query=`.
+
+- **opal-client can skip data that did not change**, off by default
+  ([#1001](https://github.com/permitio/opal/pull/1001)). A data source entry with
+  `"conditional_requests": true` in its `config` is fetched with the `ETag` and `Last-Modified`
+  of its last fetch, and when the source answers `304 Not Modified`, the client writes nothing to
+  the policy store and reports the entry saved, with `not_modified: true`. Each entry turns it on
+  for itself. The client fetches in full again after a failed fetch or save, after another update
+  writes over the entry's data, after it loads all data sources again or refills a store that
+  restarted, and when OPA's instance id changed, so a `304` does not leave old or missing data
+  where the client's data updates wrote. Data that they did not write, such as the data files of
+  the policy bundle, is not noticed when it lands on the entry's path. A `PUT` and a `PATCH` from
+  one url keep their own validators. The client keeps a `Last-Modified` only when the response's
+  `Date` is at least a second after it, so that a change made in the same second as a fetch is
+  not taken for no change, and it keeps no `ETag` or `Last-Modified` that is empty or not ASCII:
+  a source without a validator to send back is fetched in full each time. Servers of any version
+  pass the setting on, and with it off the requests, the writes and the update reports are as
+  before.
+  See [Skipping unchanged data](/getting-started/running-opal/run-opal-server/data-sources#skipping-unchanged-data-conditional-requests)
+  and [`OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS`](/getting-started/configuration#opal_data_updater_conditional_fetch_max_age_seconds).
+
+#### Fixed
+
+- **Cedar: a policy file with a space in its name stays loaded after a full policy update.**
+  opal-client wrote the name into the URL with `+` for the space, and in a URL path a `+` is a
+  plus sign, so cedar-agent stored `a b.cedar` as `a+b.cedar`. The full update then deleted it,
+  as a policy that the repository does not have, right after it was written, so the policies in
+  such a file were not in force. Every cedar-agent version was affected. In an agent of your own, a
+  policy that an earlier version stored as `a+b.cedar` is deleted by the first full update, which
+  stores it as `a b.cedar`.
+- **OPA: a policy file with `?`, `#`, or `%` and two hex digits in its name is stored under its
+  name.** opal-client put the name into the URL as it was, so OPA stored `what?now.rego` as
+  `what` and `a%20b.rego` as `a b.rego`, and the next full update deleted the module.
+- **`CedarClient.get_policy()` returns the policy's text**, or `None` when the agent has no policy
+  with that id. It read the agent's answer as OPA's, and always returned `None`.
+- **`OpaClient.get_policy()` raises `UnexpectedStatusError` when OPA answers with a status other
+  than 200 or 404** (`opal_common.http_utils`). It returned `None` for a 401, 403 or 5xx answer,
+  as for a module OPA does not have, and did not make a 5xx again. A 404 still gives `None`.
+
+- **Cedar: a request that cedar-agent refuses is made once.** The client made it again, with the
+  attempts of
+  [`OPAL_POLICY_STORE_CONN_RETRY`](/getting-started/configuration#opal_policy_store_conn_retry),
+  as for an agent it could not reach: data that the agent cannot load (HTTP 400) was sent again
+  and refused again. It is now reported at once, as
+  `cedar-agent refused the data with status 400, and keeps the data it had: <reason>`, and the
+  data update counts as failed. A request that does not reach the agent, or that the agent cannot
+  serve then (a 5xx status, 408, 425 or 429), is made again as before.
+- **OPA: a request that OPA refuses is made once.** The client made it again, with the attempts
+  of
+  [`OPAL_POLICY_STORE_CONN_RETRY`](/getting-started/configuration#opal_policy_store_conn_retry):
+  data that OPA does not take (HTTP 400) was sent again and refused again, and the failure came
+  one wait later. A 4xx status other than 408, 425 and 429 is now reported at once. A 401 is
+  too, unless `OPAL_POLICY_STORE_AUTH_TYPE=oauth`: with OAuth, a 401 is made again, with a new
+  token if the old one has expired meanwhile. A request that does not reach OPA, or that OPA
+  cannot serve then (a 5xx status, 408, 425 or 429), is made again as before. With
+  `OPAL_POLICY_STORE_AUTH_TYPE=oauth`, a token request that the OAuth server refuses (such as 400
+  or 401 for client credentials it does not take) is made once too, and raises `OAuthTokenError`
+  (`opal_client.policy_store.opa_client`) instead of a `RetryError`.
+- **A `~/.netrc` entry for the policy store's host no longer fails every request that carries a
+  token.** aiohttp refuses to send a request with both an `Authorization` header and
+  credentials from `~/.netrc` (or the file `NETRC` names), and a `default` entry matches every
+  host. With `OPAL_POLICY_STORE_AUTH_TYPE=token` or `oauth`, every request to OPA or
+  cedar-agent failed that way, and so did the policy bundle fetch from the server. These
+  requests now take no credentials from `~/.netrc`, and go through the proxy of `HTTP_PROXY`,
+  `HTTPS_PROXY` and `NO_PROXY` as before, with the proxy's own credentials. With `none` or
+  `tls`, the requests to the policy store still carry the `~/.netrc` credentials for its host.
+- **A `~/.netrc` entry for the OPAL server's host no longer fails the client's other requests
+  to it, or the CLI's.** The client's request for the data sources config, and for the load
+  limit pass with
+  [`OPAL_WAIT_ON_SERVER_LOAD`](/getting-started/configuration#opal_wait_on_server_load), carry
+  `OPAL_CLIENT_TOKEN`, and aiohttp refused to send them beside credentials from `~/.netrc` (or
+  the file `NETRC` names) for the server's host, or a `default` entry. The CLI's `obtain-token`,
+  and `publish-data-update` with a token, failed the same way, and so did the server's bundle
+  request to an API bundle server with
+  [`OPAL_POLICY_BUNDLE_SERVER_TOKEN`](/getting-started/configuration#opal_policy_bundle_server_token).
+  These requests now take no credentials from `~/.netrc` for the host they go to, and go
+  through the proxy of `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` as before, with the proxy's
+  own credentials. Without a token, they still carry the `~/.netrc` credentials for that host,
+  and each redirect still takes the proxy that the environment gives its URL. With a token, the
+  server's request to an API bundle server does too. The other requests with a token send a
+  redirect through the proxy of the URL first requested, and an http request's proxy
+  credentials do not go with a redirect to another origin.
+- **The log of a bundle server's error reply masks the signature and the access key ID that an
+  Amazon S3 `SignatureDoesNotMatch` error echoes** (`<SignatureProvided>`, `<AWSAccessKeyId>`).
+  The signature was a pre-signed URL's own when the request differed from the URL that was
+  signed. Every log record is masked the same way.
+- **Cedar: the log says why the data files of the policy repository are ignored, and why the
+  client is not ready without a data source.** A WARNING names the `data.json` files that
+  cedar-agent does not take, once for each policy update that has any. Data that is not a list of
+  entities, such as the empty JSON object that a server without `OPAL_DATA_CONFIG_SOURCES` sends,
+  gets a WARNING that says the client is not ready until a data update is saved, and what to set.
+  See [Cedar data](/tutorials/cedar#data).
+
+- **An entry of an earlier data update no longer writes its older data over a later update.** An
+  update can hold several entries, and the client gave an entry its place in the order of updates
+  only when it reached that entry, so a later update could write a path first, and the earlier
+  update's entry then wrote its older data over it. Each entry now takes its place when its update
+  comes. Newer data saved before the entry's turn is put into what the entry writes, and an entry
+  that newer data replaced whole is neither fetched nor written: its report has `fetched: false`,
+  `saved: true` and no `hash`. See
+  [Data update callbacks](/tutorials/healthcheck_policy_and_update_callbacks#callbacks).
+
+- **Scopes: a sync of a scope deleted or moved while it waited leaves the old clone alone.** A
+  sync that read the scope before a delete or a repoint, and got the clone's lock only after
+  that change's purge, fetched the clone if it was still on disk and kept a lock for it that
+  nothing removed. The first sync of a source in a process, and one after its purge, now checks
+  first that its scope is still stored on that source (one read of the scope store, bounded by
+  [`OPAL_SCOPES_STORE_READ_TIMEOUT`](/getting-started/configuration#opal_scopes_store_read_timeout)),
+  and otherwise neither fetches nor clones. Its INFO line is now `Scope <id> was deleted or
+  moved to another source mid-sync, not syncing <url>`, where it was `Scope <id> was deleted
+  mid-sync, skipping clone`.
+
+- **Scopes: an [`OPAL_REDIS_URL`](/getting-started/configuration#opal_redis_url) that names a Unix
+  socket (`unix:///path/to/redis.sock`) works again.** 0.10.0 asked redis-py for TCP keepalive on
+  every connection, which its Unix socket connection does not take, so each scope store command
+  failed with a TypeError. Connections over TCP keep their 5-second command and connect timeouts
+  and their keepalive, now from redis-py's own defaults.
+
+- **Scopes: reflogs that a repack set aside no longer count toward a clone's size.** With
+  [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes)
+  set, as it is by default, the server measures a clone's git directory before and after each
+  fetch. That walk also went through the reflogs a repack moved aside for removal, a file per
+  ref, until they were removed: on a clone with 250,000 of them a fetch took about 3 seconds
+  longer, and they counted toward the limit, so they could put the clone past it.
+
+- **`GET /statistics` lists a quiet worker's clients again once the worker is heard.** With
+  [`OPAL_STATISTICS_ENABLED`](/getting-started/configuration#opal_statistics_enabled), 0.10.0
+  dropped the clients of a worker not heard from within
+  [`OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT`](/getting-started/configuration#opal_statistics_server_keepalive_timeout),
+  and listed them again only when they connected again, also when the worker had only been quiet,
+  during a broadcaster outage for example. A worker that hears again a worker it dropped now
+  sends the records of its own clients again, spread out, and so does a worker whose keepalives
+  were three quarters of that timeout or more apart. A worker that hears again a worker it
+  dropped also names it in its next keepalive, which has that worker send the records of its own
+  clients again too: so the clients of a worker dropped by only one side, as when only its own
+  broadcasts could not be sent, or in a broadcaster outage that ended between the two workers'
+  checks, are listed there again as well. 0.9 and 0.10.0 workers ignore the keepalive's new
+  `heard_again` field, so they keep working beside 0.10.1 workers on one backbone; until both
+  workers run 0.10.1, the clients of a worker dropped by only one side are listed there again
+  only when they connect again. A worker whose own event loop was held up no longer drops the
+  workers whose keepalives waited for it meanwhile: it counts the time since it heard a worker
+  only up to a quarter of that timeout after its keepalive before, not to when the check ran, so
+  a killed worker's clients go between 1.25 and 1.75 times that timeout after its last
+  keepalive. During a rolling upgrade from 0.9, a 0.9 worker lists a client once more each time
+  its records are sent again, up to
+  [`OPAL_MAX_CHANNELS_PER_CLIENT`](/getting-started/configuration#opal_max_channels_per_client)
+  records, also after the client disconnects, until that worker is upgraded. See
+  [OPAL Statistics](/tutorials/monitoring_opal#opal-statistics).
+- **`GET /statistics` no longer lists a client that disconnected while a starting worker's list
+  of clients was on its way.** The starting worker listed it until it restarted.
+
+- **The HTTP fetcher and the server's fetch of an external data config look up the environment's
+  proxy off the event loop.** The lookup reads `~/.netrc` (or the file `NETRC` names) for the
+  proxy's credentials, and ran on the event loop for every fetch and every redirect.
+
+#### Thanks
+
+- `@officialasishkumar` ([#1029](https://github.com/permitio/opal/pull/1029)), on the report of
+  `@avosepp` ([#402](https://github.com/permitio/opal/issues/402)): opal-client warns of very
+  large data from any fetch provider, and names its `dst_path`.
+- `@3kd1000` ([#1001](https://github.com/permitio/opal/pull/1001)): opal-client skips data that
+  did not change, with conditional requests.
+
+---
+
 ## OPAL Helm chart 0.1.0
 
 [Chart 0.1.0](https://github.com/permitio/opal-helm-chart/releases/tag/0.1.0) pins the OPAL

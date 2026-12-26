@@ -1,0 +1,279 @@
+"""What a worker does with its ``/ws`` clients around a broadcaster backbone gap.
+
+The clients of a worker miss the other workers' publishes during a gap. Once the backbone is
+back and the broadcaster sent what it held, the worker closes each client with code 1012
+and no reason, as before (``OPAL_BROADCAST_RESYNC_ON_RECONNECT``, on by default): a client
+connects again and fetches its policy and data, once for an outage, also one that flaps. A
+client that stopped reading, whose close cannot be written, is given up after a while, so the
+other clients and the broadcaster's later reconnect hooks do not wait for it. A publish made
+during the gap reaches the other workers once the backbone is back, as the
+broadcaster held it; with ``OPAL_BROADCAST_FREEZE_ON_DISCONNECT`` on, the server's publishes
+freeze instead, but only with the resync on. A peer that leaves with messages it did not
+acknowledge is counted.
+"""
+
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, cast
+
+import pytest
+import websockets
+from opal_common.monitoring import metrics
+from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.utils import get_authorization_header
+from opal_server import pubsub as pubsub_module
+from opal_server.config import opal_server_config
+from opal_server.pubsub import NOTIFY_CHANNEL_CLOSED_METRIC, PubSub
+from opal_server.tests.pubsub_reply_timeout_test import _NeverAcknowledges, _scoped_peer
+from opal_server.tests.scoped_topic_subscriptions_test import (
+    A_DATA,
+    TIMEOUT,
+    _app,
+    _pubsub,
+    _serving,
+    _subscribed,
+    _token,
+    _wait_for,
+)
+from opal_server.tests.shared_backbone import SharedBackbone
+from starlette.websockets import WebSocketState
+from websockets.asyncio.client import ClientConnection
+
+if TYPE_CHECKING:
+    from fastapi import WebSocket
+
+
+@pytest.fixture(autouse=True)
+def quick_broadcaster(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A broadcaster that reconnects and settles within a test's time."""
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_SETTLE_SECONDS", 0.05)
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS", 0.01)
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", 0.02)
+
+
+def _worker(backbone: SharedBackbone) -> PubSub:
+    pubsub = _pubsub(broadcaster_uri="memory://")
+    assert pubsub.broadcaster is not None
+    pubsub.broadcaster._broadcast_type = backbone.factory
+    return pubsub
+
+
+@asynccontextmanager
+async def _client(host: str) -> AsyncGenerator[ClientConnection]:
+    token = _token(peer_type="client", allowed_scopes=["tenant-a"])
+    async with websockets.connect(
+        f"ws://{host}/ws", additional_headers=[get_authorization_header(token)]
+    ) as peer:
+        yield peer
+
+
+async def _gap(pubsub: PubSub, backbone: SharedBackbone) -> None:
+    broadcaster = pubsub.broadcaster
+    assert broadcaster is not None
+    await _wait_for(lambda: broadcaster.is_connected)
+    backbone.fault()
+    await _wait_for(lambda: broadcaster.in_gap)
+    backbone.recover()
+
+
+@pytest.mark.asyncio
+async def test_after_a_backbone_gap_the_worker_closes_its_clients_with_1012() -> None:
+    backbone = SharedBackbone()
+    pubsub = _worker(backbone)
+    with capture_records() as logs:
+        async with _serving(_app(pubsub)) as host, _client(host) as first, _client(host) as second:
+            await _gap(pubsub, backbone)
+            for peer in (first, second):
+                await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
+    for peer in (first, second):
+        assert (peer.close_code, peer.close_reason) == (1012, "")
+    [line] = starting_with(logs.emitted, "Broadcaster recovered after a gap")
+    assert line["level"].name == "WARNING"
+    [line] = starting_with(logs.emitted, "Resynced this worker's clients")
+    assert line["message"].endswith("closed 2 connection(s)")
+
+
+class _StopsReading:
+    """A ``/ws`` connection whose peer stopped reading, so the server cannot write its close.
+
+    As Starlette's does, its close marks the application's side closed before it waits to write
+    the frame; here the wait never ends.
+    """
+
+    def __init__(self) -> None:
+        self.application_state = WebSocketState.CONNECTED
+        self.client_state = WebSocketState.CONNECTED
+
+    async def close(self, code: int = 1000, reason: str | None = None) -> None:
+        del code, reason
+        self.application_state = WebSocketState.DISCONNECTED
+        await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_stopped_reading_holds_up_neither_the_resync_nor_the_later_hooks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its close is given up after a while: the next clients are closed, and the hooks run.
+
+    The broadcaster runs its reconnect hooks one after the other, and the server's catch-up
+    hooks come after the resync.
+    """
+    monkeypatch.setattr(pubsub_module, "CLOSE_TIMEOUT", 0.05)
+    backbone = SharedBackbone()
+    pubsub = _worker(backbone)
+    broadcaster = pubsub.broadcaster
+    assert broadcaster is not None
+    later_hook_ran = asyncio.Event()
+
+    async def later_hook() -> None:
+        later_hook_ran.set()
+
+    broadcaster.on_reconnect(later_hook)
+    with capture_records() as logs:
+        async with _serving(_app(pubsub)) as host:
+            await pubsub.connection_manager.connect(cast("WebSocket", _StopsReading()))
+            async with _client(host) as first, _client(host) as second:
+                await _gap(pubsub, backbone)
+                for peer in (first, second):
+                    await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
+                await asyncio.wait_for(later_hook_ran.wait(), TIMEOUT)
+    for peer in (first, second):
+        assert (peer.close_code, peer.close_reason) == (1012, "")
+    [line] = starting_with(logs.emitted, "Resynced this worker's clients")
+    assert line["message"].endswith("closed 2 connection(s)")
+
+
+@pytest.mark.asyncio
+async def test_with_the_resync_off_the_clients_stay(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_ON_RECONNECT", False)
+    backbone = SharedBackbone()
+    pubsub = _worker(backbone)
+    broadcaster = pubsub.broadcaster
+    assert broadcaster is not None
+    async with _serving(_app(pubsub)) as host, _client(host) as peer:
+        await _gap(pubsub, backbone)
+        await _wait_for(lambda: broadcaster.is_connected)
+        await asyncio.sleep(0.3)
+        assert peer.close_code is None
+
+
+@pytest.fixture
+def channels_closed(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The value of each ``opal_server.pubsub.notify_channel_closed`` count."""
+    counted: list[int] = []
+
+    def increment(metric: str, tags: dict[str, str] | None = None, value: int = 1) -> None:
+        del tags
+        if metric == NOTIFY_CHANNEL_CLOSED_METRIC:
+            counted.append(value)
+
+    monkeypatch.setattr(metrics, "increment", increment)
+    return counted
+
+
+@pytest.mark.asyncio
+async def test_a_peer_that_leaves_with_messages_unacknowledged_is_counted_once(
+    channels_closed: list[int],
+) -> None:
+    pubsub = _pubsub()
+    with capture_records() as logs:
+        async with _serving(_app(pubsub)) as host:
+            async with _scoped_peer(host, _NeverAcknowledges()):
+                for n in range(3):
+                    await pubsub.endpoint.publish([A_DATA], {"n": n})
+            await _wait_for(lambda: A_DATA not in _subscribed(pubsub))
+            await _wait_for(lambda: channels_closed)
+    assert channels_closed == [3]
+    [line] = starting_with(logs.emitted, "Pub/sub peer")
+    assert line["level"].name == "INFO"
+    assert "left with 3 messages unacknowledged" in line["message"]
+
+
+@pytest.mark.asyncio
+async def test_an_outage_that_flaps_before_it_settles_resyncs_the_clients_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The backbone comes back and goes again within the settle time: one resync, after it."""
+    settle = 0.3
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_SETTLE_SECONDS", settle)
+    backbone = SharedBackbone()
+    pubsub = _worker(backbone)
+    broadcaster = pubsub.broadcaster
+    assert broadcaster is not None
+    with capture_records() as logs:
+        async with _serving(_app(pubsub)) as host, _client(host) as peer:
+            await _wait_for(lambda: broadcaster.is_connected)
+            for _ in range(2):
+                backbone.fault()
+                await _wait_for(lambda: broadcaster.in_gap)
+                backbone.recover()
+                await _wait_for(lambda: broadcaster.is_connected)
+            await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
+            await asyncio.sleep(settle * 2)
+    assert (peer.close_code, peer.close_reason) == (1012, "")
+    assert len(starting_with(logs.emitted, "Resynced this worker's clients")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "max_bytes", [0, 1_000_000], ids=["buffer bounded by size only", "buffer bounded by bytes"]
+)
+async def test_a_publish_in_an_outage_reaches_the_other_worker_once_the_backbone_is_back(
+    monkeypatch: pytest.MonkeyPatch, max_bytes: int
+) -> None:
+    """The broadcaster holds it, also with ``OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES=0``.
+
+    That 0 bounds the buffer by ``OPAL_BROADCAST_REPLAY_BUFFER_SIZE`` only, where the
+    library's own 0 turns the buffer off. The freeze is off: it would drop the publish.
+    """
+    monkeypatch.setattr(opal_server_config, "BROADCAST_REPLAY_BUFFER_MAX_BYTES", max_bytes)
+    monkeypatch.setattr(opal_server_config, "BROADCAST_FREEZE_ON_DISCONNECT", False)
+    backbone = SharedBackbone()
+    publisher, other = _worker(backbone), _worker(backbone)
+    sender, receiver = publisher.broadcaster, other.broadcaster
+    assert sender is not None
+    assert receiver is not None
+    received: list[object] = []
+
+    async def record(_subscription: object, data: object) -> None:
+        received.append(data)
+
+    await other.notifier.subscribe("other-worker-clients", [A_DATA], record)
+    async with sender.get_listening_context(), receiver.get_listening_context():
+        await _wait_for(lambda: backbone.subscriber_count() == 2)
+        await publisher.endpoint.publish([A_DATA], {"update": 1})
+        await _wait_for(lambda: len(received) == 1)
+        backbone.fault()
+        await _wait_for(lambda: sender.in_gap and receiver.in_gap)
+        await publisher.endpoint.publish([A_DATA], {"update": 2})
+        backbone.recover()
+        await _wait_for(lambda: len(received) == 2)
+    assert received == [{"update": 1}, {"update": 2}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resync", [True, False], ids=["resync on", "resync off"])
+async def test_publishes_freeze_in_a_gap_only_with_the_resync_on(
+    monkeypatch: pytest.MonkeyPatch, *, resync: bool
+) -> None:
+    """A frozen publish is dropped, and the resync is what recovers it.
+
+    So with ``OPAL_BROADCAST_FREEZE_ON_DISCONNECT`` on and the resync off, publishes do not
+    freeze, and a WARNING at start says so.
+    """
+    monkeypatch.setattr(opal_server_config, "BROADCAST_FREEZE_ON_DISCONNECT", True)
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_ON_RECONNECT", resync)
+    backbone = SharedBackbone()
+    with capture_records() as logs:
+        pubsub = _worker(backbone)
+    broadcaster = pubsub.broadcaster
+    assert broadcaster is not None
+    async with broadcaster.get_listening_context():
+        await _wait_for(lambda: broadcaster.is_connected)
+        backbone.fault()
+        await _wait_for(lambda: broadcaster.in_gap)
+        assert pubsub.endpoint.would_freeze([A_DATA]) is resync
+    warnings = starting_with(logs.emitted, "BROADCAST_FREEZE_ON_DISCONNECT is enabled")
+    assert [line["level"].name for line in warnings] == ([] if resync else ["WARNING"])

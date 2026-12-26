@@ -638,7 +638,7 @@ class ScopesService:
                 # every directory this one owed (self._told).
                 _log_refused_sync(scope.scope_id, e, notify_all=notify_all)
             except Exception as e:  # noqa: BLE001  # one scope's failure is logged, traceback at DEBUG
-                # ERROR without the traceback: with a broken tail of dozens of
+                # Without the traceback: with a broken tail of dozens of
                 # sources this line is emitted per source per pass, and the
                 # ~40-line traceback that used to ride along rotated the
                 # container log (10 MiB) within minutes of a boot — the boot
@@ -646,8 +646,12 @@ class ScopesService:
                 # tracebacks were the bulk of the server's log output. The
                 # traceback is still there at DEBUG for anyone chasing a
                 # specific source; the source, scope and reason are in the
-                # ERROR line.
-                logger.error(  # noqa: TRY400  # retried every pass: one line per try, traceback at DEBUG
+                # line. At ERROR, but at DEBUG for a failed fetch of a source
+                # whose failure was logged at ERROR already and that has not
+                # worked since: opal_server.scopes.git_op_failures counts
+                # every one.
+                logger.log(
+                    "DEBUG" if fetcher.repeats_logged_failure(e) else "ERROR",
                     "Could not fetch policy for scope {scope_id} (remote: {url}): {etype}: {err}",
                     scope_id=scope.scope_id,
                     url=redact_url(scope.policy.url),
@@ -685,8 +689,15 @@ class ScopesService:
             # fetcher is syncing: after a repoint the old source was
             # already purged, so cloning it again would strand a dir that
             # nothing reclaims (no later purge names that source).
+            # Bounded as a whole: the fetcher asks under the clone's
+            # lock_source, and the Redis client's own timeouts bound only
+            # each connect and each reply (the URL can change them; a
+            # connection error is retried once). A TimeoutError fails open
+            # there, as any other error of the read does.
+            timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
+            read = self._scopes.get(scope_id)
             try:
-                fresh = await self._scopes.get(scope_id)
+                fresh = await (asyncio.wait_for(read, timeout=timeout) if timeout > 0 else read)
             except ScopeNotFoundError:
                 return False
             if not isinstance(fresh.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types
@@ -797,7 +808,9 @@ class ScopesService:
         with two changes master did not have:
 
         - the store read is bounded by SCOPES_STORE_READ_TIMEOUT, because it is
-          taken under ``lock_source`` and the Redis client has no socket timeout;
+          taken under ``lock_source`` and the Redis client's own timeouts bound
+          only each connect and each reply, of which a read of every scope
+          makes many;
         - the removal is skipped while a git op is in flight for the source.
           Master freed the handle unconditionally; freeing one a lingering
           timed-out call still holds on a pool thread is the

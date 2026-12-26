@@ -7,7 +7,7 @@ reading it prevents.
 """
 
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import Any, TypedDict, cast
 
 import pytest
 from fastapi_websocket_pubsub import PubSubEndpoint
@@ -21,10 +21,10 @@ from opal_server.git_fetcher import (
     _mark_git_op_started,
     run_in_git_executor,
 )
-from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.server import OpalServer
+from opal_server.tests.health_endpoints_test import _Broadcaster
 from opal_server.tests.scope_fakes import NullPubSub as FakePubSubEndpoint
 from opal_server.tests.scope_fakes import YieldingScopeStore as FakeScopeRepository
 from starlette.testclient import TestClient
@@ -168,13 +168,8 @@ def _build_server() -> OpalServer:
 
 
 def _wedge(server: OpalServer) -> None:
-    """Reader wedged: listeners present, reader task gone."""
-    broadcaster = ReconnectingBroadcaster(
-        "memory://", notifier=server.pubsub.notifier, channel="test"
-    )
-    broadcaster._listen_count = 1
-    broadcaster._subscription_task = None
-    server.pubsub.broadcaster = broadcaster
+    """Reader gone (gave up) while listeners depend on it."""
+    server.pubsub.broadcaster = cast("Any", _Broadcaster(is_healthy=False))
 
 
 @pytest.mark.parametrize(
@@ -195,9 +190,7 @@ def test_healthcheck_publishes_what_the_probe_decided(
     if wedge:
         _wedge(server)
     else:
-        server.pubsub.broadcaster = ReconnectingBroadcaster(
-            "memory://", notifier=server.pubsub.notifier, channel="test"
-        )
+        server.pubsub.broadcaster = cast("Any", _Broadcaster(is_healthy=True))
 
     response = TestClient(server.app).get("/healthcheck")
 

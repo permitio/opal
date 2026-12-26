@@ -66,9 +66,10 @@ OPAL_IMAGE_TAG=test uv run --locked --group app-tests pytest --broadcaster=redis
 The service keeps its name, `broadcast_channel`, so the outage tests restart, kill and start
 Redis the way they do PostgreSQL. CI runs this lane in the E2E job of `tests.yml`, after the run
 on PostgreSQL and on the same images:
-- on a pull request that changes the Redis code: `opal_server/broadcast_redis.py`, `pubsub.py`,
-  `pubsub_resilience.py` or `redis_utils.py`, a line that names redis in a `pyproject.toml`
-  or in `uv.lock`, or `docker-compose-redis.yml`
+- on a pull request that changes the Redis code: `opal_server/backbone.py`, `pubsub.py`,
+  `publisher.py` or `redis_utils.py`, `docker-compose.yml` or `docker-compose-redis.yml`, a
+  line that names redis in the suite's own modules (`app-tests/*.py`), or a line that names
+  redis, permit-broadcaster or fastapi-websocket-pubsub in a `pyproject.toml` or in `uv.lock`
   (`.github/scripts/redis-paths-changed.sh` decides)
 - on every push to master or a release branch, and on every manual run, since the release
   runs no E2E tests of its own
@@ -109,7 +110,7 @@ The suite replaced `run.sh`. Each of its functions maps to a test, a fixture or 
 | `generate_opal_keys` | `auth` fixture (`stack.create_auth`): a passphrase-protected RSA key pair, and a client and a data source token from `/token` on a standalone server of the image under test |
 | `prepare_policy_repo` | `policy_repo` fixture: `Gitea.create_admin`, `Gitea.create_policy_repo` (the policy files on `main` and on a `test-*` branch the servers track) |
 | `compose` | `stack.Compose` |
-| `check_clients_logged` for "Connected to PubSub server", "Got policy bundle" and "PUT /v1/data/static -> 204" | `fleet` fixture: the stack is up once each client has logged all three |
+| `check_clients_logged` for "Connected to server", "Got policy bundle" and "PUT /v1/data/static -> 204" | `fleet` fixture: the stack is up once each client has logged all three |
 | `check_no_error` | `test_no_client_logs_an_error_at_startup` |
 | `check_clients_logged` | `Fleet.wait_for_each_client` |
 | `check_servers_logged`, `wait_for_servers_logged` | `Fleet.wait_for_servers` |
@@ -132,8 +133,8 @@ Where the suite checks more than `run.sh` did:
 - The statistics check fails when a server reports other counts. In `run.sh` its `grep` could
   not fail the run.
 - The outage checks look only at lines logged during their own outage, not at the whole run:
-  every worker reconnects after the kill, and the buffering of internal topics happens during
-  the consistency outage, before the channel comes back.
+  every worker reconnects after the kill, and in the consistency outage a webhook posted while
+  the channel is down is held and goes out once it is back.
 - A data update fetches the servers' own `/policy-data` route, not a third-party API, so no
   update leaves the stack, and none fetches over HTTPS.
   `test_each_client_trusts_a_full_ca_bundle` checks instead, with no network, that each client's

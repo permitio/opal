@@ -3,10 +3,11 @@ from pathlib import Path
 from types import TracebackType  # noqa: TC003  # inspect.signature evaluates annotations
 from typing import TYPE_CHECKING, Self, cast
 
-from git.objects import (  # noqa: TC002  # inspect.signature evaluates annotations
+from git.objects import (
     Blob,
     Commit,
     IndexObject,
+    Submodule,
     Tree,
 )
 from opal_common.paths import PathUtils
@@ -150,6 +151,11 @@ class CommitViewer:
 
     The viewer also allows us to filter out certain paths of the commit
     tree.
+
+    A listing walks the commit's tree as it goes and keeps nothing. A
+    lookup reads only the trees on the way to its path, and the viewer
+    keeps the entries of those trees, so that lookups in the same folders
+    read no tree again.
     """
 
     def __init__(self, commit: Commit) -> None:
@@ -163,6 +169,8 @@ class CommitViewer:
         self._repo: Repo = commit.repo
         self._commit = commit
         self._root = commit.tree
+        # The entries of each tree a lookup went through: by the tree's path, then by name.
+        self._entries_by_tree: dict[Path, dict[str, Blob | Tree | Submodule]] = {}
 
     def __enter__(self) -> Self:
         return self
@@ -230,15 +238,22 @@ class CommitViewer:
 
     def get_node(self, path: Path) -> VersionedNode | None:
         """Returns the node in the given path, None if it doesn't exist."""
-        return next(self.nodes(lambda n: n.path == path), None)
+        found = self._object_at(path)
+        if isinstance(found, Blob):
+            return VersionedFile(found, self._commit)
+        if isinstance(found, Tree):
+            return VersionedDirectory(found, self._commit)
+        return None
 
     def get_directory(self, path: Path) -> VersionedDirectory | None:
         """Returns the directory in the given path, None if it doesn't exist."""
-        return next(self.directories(lambda n: n.path == path), None)
+        found = self._object_at(path)
+        return VersionedDirectory(found, self._commit) if isinstance(found, Tree) else None
 
     def get_file(self, path: Path) -> VersionedFile | None:
         """Returns the file in the given path, None if it doesn't exist."""
-        return next(self.files(lambda n: n.path == path), None)
+        found = self._object_at(path)
+        return VersionedFile(found, self._commit) if isinstance(found, Blob) else None
 
     @property
     def paths(self) -> list[Path]:
@@ -247,7 +262,33 @@ class CommitViewer:
 
     def exists(self, path: Path) -> bool:
         """Checks if a certain path exists in the repo in the current commit."""
-        return path in self.paths
+        return self.get_node(path) is not None
+
+    def _object_at(self, path: Path) -> Blob | Tree | Submodule | None:
+        """The blob, tree or submodule at ``path``, None if the commit has none there.
+
+        Reads only the trees on the way to ``path``, each once for the
+        viewer. A tree the repository cannot read raises, every time a
+        lookup goes through it.
+        """
+        if path.is_absolute():  # the commit's paths are relative to its root
+            return None
+        found: Blob | Tree | Submodule | None = self._root
+        for name in path.parts:
+            if not isinstance(found, Tree):
+                return None
+            found = self._entries(found).get(name)
+        return found
+
+    def _entries(self, tree: Tree) -> dict[str, Blob | Tree | Submodule]:
+        """The entries of ``tree`` by name."""
+        tree_path = Path(tree.path)
+        entries = self._entries_by_tree.get(tree_path)
+        if entries is None:
+            # A submodule's own name is the one .gitmodules gives it: the entry's is in its path.
+            entries = {Path(entry.path).name: entry for entry in tree}
+            self._entries_by_tree[tree_path] = entries
+        return entries
 
     def _nodes_in_tree(self, root: Tree) -> Generator[VersionedNode]:
         """A generator returning all the nodes (files and directories) under a certain git Tree.

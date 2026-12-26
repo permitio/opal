@@ -3,12 +3,12 @@ name: opal-example
 services:
   # When scaling the opal-server to multiple nodes and/or multiple workers, we use
   # a *broadcast* channel to sync between all the instances of opal-server.
-  # Under the hood, this channel is implemented by encode/broadcaster (see link below).
+  # Under the hood, this channel is implemented by permit-broadcaster (see link below).
   # At the moment, the broadcast channel can be either: postgresdb, redis or kafka.
   # The format of the broadcaster URI string (the one we pass to opal server as `OPAL_BROADCAST_URI`) is specified here:
-  # https://github.com/encode/broadcaster#available-backends
+  # https://github.com/permitio/broadcaster#choose-a-backend
   broadcast_channel:
-    image: postgres:19.0-alpine@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89
+    image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     environment:
       - POSTGRES_DB=postgres
       - POSTGRES_USER=postgres

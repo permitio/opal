@@ -17,9 +17,6 @@ if TYPE_CHECKING:
 # round trips rather than one per key, and each reply stays small.
 _SCAN_COUNT = 1000
 
-# redis-py 8's default for both socket timeouts.
-_SOCKET_TIMEOUT_SECONDS = 5.0
-
 # replace_many(): sets KEYS[1] to ARGV[2] only while it holds ARGV[1]. One script on
 # one key, so nothing runs between the comparison and the SET, in cluster mode
 # too. A key that is gone is never set: a nil reply is false in Lua.
@@ -61,18 +58,16 @@ class RedisDB:
         # without HELLO refuses (redis-py then warns on every connection), and
         # under RESP3 acts on Redis's maintenance notices by itself.
         #
-        # A command and a connect each time out after 5 seconds, and each
-        # connection has TCP keepalive, unless the URL's query says otherwise:
-        # redis-py 8 sets these by default, 6 and 7 none. Without them, a
+        # A command and a connect each time out after 5 seconds, and each TCP
+        # connection has keepalive, unless the URL's query says otherwise:
+        # redis-py 8's defaults, which nothing here overrides. Without them, a
         # Redis lost without a reset (a partition, a failover) holds a command
         # until the system gives up on the connection, about 15 minutes on
-        # Linux.
+        # Linux. Passing socket_keepalive here would break a unix:// URL:
+        # redis-py's Unix socket connection does not take it.
         self._redis = redis.Redis.from_url(
             self._url,
             protocol=2,
-            socket_timeout=_SOCKET_TIMEOUT_SECONDS,
-            socket_connect_timeout=_SOCKET_TIMEOUT_SECONDS,
-            socket_keepalive=True,
             retry=Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
         )
 

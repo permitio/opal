@@ -62,6 +62,7 @@ from opal_server.git_cli import (
     clone_under_way,
     drop_clone_lock,
     source_auth_problem,
+    source_refusal,
     ssh_key_unused,
     take_clone_lock,
 )
@@ -84,6 +85,7 @@ from opal_server.scopes.missing_scope import (
 from opal_server.scopes.purge import ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.source_url import is_policy_repo_url, source_url_refusal
+from opal_server.shared_builds import SharedBuilds
 
 if TYPE_CHECKING:
     from fastapi_websocket_pubsub import PubSubEndpoint
@@ -238,6 +240,18 @@ _fresh_fetch_claims: OrderedDict[_FreshClaimKey, float] = OrderedDict()
 # and did not bring the commit shows the branch does not hold it, for every
 # request with that base_hash. Bounded as the claims are, apart from them.
 _ahead_first_held: OrderedDict[tuple[_FreshClaimKey, str], float] = OrderedDict()
+
+# How many bundles of scopes a worker builds at once (_build_bundle), as many
+# as GET /policy reads its clone for: a build reads every policy file through
+# git processes of its own, in a thread of the default pool, which has at least
+# 5. A module constant rather than a config key, for the reason
+# _CLONE_WAIT_POLL_SECONDS gives. Event-loop only.
+_MAX_BUNDLE_BUILDS = 4
+_bundle_build_slots = asyncio.Semaphore(_MAX_BUNDLE_BUILDS)
+# The builds of scope bundles under way on this worker, by what each is made of
+# (GitPolicyFetcher.bundle_key): requests for the same bundle at the same time
+# share one.
+_bundle_builds: SharedBuilds[Hashable, PolicyBundle] = SharedBuilds("scope policy bundle")
 
 # When GET /scopes/:scope_id/data answers from the external source of
 # OPAL_DATA_CONFIG_SOURCES, for its OpenAPI responses.
@@ -519,7 +533,7 @@ async def _branch_wait_claim(
     claim back: holding would wait for a fetch nobody asked for, and keeping
     the claim would answer every miss of the interval at once with no sync
     requested. "Cannot be requested" means a local failure to publish: a
-    broadcast backend outage is buffered for replay, not raised, so it counts
+    broadcast backend outage is held for the backbone, not raised, so it counts
     as requested.
 
     ``policy_branch_refresh`` counts what requests saw, so it does not sum to
@@ -965,7 +979,9 @@ async def _refuse_a_bundle_behind_the_client(
     )
 
 
-def _make_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBundle:
+def _make_bundle(
+    fetcher: GitPolicyFetcher, base_hash: str | None, head: str | None = None
+) -> PolicyBundle:
     """``fetcher.make_bundle``, taking a clone under way for a clone not populated yet.
 
     ``fetcher.make_bundle``, with no clone while a clone of it is under way
@@ -976,7 +992,7 @@ def _make_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBund
     meanwhile.
     """
     try:
-        return fetcher.make_bundle(base_hash)
+        return fetcher.make_bundle(base_hash, head=head)
     except NoSuchPathError as exc:
         # GitPython's NoSuchPathError holds the path it did not find.
         path = pathlib.Path(str(exc))
@@ -988,7 +1004,54 @@ def _make_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBund
         # clone is either in place or not coming.
         if not path.exists():
             raise
-    return fetcher.make_bundle(base_hash)
+    return fetcher.make_bundle(base_hash, head=head)
+
+
+async def _shared_bundle(
+    fetcher: GitPolicyFetcher, base_hash: str | None, scope_id: str
+) -> PolicyBundle:
+    """``_make_bundle`` off the event loop, one build for the requests for the same bundle.
+
+    Requests whose bundle is made of the same things at the same time
+    (GitPolicyFetcher.bundle_key: the clone, the head of the branch in it,
+    ``base_hash`` and the source's settings) share one build, which takes one
+    of the worker's _MAX_BUNDLE_BUILDS turns (_build_bundle). Each gets the
+    build's error as its own copy, for its handler to shape.
+
+    The build makes the bundle of the head in its key, the head the request
+    that started it read, even when a fetch moves the branch while it waits
+    for its turn: a request after the fetch has another key, and builds the
+    new head on its own.
+
+    A request without a key, for a clone or a branch head that cannot be
+    read, builds on its own and at once: make_bundle answers it with what is
+    missing.
+
+    Each request whose base_hash got the full bundle logs so, naming its own
+    scope (``scope_id``): a build serves the scopes that share it, not only
+    the one that started it.
+    """
+    key = await run_sync(fetcher.bundle_key, base_hash)
+    if key is None:
+        bundle = await run_sync(_make_bundle, fetcher, base_hash)
+    else:
+        _clone, _remote, head, _base_hash, _settings = key
+        bundle = await _bundle_builds.run(key, partial(_build_bundle, fetcher, base_hash, head))
+    if base_hash is not None and base_hash != "" and bundle.old_hash is None:
+        logger.info(
+            "Scope {scope_id}: base_hash is not the full hash of a commit in the history "
+            "of the scope's branch; serving the full policy bundle",
+            scope_id=scope_id,
+        )
+    return bundle
+
+
+async def _build_bundle(
+    fetcher: GitPolicyFetcher, base_hash: str | None, head: str
+) -> PolicyBundle:
+    """``_make_bundle`` of ``head`` on a thread, in one of the worker's _MAX_BUNDLE_BUILDS turns."""
+    async with _bundle_build_slots:
+        return await run_sync(_make_bundle, fetcher, base_hash, head)
 
 
 def _cli_clone_running(repo_path: pathlib.Path) -> bool:
@@ -1042,8 +1105,9 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
     of them but one.
 
     What is bounded is the WAIT plus at most one more bundle attempt. The
-    attempt itself runs on the loop's shared default executor, so time spent
-    queued behind other builds is outside the deadline; that queue is what
+    attempt itself (_shared_bundle) waits for one of the worker's build turns
+    and runs on the loop's shared default executor, so time spent queued
+    behind other builds is outside the deadline; that queue is what
     SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT bounds, by capping how many requests
     can be released into it at once. Excess requests are shed with the answer
     they would have got before the wait existed, and so are a ``holder``'s
@@ -1101,7 +1165,7 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
     # What a branch wait's sync is claimed for (_claim_key): set with its first miss.
     key: tuple[str, ...] = ()
     try:
-        return await run_sync(_make_bundle, fetcher, base_hash)
+        return await _shared_bundle(fetcher, base_hash, scope_id)
     except BranchHeadObjectMissingError:
         if request_refresh is not None:
             await _request_clone_repair(
@@ -1227,7 +1291,7 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
                     fetcher.has_branch_ref
                 ):
                     try:
-                        bundle = await run_sync(_make_bundle, fetcher, base_hash)
+                        bundle = await _shared_bundle(fetcher, base_hash, scope_id)
                     except (
                         CloneNotPopulatedError,
                         BranchHeadNotFoundError,
@@ -1248,7 +1312,7 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
                     continue
             else:
                 try:
-                    bundle = await run_sync(_make_bundle, fetcher, base_hash)
+                    bundle = await _shared_bundle(fetcher, base_hash, scope_id)
                 except CloneNotPopulatedError as exc:
                     pending = exc
                     continue
@@ -1672,6 +1736,39 @@ def verify_source_url_or_throw(scope_in: Scope) -> None:
         )
 
 
+def verify_source_can_sync_or_throw(scope_in: Scope) -> None:
+    """Refuse a policy source that every clone and fetch would refuse.
+
+    Refuse a source that every clone and fetch refuses before git runs,
+    whatever the server's settings (git_cli.source_refusal): an scp-like
+    URL with a password, a URL with a credential in its query string,
+    fragment or a path parameter, a URL that is not http(s) whose user holds
+    its password, a user, password or token with a newline or a NUL, or an
+    SSH URL whose host cannot be told. Such a scope would be stored and never
+    get its policy.
+
+    A PUT of such a scope, new or an update, gets the 422, with the reason
+    the sync would log, and nothing is stored. The reason names no part of
+    the URL, which can carry a credential. A scope stored with such a source
+    before this check is still read, and each of its syncs is refused as
+    before (a WARNING, counted as source_refused).
+
+    Args:
+        scope_in: The scope a PUT stores.
+
+    Raises:
+        HTTPException: 422 when no clone or fetch could use the source.
+    """
+    if not isinstance(scope_in.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types
+        return
+    reason = source_refusal(scope_in.policy)
+    if reason is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": reason},
+        )
+
+
 async def _previous_record(
     scopes: ScopeRepository, scope_in: Scope
 ) -> tuple[str | None, str | None, str | None, bool]:
@@ -1904,6 +2001,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         verify_source_auth_or_throw(scope_in)
         verify_branch_or_throw(scope_in)
         verify_source_url_or_throw(scope_in)
+        verify_source_can_sync_or_throw(scope_in)
 
         new_source_id = (
             GitPolicyFetcher.source_id(scope_in.policy)

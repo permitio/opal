@@ -8,6 +8,12 @@ Cedar agent is the easiest way to deploy and run Cedar.
 Check out our [demo app that uses Cedar-Agent and OPAL here](https://github.com/permitio/examples/tree/main/opal-cedar-tinytodo).
 :::
 
+:::caution Upgrading from OPAL 0.10.0
+The Cedar client image of OPAL 0.10.1 runs cedar-agent 0.3.0 and Cedar 4, which refuse some
+policies, data and settings that the agent accepted before. See
+[cedar-agent 0.3.0](#cedar-agent-030).
+:::
+
 OPAL can run Cedar instead of OPA. To launch an example configuration with Docker Compose, do:
 ```
 git clone https://github.com/permitio/opal.git
@@ -17,9 +23,9 @@ docker compose -f docker/docker-compose-example-cedar.yml up -d
 
 You'll then have Cedar's dev web interface at [http://localhost:8180/rapidoc/](http://localhost:8180/rapidoc/), where you can call Cedar-Agent's API routes.
 
-The Cedar agent listens on `127.0.0.1:8180` by default, which the port the example publishes does not reach, so the example sets `OPAL_INLINE_CEDAR_CONFIG` to `{"addr": "0.0.0.0:8180"}`. The agent checks no caller there: anyone who reaches the port can read and change its policies and data, so keep the example to local use. For the agent's token check, see [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config).
+The Cedar agent listens on `127.0.0.1:8180` by default, where the port the example publishes cannot reach it, so the example sets `OPAL_INLINE_CEDAR_CONFIG` to `{"addr": "0.0.0.0:8180"}`. The agent checks no caller there: anyone who reaches the port can read and change its policies and data, so keep the example to local use. For the agent's token check, see [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config).
 
-You can show data with GET on **/data**, policy with GET on **/policies**, and you can POST the following authorization to **/is_authorized** request to perform an authorization check:
+The agent's routes start with `/v1`. Read its data with a GET on **/v1/data** and its policies with a GET on **/v1/policies**, and check an authorization by POSTing this request to **/v1/is_authorized**:
 ```
 {
   "principal": "User::\"someone@permit.io\"",
@@ -28,7 +34,7 @@ You can show data with GET on **/data**, policy with GET on **/policies**, and y
 }
 ```
 
-To show how the policy affects the request, set a policy with fewer permissions with a PUT on **/policies**:
+To show how the policy affects the request, set a policy with fewer permissions with a PUT on **/v1/policies**:
 ```
 [
   {
@@ -58,3 +64,152 @@ and
 docker compose -f docker/docker-compose-example-cedar.yml logs opal_client
 ```
 For the server and client, respectively.
+
+## Data {#data}
+
+Cedar decides with the policies and with the entities: the users, resources and other entities
+that the policies name. The client gives cedar-agent its entities only from data updates, as one
+list that replaces all the data the agent has (`PUT /v1/data`). Each data source in
+[`OPAL_DATA_CONFIG_SOURCES`](/getting-started/configuration#opal_data_config_sources) must return
+a list of entities, such as
+`[{"uid": {"type": "User", "id": "alice"}, "attrs": {}, "parents": []}]`, and have an empty
+`dst_path`. The example above serves its entities from
+`docker/docker_files/cedar_data/data.json`.
+
+- **The data files of the policy repository are ignored.** Only OPA loads the `data.json` files of
+  a policy repository. With Cedar, the client loads the policies and logs a WARNING that names
+  the data files, once for each policy update that has any:
+  `Ignoring the data files of the policy bundle, as cedar-agent takes no data from the policy repository: ...`.
+  To give the agent their entities, serve them from a data source.
+- **Without a data source, the client is not ready.** A server without `OPAL_DATA_CONFIG_SOURCES`
+  sends its clients an empty JSON object as the data. cedar-agent refuses it, as it is not a list,
+  so no data update succeeds: `/ready` answers 503 and `/healthy` reports unhealthy although the
+  policy is loaded, and in Kubernetes the pod gets no traffic. The client logs a WARNING that
+  starts with `cedar-agent takes data only as a list of entities` and says what to set: set
+  `OPAL_DATA_CONFIG_SOURCES` on the server to a data source that returns a list of entities, or,
+  when there is no data, set
+  [`OPAL_DATA_UPDATER_ENABLED`](/getting-started/configuration#opal_data_updater_enabled) to
+  `false` on the client. The client is then ready once the policy is loaded.
+
+## cedar-agent 0.3.0 {#cedar-agent-030}
+
+From OPAL 0.10.1, the `permitio/opal-client-cedar` image runs cedar-agent 0.3.0. OPAL 0.10.0 ran
+0.2.2. cedar-agent 0.3.0 moves from Cedar 2.5 to Cedar 4.16, and refuses policies, data and
+settings that 0.2.2 accepted or ignored. OPAL's own calls to the agent work as before.
+
+Before you upgrade, run the 0.10.1 client image with your own policy repository, data sources and
+settings, and check that all your policies and data load. The sections below list what a Cedar
+user of OPAL may have to change, and
+[cedar-agent's changelog](https://github.com/permitio/cedar-agent/blob/0.3.0/CHANGELOG.md) has
+the full list.
+
+### When the agent refuses something
+
+- **A policy.** The client logs an ERROR, `cedar-agent refused policy <file>`, with the agent's
+  reason. It still writes the other policies of the update, and the agent keeps the policy it had
+  under that name, if any. The update counts as failed: `/healthy` reports unhealthy until a
+  policy update succeeds, and a client that starts on such a commit is not ready until then. See
+  [When the engine refuses a policy file](/getting-started/running-opal/run-opal-server/policy-repo-location#when-the-engine-refuses-a-policy-file).
+- **Data.** The agent answers HTTP 400 (422 for data that is not a list) and keeps the data it
+  had. The client sends the request once, without the attempts of
+  [`OPAL_POLICY_STORE_CONN_RETRY`](/getting-started/configuration#opal_policy_store_conn_retry),
+  and logs the error with the agent's reason:
+  `cedar-agent refused the data with status 400, and keeps the data it had: <reason>`. The data
+  update counts as failed.
+- **A setting or a file to load at the start.** The agent does not start. The client logs
+  `Policy engine exited with return code: 1. Its errors: Error: ...`, which names the setting or
+  the file, and starts the agent again after a wait.
+
+### Policies
+
+- A record with the same key twice, such as `{a: 1, a: 2}`, is refused.
+- A name that contains `__cedar` is refused.
+- `is` is a keyword in Cedar 4. Write an attribute named `is` in quotes, `principal["is"]`:
+  `principal.is` is refused.
+- `ip("10.0.0.1/24") == ip("10.0.0.2/24")` is now `false`. Cedar no longer treats two ranges as
+  equal when only the address differs. `isInRange` works as before.
+- A policy can nest about 1,000 levels.
+- A policy file may hold a policy template. OPAL loads it as it loads a policy, and does not
+  link templates.
+- With a schema in the agent, the schema's actions and action groups are part of every decision:
+  a policy for an action group applies to every action that the schema puts in the group, so
+  decisions can change. A policy that can never apply is accepted, with a warning in the agent's
+  log. 0.2.2 refused it.
+- Cedar 4 changes the language in other ways too. See the
+  [Cedar changelog](https://github.com/cedar-policy/cedar/blob/main/cedar-policy/CHANGELOG.md).
+
+### Data
+
+The client replaces all the agent's data at once (`PUT /v1/data`), so a single entity that the
+agent refuses keeps the whole update out.
+
+- Two entities with the same `uid` and different contents are refused. 0.2.2 kept the last one.
+  Remove the duplicates from your data sources.
+- A `uid` written as a string, such as `"User::\"alice\""`, is refused. Write it as an object:
+  `{"type": "User", "id": "alice"}`.
+- `__expr` is refused. Write a reference to an entity as
+  `{"__entity": {"type": "User", "id": "alice"}}`, and an IP address or a decimal as
+  `{"__extn": {"fn": "ip", "arg": "10.0.0.1"}}`.
+- A value that is not valid, such as an IP address that does not parse, is refused.
+
+### Schema
+
+OPAL does not give the agent a schema. If you load one yourself, with `PUT /v1/schema` or
+`CEDAR_AGENT_SCHEMA`:
+
+- `appliesTo` must list both `principalTypes` and `resourceTypes`. An action without `appliesTo`
+  fits no request.
+- A name cannot be declared both without a namespace and in one.
+- Action groups and common types that refer to each other can nest 200 levels.
+
+### Requests to the agent
+
+These points concern the applications that query the agent or call its API, not OPAL.
+
+- `principal`, `action` and `resource` are required in `POST /v1/is_authorized`. Without one,
+  the agent answers HTTP 400. 0.2.2 answered with a decision.
+- With a schema, a request that does not fit it gets HTTP 400 with the reason. This covers the
+  action, the principal and resource types, the context and the entities in the request.
+- The entities in one request can have at most 1,000,000 ancestors in total.
+- Every error is a JSON object with `reason`, `description` and `code`, HTTP 401, 413 and 422
+  included, and many texts are new.
+- A request with two `Authorization` headers gets HTTP 401.
+- `DELETE /v1/data/`, with a slash at the end, gets HTTP 400. It used to delete all entities.
+- Policies and entities are returned as they were sent, with their comments and formatting.
+
+### Settings and logs
+
+The client starts the agent with `--addr` and `--port` from
+[`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config), and with
+the client's environment, without the `OPAL_*` variables and those that look like credentials.
+
+- Flags now win over environment variables, so an `ADDR` or a `PORT` in the client's environment
+  no longer moves the agent away from the address in `OPAL_INLINE_CEDAR_CONFIG`.
+- A `CEDAR_AGENT_*` variable with an invalid value stops the agent at its start. 0.2.2 ignored
+  all its `CEDAR_AGENT_*` variables then, the token included.
+- The agent also reads `ADDR`, `PORT`, `LOG_LEVEL`, `DATA`, `POLICIES` and `SCHEMA`, without the
+  prefix. It ignores one with an invalid value, with a warning (`LOG_LEVEL=WARNING`, for
+  example), and uses one with a valid value: `LOG_LEVEL=debug` in the client's environment sets
+  the agent's log level too. An invalid `AUTHENTICATION` is ignored when OPAL gives the agent a
+  token, and stops the agent's start otherwise.
+- A schema, data or policies file that the agent is told to load, and that is missing or
+  invalid, stops its start. 0.2.2 logged an error and started without it.
+- A token with white space at its start or end stops the agent's start. Check
+  `authentication_token` in `OPAL_INLINE_CEDAR_CONFIG`.
+- Log lines have the form `<time> <LEVEL> <module>: <message>`. In 0.2.2 a dash followed the
+  module. Update any log filter that reads them.
+- A request body can have 32 MiB, up from 1 MiB, so larger data fits. To raise the limit, set
+  `CEDAR_AGENT_MAX_BODY_SIZE` (such as `64MiB`) in the client's environment.
+
+### Policies that you add to the agent yourself
+
+A full policy update from OPAL deletes every policy and template in the agent that is not in the
+policy repository, as it did with 0.2.2. A policy or template that you add through the agent's
+API is gone after the next full update, and a template's links with it.
+
+### An agent of your own
+
+With `OPAL_INLINE_CEDAR_ENABLED=false` and your own agent at
+[`OPAL_POLICY_STORE_URL`](/getting-started/configuration#opal_policy_store_url): the
+`permitio/cedar-agent:0.3.0` image runs as the user 65532, not as root, and has no shell. That
+user must be able to read the files you mount, and probes must use HTTP (`GET /health`).

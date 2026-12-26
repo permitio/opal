@@ -35,7 +35,6 @@ from opal_server.git_fetcher import (
 )
 from opal_server.metrics_setup import configure_server_metrics
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
-from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.orphans import OrphanCloneSweeper, orphan_sweep_interval
 from opal_server.scopes.purge import LeaderScopePurger
@@ -53,7 +52,7 @@ from opal_server.startup_checks import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable
 
     from fastapi_websocket_pubsub import Topic
 
@@ -257,8 +256,6 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         self._orphans = OrphanCloneSweeper(
             base_dir=Path(opal_server_config.BASE_DIR), scopes=self._scopes
         )
-        # Set in start() when the broadcaster reports backbone gaps.
-        self._remove_gap_listener: Callable[[], None] | None = None
 
     @override
     async def start(self) -> None:
@@ -296,7 +293,6 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         # recorded anything of its own before that (only leaders sync).
         if opal_server_config.POLICY_REFRESH_INTERVAL <= 0:
             GitPolicyFetcher.source_backoff.clear()
-        self._remove_gap_listener = self._listen_for_backbone_gaps()
         # Honours the backoff: this process may have been forked from a
         # master whose preload already found which repos are unreachable,
         # and attempting all of them again at boot is the storm the backoff
@@ -336,9 +332,6 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             except Exception:
                 logger.exception("Failed to unsubscribe scope purge handler on stop")
         self._purger.signal_stop()
-        if self._remove_gap_listener is not None:
-            remove, self._remove_gap_listener = self._remove_gap_listener, None
-            remove()
 
         # Cancel the passes and our tasks BEFORE draining the purges, not
         # after: a queued purge first waits on GitPolicyFetcher.lock_source,
@@ -372,30 +365,23 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             )
         return result
 
-    def _listen_for_backbone_gaps(self) -> Callable[[], None] | None:
-        """Run a sync pass after each broadcaster backbone gap.
-
-        Returns the function that stops it, or None when there is nothing to
-        listen to.
+    @override
+    async def _catch_up_after_gap(self) -> None:
+        """Run one sync pass of every scope after a backbone gap, honouring the source backoff.
 
         A refresh published while this leader's backbone subscription
         was down never reaches it, and a gap resync only reconnects
         clients, which then fetch from clones nothing advanced. A lost
         repoint's notification of every directory is the pass's too (see
-        ScopesService.sync_scope). Only with the reconnecting
-        broadcaster, which reports gaps, and with
-        BROADCAST_RESYNC_ON_RECONNECT on.
-        """
-        broadcaster = self._pubsub_endpoint.broadcaster
-        if not opal_server_config.BROADCAST_RESYNC_ON_RECONNECT or not isinstance(
-            broadcaster, ReconnectingBroadcaster
-        ):
-            return None
-        return broadcaster.add_reconnect_listener(self._resync_after_gap)
+        ScopesService.sync_scope). Only with BROADCAST_RESYNC_ON_RECONNECT on.
 
-    async def _resync_after_gap(self) -> None:
+        Not the base's pull: that is trigger(topic, None), POST
+        /scopes/refresh's pass, which skips the backoff.
+        """
+        if not opal_server_config.BROADCAST_RESYNC_ON_RECONNECT:
+            return
         # The pass is not waited for: the broadcaster's recovery waits for
-        # its listeners, and must not wait for a whole pass. Gaps during a
+        # its hooks, and must not wait for a whole pass. Gaps during a
         # pass join the one pass queued after it.
         logger.info("Broadcaster backbone gap ended; requesting a scope sync pass")
         self._passes.enqueue(only_poll_updates=False, honor_backoff=True)
@@ -569,13 +555,10 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             # so none of it is inherited by forked workers. Sync (the only path
             # that populates these caches) is leader-only, so a non-leader worker
             # that inherited a handle would only ever release it through the
-            # fleet-wide purge broadcast. Since 0.9.9-rc.3 every worker keeps a
-            # backbone reader when SCOPES is on and the broadcaster is the
-            # reconnecting one, so that broadcast does reach client-less workers;
-            # with BROADCAST_RECONNECT_ENABLED=false (legacy broadcaster) the reader
-            # runs only while a client is connected and an inherited handle could
-            # still be pinned for life — clearing here keeps both cases safe. The
-            # on-disk clones remain; workers re-open handles lazily.
+            # fleet-wide purge broadcast. Every worker keeps a backbone reader
+            # when SCOPES is on, so that broadcast does reach client-less workers;
+            # clearing here also keeps a worker safe until its reader subscribed.
+            # The on-disk clones remain; workers re-open handles lazily.
             GitPolicyFetcher.reset_caches()
 
             # Each worker forked from here starts with what this saw landed.

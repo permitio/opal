@@ -15,7 +15,7 @@ from typing import (
     cast,
     override,
 )
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import aiohttp
 import jsonpatch
@@ -43,10 +43,16 @@ from opal_client.policy_store.data_files import (
 )
 from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 from opal_client.policy_store.schemas import PolicyStoreAuth
+from opal_client.update_retry import store_may_recover
 from opal_client.utils import policy_store_json, proxy_response
 from opal_common.engine.parsing import get_rego_package
 from opal_common.git_utils.bundle_utils import BundleUtils
-from opal_common.http_utils import UnexpectedStatusError, redact_sensitive_text
+from opal_common.http_utils import (
+    ProxyOptions,
+    UnexpectedStatusError,
+    env_proxy_options,
+    redact_sensitive_text,
+)
 from opal_common.logging_utils.errors import describe_error
 from opal_common.paths import PathUtils
 from opal_common.schemas.policy import (
@@ -57,22 +63,65 @@ from opal_common.synchronization.hierarchical_lock import HierarchicalLock
 from pydantic import (
     BaseModel,  # noqa: TC002  # store method annotations are evaluated at runtime
 )
-from tenacity import retry
+from tenacity import retry, retry_base, retry_if_exception
 
 if TYPE_CHECKING:
     from opal_client.utils import SslContextKwargs
+    from tenacity import RetryCallState
     from tenacity.stop import stop_base
     from tenacity.wait import wait_base
 
 
 class _RetryConfig(TypedDict):
-    """The tenacity arguments ``ConnRetryOptions.toTenacityConfig()`` returns."""
+    """The tenacity arguments of a call to the policy store."""
 
     wait: wait_base
     stop: stop_base
+    retry: retry_base
 
 
-RETRY_CONFIG = cast("_RetryConfig", opal_client_config.POLICY_STORE_CONN_RETRY.toTenacityConfig())
+class OAuthTokenError(Exception):
+    """The OAuth server set in OPAL_POLICY_STORE_AUTH_OAUTH_SERVER answered with an error status.
+
+    Raised from the ``UnexpectedStatusError`` of that answer, by which ``store_may_recover`` tells
+    whether it may pass. It is no answer of OPA's, so nothing takes it for one.
+    """
+
+
+class _RefusedOAuthToken(retry_base):
+    """Makes a call of an ``OpaClient`` again when OPA answered 401 to the OAuth token it sent.
+
+    The next attempt takes a new token if the old one has expired meanwhile. A static token, a
+    client certificate or no credentials at all would be refused again.
+    """
+
+    @override
+    def __call__(self, retry_state: RetryCallState) -> bool:
+        outcome = retry_state.outcome
+        if outcome is None or not outcome.failed:
+            return False
+        error = outcome.exception()
+        client: object = retry_state.args[0] if retry_state.args else None
+        return (
+            isinstance(error, UnexpectedStatusError)
+            and error.status == status.HTTP_401_UNAUTHORIZED
+            and isinstance(client, OpaClient)
+            and client._auth_type == PolicyStoreAuth.OAUTH  # noqa: SLF001  # its own calls' retry
+        )
+
+
+#: The attempts of OPAL_POLICY_STORE_CONN_RETRY, for a call that did not reach OPA (or the OAuth
+#: server) or that it could not serve then, and for OPA's 401 to an OAuth token. Any
+#: aiohttp.ClientError or OSError counts as not reaching it, a URL that is not valid and a
+#: certificate that does not verify too. A call that it refused (any other 4xx status but 408, 425
+#: and 429), or that the client could not make (such as for data it cannot encode), would fail
+#: again, so it is made once.
+_CONN_RETRY = opal_client_config.POLICY_STORE_CONN_RETRY.toTenacityConfig()
+RETRY_CONFIG: _RetryConfig = {
+    "wait": _CONN_RETRY["wait"],
+    "stop": _CONN_RETRY["stop"],
+    "retry": retry_if_exception(store_may_recover) | _RefusedOAuthToken(),
+}
 
 
 class _OAuthToken(TypedDict):
@@ -82,6 +131,16 @@ class _OAuthToken(TypedDict):
     expires: float
     #: Whether the OAuth server did not say how long the token is valid.
     is_lifetime_assumed: bool
+
+
+def _policy_path(policy_id: str) -> str:
+    """The policy module id as the end of a URL path, which OPA decodes back to the id.
+
+    Every character but letters, digits, ``_.-~`` and ``/`` is percent-encoded. Unencoded, a ``?``
+    or a ``#`` would start the query or the fragment and cut the id there, and a ``%`` with two
+    hex digits after it (``a%20b.rego``) would reach OPA as the character they encode.
+    """
+    return quote(policy_id, safe="/")
 
 
 def should_ignore_path(path: str, ignore_paths: list[str]) -> bool:
@@ -128,6 +187,12 @@ _ASSUMED_TOKEN_LIFETIME_SECONDS = 60
 
 #: How long the OAuth server has to answer. A write to OPA holds the lock of its path meanwhile.
 _TOKEN_REQUEST_TIMEOUT_SECONDS = 30
+
+#: How long OPA has to answer a read of its configuration, for its instance id.
+_CONFIG_TIMEOUT_SECONDS = 10
+
+#: The kinds of auth that send OPA a token in the Authorization header.
+_TOKEN_AUTH_TYPES = frozenset({PolicyStoreAuth.TOKEN, PolicyStoreAuth.OAUTH})
 
 
 def _request_body(text: str) -> bytes | io.BytesIO:
@@ -229,7 +294,7 @@ async def _read_token_reply(reply: aiohttp.ClientResponse) -> _OAuthToken:
     """The token in the OAuth server's reply.
 
     Raises:
-        UnexpectedStatusError: the status is an error.
+        OAuthTokenError: the status is an error.
         aiohttp.ClientPayloadError: the reply has no token in it, which may pass.
 
     The messages leave the reply out, since it may hold a token or the client's credentials.
@@ -240,7 +305,7 @@ async def _read_token_reply(reply: aiohttp.ClientResponse) -> _OAuthToken:
     )
     if not reply.ok:
         logger.warning(msg)
-        raise UnexpectedStatusError(msg, reply.status)
+        raise OAuthTokenError(msg) from UnexpectedStatusError(msg, reply.status)
 
     try:
         content = json.loads(await reply.read())
@@ -768,25 +833,35 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     @retry(**RETRY_CONFIG)
     async def _get_oauth_token(self) -> _OAuthToken:
+        """Asks the OAuth server for a token, with the client ID and secret as Basic credentials.
+
+        The session has no ``trust_env``: aiohttp would then also read ``~/.netrc`` for the OAuth
+        server's host, and refuse the request when it has credentials there beside the
+        Authorization header. The proxy is taken from the environment, as ``trust_env`` would.
+        """
         logger.info("Retrieving a new OAuth access_token.")
         # __init__ refuses OAuth auth without these three settings
         oauth_server = cast("str", self._oauth_server)
         oauth_client_id = cast("str", self._oauth_client_id)
         oauth_client_secret = cast("str", self._oauth_client_secret)
+        headers = {
+            "accept": "application/json",
+            "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
+            # latin1, as aiohttp's deprecated BasicAuth encoded them
+            "authorization": aiohttp.encode_basic_auth(
+                oauth_client_id, oauth_client_secret, encoding="latin1"
+            ),
+        }
+        proxy_options = await env_proxy_options(oauth_server, headers)
 
         async with aiohttp.ClientSession(
-            trust_env=True,
             timeout=aiohttp.ClientTimeout(total=_TOKEN_REQUEST_TIMEOUT_SECONDS),
         ) as session:
             try:
                 async with session.post(
                     oauth_server,
-                    headers={
-                        "accept": "application/json",
-                        "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
-                    },
                     data=urlencode({"grant_type": "client_credentials"}).encode("utf-8"),
-                    auth=aiohttp.BasicAuth(oauth_client_id, oauth_client_secret),
+                    **proxy_options,
                 ) as oauth_response:
                     return await _read_token_reply(oauth_response)
             except (aiohttp.ClientError, TimeoutError) as e:
@@ -815,8 +890,28 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         return headers
 
     def _opa_session(self) -> aiohttp.ClientSession:
-        """A session for a request to OPA with the headers of ``_get_auth_headers``."""
-        return aiohttp.ClientSession(trust_env=True, middlewares=(self._renew_refused_token,))
+        """A session for a request to OPA with the options of ``_request_options``.
+
+        When they carry a token, the session has no ``trust_env``, which would also read
+        ``~/.netrc`` for OPA's host and refuse the request when it has credentials there beside
+        the Authorization header. Without a token, ``trust_env`` sends the netrc file's
+        credentials for OPA's host, as before.
+        """
+        return aiohttp.ClientSession(
+            trust_env=self._auth_type not in _TOKEN_AUTH_TYPES,
+            middlewares=(self._renew_refused_token,),
+        )
+
+    async def _request_options(self, headers: dict[str, str]) -> ProxyOptions:
+        """The headers and proxy options of a request to OPA with ``headers``.
+
+        With a token, the session has no ``trust_env``: the proxy is taken from the environment,
+        as ``trust_env`` would, with its credentials in a Proxy-Authorization header (see
+        ``env_proxy_options``). Without, ``trust_env`` takes it.
+        """
+        if self._auth_type in _TOKEN_AUTH_TYPES:
+            return await env_proxy_options(self._opa_url, headers)
+        return {"headers": headers, "proxy": None, "proxy_headers": None}
 
     async def _renew_refused_token(
         self, request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType
@@ -867,11 +962,12 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
+                options = await self._request_options({"content-type": "text/plain", **headers})
 
                 async with session.put(
-                    f"{self._opa_url}/policies/{policy_id}",
+                    f"{self._opa_url}/policies/{_policy_path(policy_id)}",
                     data=_request_body(policy_code),
-                    headers={"content-type": "text/plain", **headers},
+                    **options,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
                     return await proxy_response_unless_invalid(
@@ -892,13 +988,16 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     async def get_policy(self, policy_id: str) -> str | None:
         async with self._opa_session() as session:
             try:
-                headers = await self._get_auth_headers()
+                options = await self._request_options(await self._get_auth_headers())
 
                 async with session.get(
-                    f"{self._opa_url}/policies/{policy_id}",
-                    headers=headers,
+                    f"{self._opa_url}/policies/{_policy_path(policy_id)}",
+                    **options,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
+                    if opa_response.status == status.HTTP_404_NOT_FOUND:
+                        return None
+                    await _refuse_other_statuses(opa_response, [status.HTTP_200_OK])
                     result = await opa_response.json()
                     # OPA's reply carries the module's text in result.raw
                     return cast("str | None", result.get("result", {}).get("raw", None))
@@ -911,11 +1010,11 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         """Return the policy modules in OPA by id, without OPA's own and the health check."""
         async with self._opa_session() as session:
             try:
-                headers = await self._get_auth_headers()
+                options = await self._request_options(await self._get_auth_headers())
 
                 async with session.get(
                     f"{self._opa_url}/policies",
-                    headers=headers,
+                    **options,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
                     await _refuse_other_statuses(opa_response, [status.HTTP_200_OK])
@@ -941,11 +1040,11 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         async with self._opa_session() as session:
             try:
-                headers = await self._get_auth_headers()
+                options = await self._request_options(await self._get_auth_headers())
 
                 async with session.delete(
-                    f"{self._opa_url}/policies/{policy_id}",
-                    headers=headers,
+                    f"{self._opa_url}/policies/{_policy_path(policy_id)}",
+                    **options,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
                     return await proxy_response_unless_invalid(
@@ -1215,10 +1314,11 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             try:
                 headers = await self._get_auth_headers()
                 headers["Content-Type"] = "application/json"
+                options = await self._request_options(headers)
                 async with session.post(
                     f"{self._opa_url}/query",
                     data=_request_body(json.dumps(query)),
-                    headers=headers,
+                    **options,
                     timeout=aiohttp.ClientTimeout(total=_KEYS_TIMEOUT_SECONDS),
                     **self._ssl_context_kwargs,
                 ) as opa_response:
@@ -1406,10 +1506,11 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 if only_if_absent:
                     headers["If-None-Match"] = "*"
                 body = json.dumps(data)
+                options = await self._request_options(headers)
                 async with session.put(
                     f"{self._opa_url}/data{path}",
                     data=_request_body(body),
-                    headers=headers,
+                    **options,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
                     response = await proxy_response_unless_invalid(
@@ -1454,11 +1555,12 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             try:
                 headers = await self._get_auth_headers()
                 headers["Content-Type"] = "application/json-patch+json"
+                options = await self._request_options(headers)
 
                 async with session.patch(
                     f"{self._opa_url}/data{path}",
                     data=_request_body(actions),
-                    headers=headers,
+                    **options,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
                     return await proxy_response_unless_invalid(
@@ -1491,11 +1593,11 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         async with self._opa_session() as session:
             try:
-                headers = await self._get_auth_headers()
+                options = await self._request_options(await self._get_auth_headers())
 
                 async with session.delete(
                     f"{self._opa_url}/data{path}",
-                    headers=headers,
+                    **options,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
                     response = await proxy_response_unless_invalid(
@@ -1526,13 +1628,13 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         if path != "" and not path.startswith("/"):
             path = "/" + path
         try:
-            headers = await self._get_auth_headers()
+            options = await self._request_options(await self._get_auth_headers())
 
             async with (
                 self._opa_session() as session,
                 session.get(
                     f"{self._opa_url}/data{path}",
-                    headers=headers,
+                    **options,
                     **self._ssl_context_kwargs,
                 ) as opa_response,
             ):
@@ -1566,13 +1668,14 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         try:
             headers = await self._get_auth_headers()
             headers["Content-Type"] = "application/json"
+            options = await self._request_options(headers)
 
             async with (
                 self._opa_session() as session,
                 session.post(
                     f"{self._opa_url}/data/{path}",
                     data=_request_body(json.dumps(opa_input)),
-                    headers=headers,
+                    **options,
                     **self._ssl_context_kwargs,
                 ) as opa_response,
             ):
@@ -1675,6 +1778,42 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     @override
     def _get_engine_reachable(self) -> bool:
         return self._transaction_state.engine_reachable
+
+    @override
+    async def get_instance_id(self) -> str:
+        """OPA's instance id: ``labels.id`` of its configuration, a new one each time OPA starts.
+
+        OPA makes the id up at random when it starts and sets it itself, so its configuration
+        cannot set another. Another id is another OPA process, which starts with an empty store
+        unless it keeps it on disk. One request, with the policy store's credentials, like the
+        client's other requests to OPA.
+
+        Raises:
+            UnexpectedStatusError: OPA answered with another status than 200, as 401 when its
+                authorization policy does not allow ``GET /v1/config``.
+            ValueError: the answer is not JSON, or has no ``result.labels.id``.
+            aiohttp.ClientError: OPA did not answer.
+            TimeoutError: OPA did not answer within ``_CONFIG_TIMEOUT_SECONDS``.
+        """
+        options = await self._request_options(await self._get_auth_headers())
+        async with (
+            self._opa_session() as session,
+            session.get(
+                f"{self._opa_url}/config",
+                **options,
+                timeout=aiohttp.ClientTimeout(total=_CONFIG_TIMEOUT_SECONDS),
+                **self._ssl_context_kwargs,
+            ) as opa_response,
+        ):
+            await _refuse_other_statuses(opa_response, [status.HTTP_200_OK])
+            answer = json.loads(await opa_response.read())
+        result = answer.get("result") if isinstance(answer, dict) else None
+        labels = result.get("labels") if isinstance(result, dict) else None
+        instance_id = labels.get("id") if isinstance(labels, dict) else None
+        if not isinstance(instance_id, str) or not instance_id:
+            msg = "OPA's configuration (GET /v1/config) has no instance id in result.labels.id"
+            raise ValueError(msg)
+        return instance_id
 
     @override
     async def full_export(self, writer: AsyncTextIOWrapper) -> None:

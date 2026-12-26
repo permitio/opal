@@ -436,10 +436,15 @@ async def _fetch_for_real(*entries: DataSourceEntry) -> list[tuple[str, bool | N
 
 
 def _refusals(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """OPAL's warnings of a refused fetch.
+
+    Not the RPC library's line for the connection that a refusal ended, which names only the
+    error type: ``RPC connection failed (FetchTargetRefusedError)``.
+    """
     return [
         record.getMessage()
         for record in caplog.records
-        if record.levelno == logging.WARNING and "Refused" in record.getMessage()
+        if record.levelno == logging.WARNING and record.getMessage().startswith("Refused")
     ]
 
 

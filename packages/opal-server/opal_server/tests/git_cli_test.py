@@ -1128,23 +1128,7 @@ async def test_a_clone_into_an_empty_directory_takes_its_place(
     assert "refs/remotes/origin/master" in _refs(dest)
 
 
-@pytest.mark.asyncio
-async def test_no_git_on_path_is_a_local_error(
-    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cli = tmp_path / "cli"
-    await _clone(git_origin.url, cli)
-    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    gone = _Gone()
-    with pytest.raises(GitCliLocalError) as info:
-        await _fetch(cli, _source(git_origin.url), on_gone=gone)
-    assert info.value.returncode == 127
-    await gone.wait()
-    assert gone.calls == [False]
-    assert clone_lock_path(cli).read_bytes() == b""
-
-
-@pytest.mark.parametrize("what", ["sh", "the SSH key directory"])
+@pytest.mark.parametrize("what", ["git on PATH", "sh", "the SSH key directory"])
 @pytest.mark.asyncio
 async def test_what_cannot_be_started_or_set_up_is_a_local_error(
     what: str, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1152,7 +1136,10 @@ async def test_what_cannot_be_started_or_set_up_is_a_local_error(
     cli = tmp_path / "cli"
     await _clone(git_origin.url, cli)
     source = _source(git_origin.url)
-    if what == "sh":
+    if what == "git on PATH":
+        monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+        returncode = 127
+    elif what == "sh":
         monkeypatch.setattr(git_cli, "SH", str(tmp_path / "no-sh"))
         returncode = 127
     else:
@@ -1563,6 +1550,31 @@ def test_kill_grace_is_validated(monkeypatch: pytest.MonkeyPatch) -> None:
         assert kill_grace_seconds() == 5.0
         with pytest.raises(ValueError, match="SCOPES_GIT_CLI_KILL_GRACE"):
             validate_git_cli_settings()
+
+
+def test_a_clone_size_leaves_out_the_reflogs_set_aside_for_removal(tmp_path: Path) -> None:
+    """A clone's size leaves out the reflogs a repack set aside for removal.
+
+    SCOPES_GIT_MAX_CLONE_BYTES counts the git directory without the reflogs
+    a repack moved aside (git_cli.REFLOGS_SET_ASIDE): every fetch walks the
+    clone twice, and those are a file per ref, on their way out.
+
+    Mutation: counting the set-aside directory, or leaving out the live
+    logs/ directory, fails it.
+    """
+    git_dir = tmp_path / "clone" / ".git"
+    (git_dir / "objects" / "pack").mkdir(parents=True)
+    (git_dir / "objects" / "pack" / "pack-1.pack").write_bytes(b"x" * 8192)
+    (git_dir / "logs").mkdir()
+    (git_dir / "logs" / "HEAD").write_bytes(b"y" * 4096)
+    before = git_cli.git_dir_bytes(git_dir)
+    aside = git_dir / f"{git_cli.REFLOGS_SET_ASIDE}a1b2"
+    (aside / "refs" / "remotes" / "origin").mkdir(parents=True)
+    for n in range(50):
+        (aside / "refs" / "remotes" / "origin" / f"b{n}").write_bytes(b"z" * 4096)
+
+    assert git_cli.git_dir_bytes(git_dir) == before
+    assert before == sum(git_cli._disk_bytes(git_dir / d) for d in ("objects", "logs"))
 
 
 @pytest.mark.parametrize("unreadable", [".git", ".git/objects"])

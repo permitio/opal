@@ -54,16 +54,9 @@ class _FailingSession:
         return False
 
     def _request(
-        self,
-        url: str,
-        headers: Mapping[str, str] | None = None,
-        auth: aiohttp.BasicAuth | None = None,
-        **_kwargs: Any,
+        self, url: str, headers: Mapping[str, str] | None = None, **_kwargs: Any
     ) -> _FailingRequest:
-        sent = dict(headers or {})
-        if auth is not None:
-            sent["Authorization"] = auth.encode()
-        return _FailingRequest(response_error(sent, url=url))
+        return _FailingRequest(response_error(dict(headers or {}), url=url))
 
     get = put = post = patch = delete = _request
 
@@ -134,8 +127,6 @@ async def test_opa_connection_error_log_omits_auth_header(name: str) -> None:
     assert FAKE_KEY not in logs.combined
 
 
-# aiohttp 3.14 deprecates BasicAuth, which OpaClient still uses for OAuth
-@pytest.mark.filterwarnings("ignore:BasicAuth is deprecated:DeprecationWarning")
 @pytest.mark.asyncio
 async def test_opa_oauth_error_log_omits_client_credentials() -> None:
     client = _opa(

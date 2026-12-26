@@ -20,8 +20,7 @@ from stack import (
 )
 
 FROZEN = "freezing publish to preserve fleet consistency"
-BUFFERED = "buffered for replay"
-REPLAYED = "Replaying"
+REPLAYED = "held broadcasts"
 FREEZE_SUMMARY = "publish(es) during the gap"
 DISCONNECT_ERROR = "list.remove(x): x not in list"
 
@@ -142,7 +141,9 @@ def test_updates_reach_every_client_after_the_broadcaster_is_killed(
     fleet.assert_not_logged("opal_server", DISCONNECT_ERROR)
 
 
-def test_the_fleet_stays_consistent_across_a_backbone_outage(fleet: Fleet) -> None:
+def test_the_fleet_stays_consistent_across_a_backbone_outage(
+    fleet: Fleet, policy_repo: PolicyRepo
+) -> None:
     """A data update published while the broadcast channel is down reaches no client.
 
     So the clients of one server never see what the other server's clients do
@@ -155,20 +156,19 @@ def test_the_fleet_stays_consistent_across_a_backbone_outage(fleet: Fleet) -> No
     user = "consistency_user"
     drops = fleet.worker_counts(*BACKBONE_DROPPED)
     before_gap = fleet.resync_mark()
-    before = {
-        text: fleet.server_lines(text) for text in (FROZEN, BUFFERED, REPLAYED, FREEZE_SUMMARY)
-    }
+    before = {text: fleet.server_lines(text) for text in (FROZEN, REPLAYED, FREEZE_SUMMARY)}
 
     fleet.compose("kill", "broadcast_channel")
     fleet.wait_for_every_listener(BACKBONE_DROPPED, drops, timeout=30)
     fleet.publish_data(user)
     fleet.wait_for_servers(FROZEN, since=before[FROZEN])
-    # Internal topics are not frozen: the servers buffer them for a replay.
-    fleet.wait_for_servers(BUFFERED, since=before[BUFFERED], timeout=60)
+    # A webhook is never frozen: the server holds it until the backbone is back.
+    fleet.notify_push(policy_repo.server_url)
 
     fleet.compose("up", "--detach", "broadcast_channel")
     fleet.wait_for_broadcaster()
     fleet.wait_for_resync(before_gap)
+    # The held webhook goes out now.
     fleet.wait_for_servers(REPLAYED, since=before[REPLAYED])
     # Neither during the gap nor through the replay.
     fleet.assert_not_logged("opal_client", data_applied(user))

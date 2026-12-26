@@ -129,6 +129,11 @@ class _ExplodingFetcher:
         msg = "invalid credential type"
         raise ValueError(msg)
 
+    def repeats_logged_failure(self, _error: BaseException) -> bool:
+        # Only a failed git fetch repeats a logged failure: this one is logged
+        # at ERROR on every sync.
+        return False
+
 
 @pytest.fixture
 def captured_logs() -> Iterator[list[Record]]:

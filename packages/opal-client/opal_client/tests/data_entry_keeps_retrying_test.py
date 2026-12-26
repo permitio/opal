@@ -40,10 +40,10 @@ from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common import retry_waits
 from opal_common.config import opal_common_config
+from opal_common.fetcher.conditional import CacheValidators
 from opal_common.fetcher.events import FetcherConfig
 from opal_common.http_utils import UnexpectedStatusError
 from opal_common.schemas.data import (
-    DataEntryReport,
     DataSourceConfig,
     DataSourceEntry,
     DataSourceEntryWithPollingInterval,
@@ -90,6 +90,8 @@ class _Sources(DataFetcher):
         url: str | None,
         config: FetcherConfig | dict[str, Any] | None = None,
         data: JsonableValue | None = None,
+        *,
+        validators: CacheValidators | None = None,
     ) -> JsonableValue:
         if data is not None:
             return data
@@ -985,6 +987,139 @@ async def test_two_spellings_of_one_path_take_turns(client: _Client) -> None:
     assert len(client.store.history) == 2
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("earlier", "later", "expected", "waits"),
+    [
+        pytest.param(
+            _put("/b", {"from": "earlier"}),
+            _put("/b", {"from": "later"}),
+            {"from": "later"},
+            False,
+            id="document-after-document",
+        ),
+        pytest.param(
+            _patch("/b", ("/from", "earlier")),
+            _patch("/b", ("/from", "later")),
+            {"from": "later", "lines": []},
+            True,
+            id="patch-after-patch",
+        ),
+        pytest.param(
+            _put("/b", {"from": "earlier", "lines": []}),
+            _patch("/b", ("/from", "later")),
+            {"from": "later", "lines": []},
+            False,
+            id="patch-after-document",
+        ),
+        pytest.param(
+            _patch("/b", ("/from", "earlier")),
+            _put("/b", {"from": "later"}),
+            {"from": "later"},
+            False,
+            id="document-after-patch",
+        ),
+        pytest.param(
+            _patch("/b", ("/lines/-", "earlier")),
+            _patch("/b", ("/lines/-", "later")),
+            {"from": "start", "lines": ["earlier", "later"]},
+            True,
+            id="items-added-to-one-list",
+        ),
+        pytest.param(
+            _patch("/b", ("/from", "earlier")),
+            _patch("/b", ("/to", "later")),
+            {"from": "earlier", "lines": [], "to": "later"},
+            False,
+            id="patches-of-other-keys",
+        ),
+    ],
+)
+async def test_an_entry_of_an_earlier_update_does_not_undo_a_later_update(
+    client: _Client,
+    earlier: DataSourceEntry,
+    later: DataSourceEntry,
+    expected: dict[str, Any],
+    *,
+    waits: bool,
+) -> None:
+    """The earlier update's first entry is slow to fetch, and its second writes /b.
+
+    The later update writes /b while the first entry is fetched: at once, but for a patch that
+    must follow the earlier patch, which waits for it. The store ends with the later value.
+    """
+    client.store.document = {"b": {"from": "start", "lines": []}}
+    client.sources.documents[USERS] = {"alice": {}}
+    client.sources.held[USERS].clear()
+    earlier_id = await client.send(_entry(USERS, "/users"), earlier)
+    await _until(lambda: client.sources.asked[USERS] == 1)
+    later_id = await client.send(later)
+    await loop_turns()
+    assert len(client.store.history) == (0 if waits else 1)
+
+    client.sources.held[USERS].set()
+
+    assert _saved(await client.first_report(earlier_id)) == [True, True]
+    assert _saved(await client.first_report(later_id)) == [True]
+    assert client.store.document == {"users": {"alice": {}}, "b": expected}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_an_entry_that_fails_in_its_turn_keeps_the_later_data_saved_before(
+    client: _Client,
+) -> None:
+    """Its source is down when its turn comes, after a later update wrote a part of its data."""
+    client.sources.documents = {USERS: {}, OTHER_USERS: {"alice": {"role": "old"}, "bob": {}}}
+    client.sources.held[USERS].clear()
+    client.sources.failing[OTHER_USERS] = OSError("down")
+    earlier = await client.send(_entry(USERS, "/users"), _entry(OTHER_USERS, "/people"))
+    await _until(lambda: client.sources.asked[USERS] == 1)
+    assert _saved(await client.update(_put("/people/alice", {"role": "new"}))) == [True]
+
+    client.sources.held[USERS].set()
+    assert _saved(await client.first_report(earlier)) == [True, False]
+    client.sources.failing.clear()
+    await _until(client.has_no_retry_left)
+
+    assert client.store.document == {
+        "users": {},
+        "people": {"alice": {"role": "new"}, "bob": {}},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_an_entry_that_the_store_fails_in_its_turn_adds_the_later_item_once(
+    client: _Client,
+) -> None:
+    """Its data came in the update, and a later update added an item to its list first.
+
+    The store does not answer when the entry's turn comes. The retry puts the later item into
+    the update's data again, which still is as it came.
+    """
+    client.store.document = {"b": {"lines": []}}
+    client.sources.documents[USERS] = {"alice": {}}
+    client.sources.held[USERS].clear()
+    earlier = await client.send(_entry(USERS, "/users"), _put("/b", {"lines": []}))
+    await _until(lambda: client.sources.asked[USERS] == 1)
+    assert _saved(await client.update(_patch("/b", ("/lines/-", "x")))) == [True]
+    client.store.held_path = "/b"
+
+    client.sources.held[USERS].set()
+    async with asyncio.timeout(STUCK):
+        await client.store.holding.wait()
+    client.store.error = aiohttp.ClientConnectionError()
+    client.store.release.set()
+    first = await client.first_report(earlier)
+    client.store.error = None
+    await _until(client.has_no_retry_left)
+
+    assert client.store.document == {"users": {"alice": {}}, "b": {"lines": ["x"]}}
+    assert _saved(first) == [True, False]
+    assert first.reports[1].entry.data == {"lines": []}
+
+
 class _Mix:
     """Random entries that write /a, /b or a part of them, each with a number of its own."""
 
@@ -1042,13 +1177,13 @@ class _Mix:
         return self._fetched[-1]
 
 
-def _as_if_saved_in_turn(
-    stored: dict[str, Any], turns: Iterable[DataSourceEntry], sources: _Sources
+def _as_if_saved_in_order(
+    stored: dict[str, Any], entries: Iterable[DataSourceEntry], sources: _Sources
 ) -> dict[str, Any]:
-    """The document once each entry was applied in its turn, but those never fetched."""
+    """The document once each entry was applied in the order given, but those never fetched."""
     store = _Store()
     store.document = stored
-    for entry in turns:
+    for entry in entries:
         if entry.url in sources.failing:
             continue
         data = entry.data if entry.data is not None else sources.documents[entry.url]
@@ -1071,23 +1206,16 @@ async def test_the_store_ends_as_if_each_update_had_been_applied_when_it_came(
 ) -> None:
     """Whatever fails, and however the retries and the newer updates interleave.
 
-    At each save, it is as if those that were saved by then had been applied in that order.
-    The updates run side by side, some name a source that is down for good, and some the same
-    source as one before.
+    At each save, it is as if those that were saved by then had been applied in the order they
+    came. The updates run side by side, so an entry of a later update may have its turn before
+    the last entries of an earlier one. Some name a source that is down for good, and some the
+    same source as one before.
     """
     stored = {"a": {"lines": []}, "b": {"lines": []}}
     client.store.document = deepcopy(stored)
     mix = _Mix(seed, client.sources)
     flaky = random.Random(seed + 1000)  # noqa: S311  # what fails, not cryptography
     client.sources.flaky = client.store.flaky = flaky
-    turns: list[DataSourceEntry] = []
-    fetch_and_save = client.updater._fetch_and_save_data
-
-    async def in_turn(entry: DataSourceEntry, *args: Any) -> DataEntryReport:
-        turns.append(entry)
-        return await fetch_and_save(entry, *args)
-
-    monkeypatch.setattr(client.updater, "_fetch_and_save_data", in_turn)
     problems: list[str] = []
     saved: dict[int, DataSourceEntry] = {}
     note_saved = client.updater._pending.saved
@@ -1095,7 +1223,7 @@ async def test_the_store_ends_as_if_each_update_had_been_applied_when_it_came(
     def check_saved(item: PendingEntry) -> list[PendingEntry]:
         saved[item.write.order] = item.entry
         in_order = (saved[order] for order in sorted(saved))
-        expected = _as_if_saved_in_turn(stored, in_order, client.sources)
+        expected = _as_if_saved_in_order(stored, in_order, client.sources)
         if client.store.document != expected:
             problems.append(
                 f"after {item.entry} the store has {client.store.document}, not {expected}"
@@ -1103,9 +1231,13 @@ async def test_the_store_ends_as_if_each_update_had_been_applied_when_it_came(
         return note_saved(item)
 
     monkeypatch.setattr(client.updater._pending, "saved", check_saved)
+    came: list[DataSourceEntry] = []
     sent: dict[str, int] = {}
     for _ in range(20):
-        updates = {await client.send(*entries): len(entries) for entries in mix.updates()}
+        updates: dict[str, int] = {}
+        for entries in mix.updates():
+            came.extend(entries)
+            updates[await client.send(*entries)] = len(entries)
         for update_id in updates:
             await client.first_report(update_id)
         sent |= updates
@@ -1116,7 +1248,7 @@ async def test_the_store_ends_as_if_each_update_had_been_applied_when_it_came(
     await _until(client.has_no_retry_left)
     await loop_turns()
 
-    expected = _as_if_saved_in_turn(stored, turns, client.sources)
+    expected = _as_if_saved_in_order(stored, came, client.sources)
     if client.store.document != expected:
         problems.append(f"the store has {client.store.document}, not {expected}")
     for update_id, entries in sent.items():
@@ -1337,6 +1469,55 @@ async def test_every_source_that_data_is_kept_for_is_given_up_at_once(
         await client.update(_put("/users/alice", {"about": "a" * 10_000}))
 
     assert len(_given_up(logs)) == 2
+    assert len(client.updater._pending) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
+async def test_newer_data_kept_for_an_entry_that_waits_for_its_turn_costs_no_source(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Giving up a source that is down would not free it, and the entry's turn comes soon."""
+    monkeypatch.setattr(pending_entries, "MAX_KEPT_BYTES", 10_000)
+    about = {"about": "a" * 10_000}
+    client.sources.documents = {USERS: {}, OTHER_USERS: {}}
+    client.sources.failing[LOG] = OSError("down")
+    await client.update(_entry(LOG, "/log"))
+    await client.update(_put("/log/lines", []))
+    client.sources.held[USERS].clear()
+    earlier = await client.send(_entry(USERS, "/users"), _entry(OTHER_USERS, "/people"))
+    await _until(lambda: client.sources.asked[USERS] == 1)
+    with capture_logs() as logs:
+        assert _saved(await client.update(_put("/people/alice", about))) == [True]
+        client.sources.held[USERS].set()
+        assert _saved(await client.first_report(earlier)) == [True, True]
+
+    assert _given_up(logs) == []
+    assert len(client.updater._pending) == 1
+    assert client.store.document == {"log": {"lines": []}, "users": {}, "people": {"alice": about}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
+async def test_newer_data_counts_once_no_entry_that_waits_for_its_turn_needs_it(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The waiting entry is refused in its turn: the data is then kept for the late one alone."""
+    monkeypatch.setattr(pending_entries, "MAX_KEPT_BYTES", 10_000)
+    client.sources.documents[USERS] = {}
+    client.sources.failing = {OTHER_USERS: OSError("down"), ALICE: response_error({}, status=404)}
+    await client.update(_entry(OTHER_USERS, "/people"))
+    client.sources.held[USERS].clear()
+    earlier = await client.send(_entry(USERS, "/users"), _entry(ALICE, "/people/alice"))
+    await _until(lambda: client.sources.asked[USERS] == 1)
+    with capture_logs() as logs:
+        await client.update(_put("/people/alice/profile", {"about": "a" * 10_000}))
+        assert _given_up(logs) == []
+        client.sources.held[USERS].set()
+        assert _saved(await client.first_report(earlier)) == [True, False]
+
+    assert len(_given_up(logs)) == 2
+    assert OTHER_USERS in _given_up(logs)[1]
     assert len(client.updater._pending) == 0
 
 

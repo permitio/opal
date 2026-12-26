@@ -29,7 +29,7 @@ Going into greater technical detail - the OPAL Server will:
 
 Currently OPAL server supports two ways to detect changes in the tracked repo / bundle server:
 
-- **Polling by fixed intervals** - checks every `OPAL_POLICY_REPO_POLLING_INTERVAL` seconds if there's a new bundle file in the API bundle server by running `GET <base-url>/bundle.tar.gz` periodically.
+- **Polling by fixed intervals** - checks every `OPAL_POLICY_REPO_POLLING_INTERVAL` seconds if there's a new bundle file in the API bundle server by running `GET <base-url>/bundle.tar.gz` periodically (or `GET` of a [signed URL](#signed-urls) as it is written).
 
 - **Webhook** - By issuing an HTTP `POST` request to OPAL server `<opal-server-url>/webhook` with a `datasource` access token upon each update bundle file event, you can trigger the OPAL server to fetch a new bundle. When the server runs with JWT keys, it answers 401 to any other kind of token (`client`, `listener`), to a `datasource` token with an `allowed_scopes` claim (the bundle check is server-wide), and to requests without a token. Obtain a `datasource` token with the master token:
 
@@ -53,6 +53,10 @@ You can configure how the OPAL-server will authenticate itself with the bundle s
 | OPAL_POLICY_BUNDLE_SERVER_TOKEN_ID | The Secret Token Id (AKA user id, AKA access-key) sent to the API bundle server.                                                                                                | AKIAIOSFODNN7EXAMPLE                     |
 | OPAL_POLICY_BUNDLE_SERVER_TOKEN | The Secret Token (AKA password, AKA secret-key) sent to the API bundle server.                                                                                                  | wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY |
 | OPAL_POLICY_BUNDLE_SERVER_AWS_REGION | The AWS Region if using `AWS-S3`  Defaults to `us-east-1`                                                                                                                       | us-east-1                                |
+
+#### Signed URLs
+
+A storage service can authorize the download with a signed URL instead, whose query string holds the signature: an Azure Blob Storage SAS URL, or an Amazon S3 or Google Cloud Storage pre-signed URL. Set `OPAL_POLICY_BUNDLE_URL` to the signed URL of the bundle file itself, whose path ends in `/bundle.tar.gz`, such as `https://account.blob.core.windows.net/policies/bundle.tar.gz?sv=...&sig=...`. The server requests such a URL as written, without adding `/bundle.tar.gz`. Keep `OPAL_POLICY_BUNDLE_SERVER_TYPE` at `HTTP` and leave `OPAL_POLICY_BUNDLE_SERVER_TOKEN` unset, since the URL carries the authorization. The logs mask the signature. A signed URL expires: the server's checks fail once it has, and the last policy stays served until the server starts again with a new one in `OPAL_POLICY_BUNDLE_URL`.
 
 ## Docker compose example {#compose-example}
 

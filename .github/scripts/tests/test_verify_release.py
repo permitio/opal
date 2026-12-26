@@ -1,6 +1,7 @@
 """Tests of .github/scripts/verify_release.py: image index, provenance and SBOM checks.
 
-They also cover the PyPI attestation checks and the exit codes.
+They also cover the package checks (PyPI holds exactly the built files, byte for byte, each with
+its PyPI attestation) and the exit codes.
 
 Each test runs the script in a throwaway copy of the repository where
 docker and curl are fakes: ``docker buildx imagetools inspect`` prints the
@@ -39,11 +40,13 @@ cat -- "$FAKE_DIR/inspect.json"
 """
 
 # The fake curl answers the URL, its last argument, from FAKE_DIR/urls/<sha256 of the URL>: a
-# file holding the status on its first line and the body after it, or 404 without one. It writes
-# the body to --output's file, or else to stdout, then --write-out with %{http_code} filled in.
-# A <key>.retried file is an answer curl retried before that one: as real curl does, it leaves
+# file holding the status on its first line and the body after it, or 404 without one. Answers
+# queued in <key>.1, <key>.2 and so on come first, one per call, each removed once given. It
+# writes the body to --output's file, or else to stdout, then --write-out with %{http_code} filled
+# in. A <key>.retried file is an answer curl retried before that one: as real curl does, it leaves
 # the retried body on stdout, which it cannot take back, but not in an --output file, which it
-# truncates before the next try.
+# truncates before the next try. With FAKE_PRINTED, the file the script's stdout goes to, each call
+# first copies what the script has printed so far to FAKE_DIR/printed-at-last-read.
 FAKE_CURL = r"""set -euo pipefail
 url=${*: -1}
 output=
@@ -56,16 +59,21 @@ while (($#)); do
   shift
 done
 printf '%s\n' "$url" >>"$FAKE_DIR/curl.log"
+[[ -z ${FAKE_PRINTED:-} ]] || cp -- "$FAKE_PRINTED" "$FAKE_DIR/printed-at-last-read"
 [[ -z ${FAKE_CURL_FAILS:-} ]] || { echo "curl: (6) Could not resolve host" >&2; exit 6; }
 [[ -z ${FAKE_CURL_NO_STATUS:-} ]] || { printf 'body only'; exit 0; }
 key=$(printf '%s' "$url" | shasum -a 256 | cut -d' ' -f1)
 answer=$FAKE_DIR/urls/$key
+given=$answer
+queued=("$answer".[0-9])
+[[ ! -f ${queued[0]} ]] || given=${queued[0]}
 status=404
 body='Not Found'
-if [[ -f $answer ]]; then
-  status=$(head -n 1 -- "$answer")
-  body=$(tail -n +2 -- "$answer")
+if [[ -f $given ]]; then
+  status=$(head -n 1 -- "$given")
+  body=$(tail -n +2 -- "$given")
 fi
+[[ $given == "$answer" ]] || rm -- "$given"
 if [[ -f $answer.retried && -z $output ]]; then
   tail -n +2 -- "$answer.retried"
 fi
@@ -76,6 +84,10 @@ else
 fi
 printf '%s' "${format//'%{http_code}'/$status}"
 """
+
+# Runs the command it is given with its stdout going to the file FAKE_PRINTED names.
+PRINT_TO_FILE = "print-to-file.sh"
+PRINT_TO_FILE_BODY = '#!/usr/bin/env bash\nexec "$@" >"$FAKE_PRINTED"\n'
 
 
 def provenance(
@@ -128,14 +140,39 @@ def manifest(*platforms: str) -> dict[str, Any]:
     }
 
 
+def content_of(name: str) -> str:
+    """The bytes of a package file in a test: its name, so each file's sha256 differs."""
+    return f"the bytes of {name}"
+
+
+def sha256_of(content: str) -> str:
+    return hashlib.sha256(content.encode()).hexdigest()
+
+
+def file_url(name: str) -> str:
+    """Where PyPI's JSON says a file is served from."""
+    return f"https://files.pythonhosted.org/packages/ab/cd/{name}"
+
+
+def pypi_entry(name: str, content: str) -> dict[str, Any]:
+    """One file of PyPI's JSON for a version: its name, URL and digests."""
+    return {
+        "filename": name,
+        "url": file_url(name),
+        "digests": {"md5": "0" * 32, "sha256": sha256_of(content)},
+    }
+
+
 class Verify:
     """A throwaway repository with verify_release.py and fakes of docker and curl."""
 
     def __init__(self, repo: ThrowawayRepo, tmp_path: Path) -> None:
         self.repo = repo
         self.dir = tmp_path / "fake"
+        self.built = tmp_path / "built"
         (self.dir / "urls").mkdir(parents=True)
         repo.copy(SCRIPT)
+        repo.write(PRINT_TO_FILE, PRINT_TO_FILE_BODY, executable=True)
         repo.stub("docker", FAKE_DOCKER)
         repo.stub("curl", FAKE_CURL)
         self.image(
@@ -176,6 +213,11 @@ class Verify:
         """An answer curl retried before the one ``answer`` wrote for the URL."""
         self.answer(url, status, body, suffix=".retried")
 
+    def first(self, url: str, *answers: tuple[int, str | dict[str, Any]]) -> None:
+        """Answers that come one per read before the one ``answer`` wrote, as PyPI catches up."""
+        for number, (status, body) in enumerate(answers, start=1):
+            self.answer(url, status, body, suffix=f".{number}")
+
     def published(
         self,
         project: str,
@@ -183,21 +225,35 @@ class Verify:
         files: list[str],
         publisher: dict[str, str] = PUBLISHER,
     ) -> None:
+        """Each file built by the release, and on PyPI with its bytes and its attestation."""
         self.answer(
             f"https://pypi.org/pypi/{project}/{version}/json",
             200,
-            {"urls": [{"filename": name} for name in files]},
+            {"urls": [pypi_entry(name, content_of(name)) for name in files]},
         )
         for name in files:
+            self.build(project, name)
+            self.answer(file_url(name), 200, content_of(name))
             self.answer(
                 f"https://pypi.org/integrity/{project}/{version}/{name}/provenance",
                 200,
                 {"version": 1, "attestation_bundles": [{"publisher": publisher}]},
             )
 
+    def build(self, project: str, name: str, content: str | None = None) -> Path:
+        """A file of the project that the release built, under <built>/<project>/dist/."""
+        path = self.built / project / "dist" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content_of(name) if content is None else content)
+        return path
+
     def run(self, *args: str, path: str | None = None, **env: str) -> ScriptRun:
+        """Run the script; with FAKE_PRINTED set, its stdout goes to that file, not to a pipe."""
+        script = SCRIPT
+        if "FAKE_PRINTED" in env:
+            script, args = PRINT_TO_FILE, (SCRIPT, *args)
         return self.repo.run(
-            SCRIPT,
+            script,
             *args,
             env={"FAKE_DIR": str(self.dir), **env},
             path=path,
@@ -226,13 +282,15 @@ class Verify:
         self,
         *projects: str,
         version: str = "0.10.0",
+        wait: tuple[str, ...] = (),
         **env: str,
     ) -> ScriptRun:
         args = ["packages", version]
         for project in projects:
             args += ["--project", project]
+        args += ["--built", str(self.built)]
         args += ["--repository", REPOSITORY, "--workflow", "on_release.yml"]
-        args += ["--environment", "pypi"]
+        args += ["--environment", "pypi", *wait]
         return self.run(*args, **env)
 
     def logged(self, name: str) -> list[str]:
@@ -565,22 +623,172 @@ def test_the_second_file_without_provenance_fails(verify: Verify) -> None:
 
 
 def test_the_second_project_that_is_not_on_pypi_fails(verify: Verify) -> None:
+    """Without --wait, PyPI is read once."""
     verify.published("opal-common", "0.10.0", ["a.whl"])
+    verify.build("opal-client", "c.whl")
 
     result = verify.run_packages("opal-common", "opal-client")
 
     assert result.returncode == 1
     message = "opal-client 0.10.0: not on PyPI (HTTP 404); is it published?"
     assert message in result.stdout
+    assert verify.logged("curl.log").count("https://pypi.org/pypi/opal-client/0.10.0/json") == 1
 
 
 def test_a_version_without_files_fails(verify: Verify) -> None:
     verify.published("opal-common", "0.10.0", [])
+    verify.build("opal-common", "a.whl")
 
     result = verify.run_packages("opal-common")
 
     assert result.returncode == 1
     assert "PyPI lists no files" in result.stdout
+
+
+def test_a_file_whose_bytes_on_pypi_are_not_the_built_ones_fails(verify: Verify) -> None:
+    verify.published("opal-common", "0.10.0", ["a.whl", "a.tar.gz"])
+    verify.answer(file_url("a.whl"), 200, "other bytes")
+
+    result = verify.run_packages("opal-common")
+
+    assert result.returncode == 1
+    built = sha256_of(content_of("a.whl"))
+    expected = f"a.whl: PyPI serves sha256 {sha256_of('other bytes')}, this run built {built}"
+    assert f"verify-release: version 0.10.0: {expected}" in result.stdout
+    assert "a.tar.gz" not in result.stdout
+
+
+def test_a_file_whose_listed_sha256_is_not_the_built_ones_fails(verify: Verify) -> None:
+    """PyPI's JSON gives the digest that a lock records and pip checks with --require-hashes."""
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+    verify.answer(
+        "https://pypi.org/pypi/opal-common/0.10.0/json",
+        200,
+        {"urls": [pypi_entry("a.whl", "other bytes")]},
+    )
+
+    result = verify.run_packages("opal-common")
+
+    assert result.returncode == 1
+    built = sha256_of(content_of("a.whl"))
+    expected = f"a.whl: PyPI lists sha256 {sha256_of('other bytes')}, this run built {built}"
+    assert expected in result.stdout
+    assert "PyPI serves" not in result.stdout
+
+
+def test_a_file_built_by_another_run_fails(verify: Verify) -> None:
+    """A re-run of every job builds new files, whose bytes differ from the published ones."""
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+    verify.build("opal-common", "a.whl", "the bytes of a later build")
+
+    result = verify.run_packages("opal-common")
+
+    assert result.returncode == 1
+    assert "a.whl: PyPI lists sha256" in result.stdout
+    assert "a.whl: PyPI serves sha256" in result.stdout
+
+
+def test_a_built_file_that_is_not_on_pypi_fails(verify: Verify) -> None:
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+    verify.build("opal-common", "a.tar.gz")
+
+    result = verify.run_packages("opal-common")
+
+    assert result.returncode == 1
+    assert "a.tar.gz: built by this run, not on PyPI" in result.stdout
+    assert "a.whl" not in result.stdout
+
+
+def test_a_file_on_pypi_that_was_not_built_fails(verify: Verify) -> None:
+    verify.published("opal-common", "0.10.0", ["a.whl", "extra.whl"])
+    (verify.built / "opal-common" / "dist" / "extra.whl").unlink()
+
+    result = verify.run_packages("opal-common")
+
+    assert result.returncode == 1
+    assert "extra.whl: on PyPI, not built by this run" in result.stdout
+    assert "version 0.10.0: a.whl:" not in result.stdout
+
+
+def test_a_listed_file_that_pypi_does_not_serve_fails(verify: Verify) -> None:
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+    verify.answer(file_url("a.whl"), 404, "Not Found")
+
+    result = verify.run_packages("opal-common")
+
+    assert result.returncode == 1
+    assert f"a.whl: PyPI does not serve it (HTTP 404 from {file_url('a.whl')})" in result.stdout
+
+
+def test_each_file_is_downloaded_from_pypi(verify: Verify) -> None:
+    verify.published("opal-common", "0.10.0", ["a.whl", "a.tar.gz"])
+
+    assert verify.run_packages("opal-common").returncode == 0
+    assert {file_url("a.whl"), file_url("a.tar.gz")} <= set(verify.logged("curl.log"))
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param("https://example.com/a.whl", id="another host"),
+        pytest.param("http://files.pythonhosted.org/packages/a.whl", id="http"),
+        pytest.param("https://files.pythonhosted.org.example.com/a.whl", id="a longer host"),
+        pytest.param(None, id="no URL"),
+    ],
+)
+def test_a_file_served_from_elsewhere_did_not_run_and_is_not_fetched(
+    verify: Verify, url: str | None
+) -> None:
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+    verify.answer(
+        "https://pypi.org/pypi/opal-common/0.10.0/json",
+        200,
+        {"urls": [{**pypi_entry("a.whl", content_of("a.whl")), "url": url}]},
+    )
+
+    result = verify.run_packages("opal-common")
+
+    assert result.returncode == 2
+    assert "not from https://files.pythonhosted.org/" in result.stdout
+    assert all(logged.startswith("https://pypi.org/") for logged in verify.logged("curl.log"))
+
+
+def test_a_file_without_a_sha256_in_pypis_json_did_not_run(verify: Verify) -> None:
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+    verify.answer(
+        "https://pypi.org/pypi/opal-common/0.10.0/json",
+        200,
+        {"urls": [{**pypi_entry("a.whl", content_of("a.whl")), "digests": {"md5": "0" * 32}}]},
+    )
+
+    result = verify.run_packages("opal-common")
+
+    assert result.returncode == 2
+    assert "lists no files" in result.stdout
+
+
+def test_a_download_that_pypi_answers_with_an_error_did_not_run(verify: Verify) -> None:
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+    verify.answer(file_url("a.whl"), 503, "Service Unavailable")
+
+    result = verify.run_packages("opal-common")
+
+    assert result.returncode == 2
+    assert f"{file_url('a.whl')} answered HTTP 503" in result.stdout
+
+
+def test_a_project_without_built_files_did_not_run_and_asks_pypi_nothing(
+    verify: Verify,
+) -> None:
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+
+    result = verify.run_packages("opal-client")
+
+    assert result.returncode == 2
+    assert f"no built file of opal-client in {verify.built / 'opal-client' / 'dist'}" in (
+        result.stdout
+    )
+    assert verify.logged("curl.log") == []
 
 
 @pytest.mark.parametrize(
@@ -664,7 +872,164 @@ def test_an_answer_that_passes_after_curl_retried_an_error_passes(
     assert result.stdout.strip() == "verify-release: version 0.10.0: PASS"
 
 
+RELEASE_JSON = "https://pypi.org/pypi/opal-common/0.10.0/json"
+WAIT = ("--wait", "5", "--interval", "0.05")
+
+
+def provenance_url(name: str) -> str:
+    return f"https://pypi.org/integrity/opal-common/0.10.0/{name}/provenance"
+
+
+@pytest.mark.parametrize(
+    ("url", "lagging"),
+    [
+        pytest.param(RELEASE_JSON, (404, "Not Found"), id="the version"),
+        pytest.param(
+            RELEASE_JSON,
+            (200, {"urls": [pypi_entry("a.whl", content_of("a.whl"))]}),
+            id="a file of the version",
+        ),
+        pytest.param(file_url("a.tar.gz"), (404, "Not Found"), id="a download"),
+        pytest.param(provenance_url("a.tar.gz"), (404, "Not Found"), id="a provenance"),
+    ],
+)
+def test_a_project_pypi_does_not_have_in_full_yet_passes_once_it_does(
+    verify: Verify, url: str, lagging: tuple[int, str | dict[str, Any]]
+) -> None:
+    """PyPI can answer 404, or list part of the files, for a while after the upload."""
+    verify.published("opal-common", "0.10.0", ["a.whl", "a.tar.gz"])
+    verify.first(url, lagging, lagging)
+
+    result = verify.run_packages("opal-common", wait=WAIT)
+
+    assert result.returncode == 0, result.output
+    assert result.stdout.splitlines()[-1] == "verify-release: version 0.10.0: PASS"
+    assert result.stdout.count("PyPI does not have every file of opal-common yet") == 2
+    assert verify.logged("curl.log").count(RELEASE_JSON) == 3
+
+
+def test_a_line_of_the_wait_reaches_the_log_before_the_next_read(verify: Verify) -> None:
+    """The step's log shows the wait while it lasts, not only once the script exits.
+
+    Python buffers what it prints to a pipe or a file, as the runner's log is; the fake curl's
+    copy at the last read shows what had left the script by then.
+    """
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+    verify.first(RELEASE_JSON, (404, "Not Found"))
+    printed = verify.dir / "printed"
+
+    result = verify.run_packages("opal-common", wait=WAIT, FAKE_PRINTED=str(printed))
+
+    assert result.returncode == 0, result.output + printed.read_text()
+    seen = (verify.dir / "printed-at-last-read").read_text()
+    assert "PyPI does not have every file of opal-common yet" in seen
+    assert printed.read_text().splitlines()[-1] == "verify-release: version 0.10.0: PASS"
+
+
+def test_a_file_pypi_still_does_not_have_when_the_wait_is_over_fails(verify: Verify) -> None:
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+    verify.build("opal-common", "a.tar.gz")
+
+    result = verify.run_packages("opal-common", wait=("--wait", "0.3", "--interval", "0.05"))
+
+    assert result.returncode == 1
+    assert "verify-release: version 0.10.0: a.tar.gz: built by this run, not on PyPI" in (
+        result.stdout
+    )
+    assert result.stdout.splitlines()[-1] == "verify-release: version 0.10.0: FAIL"
+    assert verify.logged("curl.log").count(RELEASE_JSON) > 1
+
+
+def test_the_wait_is_one_for_all_the_projects(verify: Verify) -> None:
+    """A project read once the wait is over is read once."""
+    verify.build("opal-common", "a.whl")
+    verify.build("opal-server", "b.whl")
+
+    result = verify.run_packages(
+        "opal-common", "opal-server", wait=("--wait", "0.2", "--interval", "0.05")
+    )
+
+    assert result.returncode == 1
+    assert "opal-server 0.10.0: not on PyPI (HTTP 404)" in result.stdout
+    log = verify.logged("curl.log")
+    assert log.count(RELEASE_JSON) > 1
+    assert log.count("https://pypi.org/pypi/opal-server/0.10.0/json") == 1
+
+
+@pytest.mark.parametrize(
+    ("url", "status", "body", "problem"),
+    [
+        pytest.param(
+            RELEASE_JSON,
+            200,
+            {
+                "urls": [
+                    pypi_entry("a.whl", content_of("a.whl")),
+                    pypi_entry("extra.whl", content_of("extra.whl")),
+                ]
+            },
+            "extra.whl: on PyPI, not built by this run",
+            id="a file that was not built",
+        ),
+        pytest.param(
+            RELEASE_JSON,
+            200,
+            {"urls": [pypi_entry("a.whl", "other bytes")]},
+            "a.whl: PyPI lists sha256",
+            id="another listed sha256",
+        ),
+        pytest.param(
+            file_url("a.whl"), 200, "other bytes", "a.whl: PyPI serves sha256", id="bytes"
+        ),
+        pytest.param(
+            provenance_url("a.whl"),
+            200,
+            {"attestation_bundles": [{"publisher": {**PUBLISHER, "workflow": "other.yml"}}]},
+            "a.whl: no attestation from",
+            id="an attestation from someone else",
+        ),
+    ],
+)
+def test_a_problem_a_later_read_cannot_clear_fails_on_the_first_read(
+    verify: Verify, url: str, status: int, body: str | dict[str, Any], problem: str
+) -> None:
+    """It fails at once even when the project also has a file PyPI does not list yet."""
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+    verify.build("opal-common", "a.tar.gz")
+    verify.answer(url, status, body)
+
+    result = verify.run_packages("opal-common", wait=WAIT)
+
+    assert result.returncode == 1
+    assert problem in result.stdout
+    assert "a.tar.gz: built by this run, not on PyPI" in result.stdout
+    assert "checking again" not in result.stdout
+    assert verify.logged("curl.log").count(RELEASE_JSON) == 1
+
+
+@pytest.mark.parametrize(
+    "wait",
+    [
+        pytest.param(("--wait", "-1"), id="a negative wait"),
+        pytest.param(("--wait", "soon"), id="a wait that is not a number"),
+        pytest.param(("--wait", "inf"), id="an endless wait"),
+        pytest.param(("--interval", "0"), id="no interval"),
+    ],
+)
+def test_a_wait_that_is_not_a_number_of_seconds_is_refused(
+    verify: Verify, wait: tuple[str, ...]
+) -> None:
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+
+    result = verify.run_packages("opal-common", wait=wait)
+
+    assert result.returncode == 2
+    assert verify.logged("curl.log") == []
+
+
 def test_curl_that_fails_did_not_run_and_names_the_url(verify: Verify) -> None:
+    verify.build("opal-common", "a.whl")
+
     result = verify.run_packages("opal-common", FAKE_CURL_FAILS="1")
 
     assert result.returncode == 2
@@ -673,6 +1038,8 @@ def test_curl_that_fails_did_not_run_and_names_the_url(verify: Verify) -> None:
 
 
 def test_curl_without_a_status_did_not_run(verify: Verify) -> None:
+    verify.build("opal-common", "a.whl")
+
     result = verify.run_packages("opal-common", FAKE_CURL_NO_STATUS="1")
 
     assert result.returncode == 2
@@ -687,6 +1054,21 @@ def test_curl_without_a_status_did_not_run(verify: Verify) -> None:
         pytest.param(
             ("packages", "0.10.0", "--repository", REPOSITORY),
             id="no project",
+        ),
+        pytest.param(
+            (
+                "packages",
+                "0.10.0",
+                "--project",
+                "opal-common",
+                "--repository",
+                REPOSITORY,
+                "--workflow",
+                "on_release.yml",
+                "--environment",
+                "pypi",
+            ),
+            id="no built folder",
         ),
     ],
 )

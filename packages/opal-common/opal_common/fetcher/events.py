@@ -1,7 +1,9 @@
 from typing import Any, ClassVar, get_args
 
+from opal_common.fetcher.conditional import CacheValidators
 from opal_common.logging_utils.redaction import RedactedReprMixin
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic.fields import FieldInfo  # noqa: TC002  # module_annotations_test evaluates annotations
 
 
 def _declared_types(annotation: object) -> tuple[object, ...]:
@@ -46,8 +48,20 @@ def coerce_config_model_to_dict(
             return value
 
     # Shallow, matching v1's ``dict(model)`` exactly: nested models stay models
-    # and enums stay enums.
-    return dict(value)
+    # and enums stay enums. A field whose ``exclude_if`` leaves it out of a dump
+    # is left out here too, as ``dict(model)`` does not ask it.
+    fields = type(value).model_fields
+    return {
+        name: item
+        for name, item in dict(value).items()
+        if not _is_left_out_of_dumps(fields.get(name), item)
+    }
+
+
+def _is_left_out_of_dumps(field: FieldInfo | None, value: object) -> bool:
+    """Whether a dump leaves out a field that holds ``value`` (``Field(exclude_if=...)``)."""
+    exclude_if = None if field is None else field.exclude_if
+    return exclude_if is not None and bool(exclude_if(value))
 
 
 class FetcherConfig(RedactedReprMixin, BaseModel):
@@ -99,6 +113,10 @@ class FetchEvent(RedactedReprMixin, BaseModel):
     config: dict[Any, Any] | None = None
     # Tenacity.retry - Override default retry configuration for this event
     retry: dict[Any, Any] | None = None
+    # The validators of the data last fetched from the url, for a conditional fetch: see
+    # opal_common.fetcher.conditional. A provider that makes no such fetch ignores them. Left
+    # out of a dump while unset, so that the event's wire form stays as it was.
+    validators: CacheValidators | None = Field(None, exclude_if=lambda value: value is None)
 
     @field_validator("config", mode="before")
     @classmethod

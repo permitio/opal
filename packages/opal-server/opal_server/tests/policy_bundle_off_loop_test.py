@@ -4,16 +4,19 @@ A bundle is built by reading every policy file of the repo through git
 processes. On the event loop that stalls every request the worker serves, and
 the keepalives of its websockets, for as long as the repo is large.
 
-Each request reads the clone through a git.Repo of its own, so that requests
-for one bundle can read it at the same time, and closes it only once nothing
-reads it any more. A worker reads it for a few requests at once, and the others
-wait: each open one holds git processes, their pipes and a thread.
+Each request finds which bundle it wants through a git.Repo of its own, so
+that requests can read the clone at the same time, and closes it only once
+nothing reads it any more. Requests for the same bundle at the same time then
+share one build of it, which reads the clone through a git.Repo of its own: a
+request that is cancelled leaves it to the others. A worker reads the clone for
+a few requests and builds at once, and the others wait: each open git.Repo holds
+git processes, their pipes and a thread.
 """
 
 import asyncio
 import itertools
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Iterator
 from pathlib import Path
 from typing import Any, override
 
@@ -22,10 +25,13 @@ import httpx2
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
+from opal_common.git_utils.bundle_maker import BundleMaker
 from opal_common.git_utils.commit_viewer import CommitViewer
+from opal_common.schemas.policy import PolicyBundle
 from opal_common.tests.loop_clock import loop_turns
 from opal_server.config import opal_server_config
 from opal_server.policy.bundles import api as bundles_api
+from opal_server.shared_builds import SharedBuilds
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 AUTHOR = git.Actor("test", "test@example.com")
@@ -108,16 +114,20 @@ async def test_the_repo_is_never_read_on_the_event_loop(
 
 
 @pytest.mark.asyncio
-async def test_two_requests_read_the_repo_at_the_same_time_each_through_its_own(
+async def test_two_requests_check_their_paths_at_the_same_time_each_through_its_own(
     client: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     init = CommitViewer.__init__
-    both_reading = threading.Barrier(2)
+    both_checking = threading.Barrier(2)
+    # The first two views are the two requests' checks of their paths: a
+    # build starts once a request has checked them.
+    views = itertools.count(1)
     repos: list[git.Repo] = []
 
     def _view(self: CommitViewer, commit: git.Commit) -> None:
-        both_reading.wait(_GIVE_UP_SECONDS)
-        repos.append(commit.repo)
+        if next(views) <= 2:
+            both_checking.wait(_GIVE_UP_SECONDS)
+            repos.append(commit.repo)
         init(self, commit)
 
     monkeypatch.setattr(CommitViewer, "__init__", _view)
@@ -127,6 +137,135 @@ async def test_two_requests_read_the_repo_at_the_same_time_each_through_its_own(
     for response in responses:
         assert _module_paths(response) == ["root.rego", "team/team.rego"]
     assert len({id(repo) for repo in repos}) == 2
+
+
+class _Joined[K: Hashable, T](SharedBuilds[K, T]):
+    """SharedBuilds that counts the requests that have joined a build, or started one."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(what)
+        self.joined = 0
+
+    @override
+    async def run(self, key: K, build: Callable[[], Awaitable[T]]) -> T:
+        # SharedBuilds.run joins before it first waits: in this step of the loop.
+        self.joined += 1
+        return await super().run(key, build)
+
+
+class _Builds:
+    """The bundles BundleMaker makes, each held until ``go`` is set."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.made: list[str] = []
+        self.go = threading.Event()
+        self.fail_with: Exception | None = None
+        self._lock = threading.Lock()
+        self._shared: _Joined[bundles_api._PolicyBuild, PolicyBundle] = _Joined("policy bundle")
+        make_bundle = BundleMaker.make_bundle
+        make_diff_bundle = BundleMaker.make_diff_bundle
+
+        def made(kind: str) -> None:
+            with self._lock:
+                self.made.append(kind)
+            assert self.go.wait(_GIVE_UP_SECONDS)
+            if self.fail_with is not None:
+                raise self.fail_with
+
+        def full(maker: BundleMaker, commit: git.Commit) -> PolicyBundle:
+            made("full")
+            return make_bundle(maker, commit)
+
+        def diff(maker: BundleMaker, old: git.Commit, new: git.Commit) -> PolicyBundle:
+            made("diff")
+            return make_diff_bundle(maker, old, new)
+
+        monkeypatch.setattr(BundleMaker, "make_bundle", full)
+        monkeypatch.setattr(BundleMaker, "make_diff_bundle", diff)
+        monkeypatch.setattr(bundles_api, "_policy_builds", self._shared)
+
+    async def all_waiting(self, count: int) -> None:
+        """Wait until ``count`` requests wait for their builds."""
+        await _until(lambda: self._shared.joined >= count)
+
+
+@pytest.fixture
+def builds(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Builds]:
+    """The route's builds, held until the test lets them go, or ends."""
+    held = _Builds(monkeypatch)
+    yield held
+    held.go.set()
+
+
+@pytest.mark.asyncio
+async def test_requests_for_one_bundle_at_once_share_one_build(
+    client: httpx2.AsyncClient, builds: _Builds
+) -> None:
+    """One build for all the clients a worker tells of an update at once.
+
+    Each gets the bytes a request alone gets.
+
+    Mutation: building for each request builds once per request.
+    """
+    count = 3 * bundles_api._MAX_CLONE_READERS
+    requests = [asyncio.create_task(client.get("/policy")) for _ in range(count)]
+    await builds.all_waiting(count)
+    builds.go.set()
+    responses = await asyncio.gather(*requests)
+    alone = await client.get("/policy")
+
+    assert builds.made == ["full", "full"]
+    assert _module_paths(alone) == ["root.rego", "team/team.rego"]
+    assert {response.content for response in responses} == {alone.content}
+
+
+@pytest.mark.asyncio
+async def test_requests_for_different_bundles_at_once_get_each_its_own(
+    client: httpx2.AsyncClient, first_commit: str, builds: _Builds
+) -> None:
+    """Other folders, or a diff from another commit, are another bundle.
+
+    Mutation: leaving the folders or the commit to diff from out of what a
+    build is shared by serves a request another's bundle.
+    """
+    asked = [{}, {"path": "team"}, {"base_hash": first_commit}, {"base_hash": "not-a-commit"}]
+    requests = [asyncio.create_task(client.get("/policy", params=p)) for p in asked]
+    await builds.all_waiting(len(asked))
+    builds.go.set()
+    whole, team, diff, unknown_base = await asyncio.gather(*requests)
+
+    assert sorted(builds.made) == ["diff", "full", "full"]
+    assert _module_paths(whole) == ["root.rego", "team/team.rego"]
+    assert _module_paths(team) == ["team/team.rego"]
+    assert _module_paths(diff) == ["team/team.rego"]
+    assert diff.json()["old_hash"] == first_commit
+    assert unknown_base.content == whole.content
+
+
+@pytest.mark.asyncio
+async def test_a_failed_build_fails_the_requests_that_waited_for_it_and_no_later_one(
+    client: httpx2.AsyncClient, builds: _Builds
+) -> None:
+    """Each waiting request raises its own copy of the error; the next request builds again.
+
+    Mutation: keeping a failed build for the requests after it fails the
+    last one too.
+    """
+    original = OSError(5, "Input/output error")
+    builds.fail_with = original
+    requests = [asyncio.create_task(client.get("/policy")) for _ in range(3)]
+    await builds.all_waiting(3)
+    builds.go.set()
+    failed = await asyncio.gather(*requests, return_exceptions=True)
+    builds.fail_with = None
+    later = await client.get("/policy")
+
+    errors = [error for error in failed if isinstance(error, OSError)]
+    assert len(errors) == 3
+    assert len({id(error) for error in errors}) == 3
+    assert all(error is not original for error in errors)
+    assert _module_paths(later) == ["root.rego", "team/team.rego"]
+    assert builds.made == ["full", "full"]
 
 
 @pytest.fixture
@@ -146,9 +285,6 @@ def open_repos(monkeypatch: pytest.MonkeyPatch) -> list[git.Repo]:
                 repos.remove(self)
 
     monkeypatch.setattr(bundles_api, "Repo", _Listed)
-    # The module's own belongs to the loop of the first test that waits for it.
-    readers = asyncio.Semaphore(bundles_api._MAX_CLONE_READERS)
-    monkeypatch.setattr(bundles_api, "_clone_readers", readers)
     return repos
 
 
@@ -226,14 +362,12 @@ async def test_a_client_that_takes_its_answer_slowly_keeps_nothing_of_the_clone(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stuck_read", [1, 2], ids=["paths", "bundle"])
-async def test_a_cancelled_request_closes_the_repo_once_nothing_reads_it(
-    client: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch, stuck_read: int
+async def test_a_request_cancelled_as_it_checks_its_paths_closes_its_repo_once_read(
+    client: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A cancel does not stop the thread that reads the repo."""
     events: list[str] = []
     reading, read_on = threading.Event(), threading.Event()
-    reads = itertools.count(1)
     init = CommitViewer.__init__
 
     class _Recorded(git.Repo):
@@ -243,10 +377,9 @@ async def test_a_cancelled_request_closes_the_repo_once_nothing_reads_it(
             super().close()
 
     def _view(self: CommitViewer, commit: git.Commit) -> None:
-        if next(reads) == stuck_read:
-            reading.set()
-            read_on.wait(_GIVE_UP_SECONDS)
-            events.append("read")
+        reading.set()
+        assert read_on.wait(_GIVE_UP_SECONDS)
+        events.append("read")
         init(self, commit)
 
     monkeypatch.setattr(bundles_api, "Repo", _Recorded)
@@ -255,10 +388,54 @@ async def test_a_cancelled_request_closes_the_repo_once_nothing_reads_it(
     assert await asyncio.to_thread(reading.wait, _GIVE_UP_SECONDS)
 
     request.cancel()
-    for _ in range(50):  # the turns of the loop that closing the repo at once would take
-        await asyncio.sleep(0)
+    await loop_turns()  # the turns of the loop that closing the repo at once would take
     read_on.set()
     with pytest.raises(asyncio.CancelledError):
         await request
 
     assert events == ["read", "closed"]
+
+
+@pytest.mark.asyncio
+async def test_a_request_cancelled_during_its_build_leaves_the_build_to_the_others(
+    client: httpx2.AsyncClient, builds: _Builds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The build goes on, serves the others, and closes its repo once done with it.
+
+    Mutation: building through the repo of the request that started the build
+    closes it under the build once that request is cancelled.
+    """
+    events: list[tuple[str, git.Repo]] = []
+
+    class _Recorded(git.Repo):
+        @override
+        def close(self) -> None:
+            events.append(("closed", self))
+            super().close()
+
+    init = CommitViewer.__init__
+
+    def _view(self: CommitViewer, commit: git.Commit) -> None:
+        events.append(("viewed", commit.repo))
+        init(self, commit)
+
+    monkeypatch.setattr(bundles_api, "Repo", _Recorded)
+    monkeypatch.setattr(CommitViewer, "__init__", _view)
+    first = asyncio.create_task(client.get("/policy"))
+    await builds.all_waiting(1)
+    second = asyncio.create_task(client.get("/policy"))
+    await builds.all_waiting(2)
+
+    first.cancel()
+    await loop_turns()
+    builds.go.set()
+    served = await second
+    with pytest.raises(asyncio.CancelledError):
+        await first
+
+    assert _module_paths(served) == ["root.rego", "team/team.rego"]
+    assert builds.made == ["full"]
+    # The two requests' checks of their paths, then the build's view.
+    build_repo = [repo for kind, repo in events if kind == "viewed"][-1]
+    of_the_build = [kind for kind, repo in events if repo is build_repo]
+    assert of_the_build == ["viewed", "closed"]

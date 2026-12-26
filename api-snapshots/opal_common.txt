@@ -382,6 +382,20 @@ opal_common.engine:get_rego_package export
 opal_common.engine:is_data_module export
 opal_common.engine:is_policy_module export
 opal_common.fetcher module
+opal_common.fetcher.conditional module
+opal_common.fetcher.conditional:CacheValidators class (pydantic.BaseModel)
+opal_common.fetcher.conditional:CacheValidators.etag attribute
+opal_common.fetcher.conditional:CacheValidators.is_empty function ()
+opal_common.fetcher.conditional:CacheValidators.last_modified attribute
+opal_common.fetcher.conditional:CacheValidators.model_config attribute
+opal_common.fetcher.conditional:CacheValidators.request_headers function ()
+opal_common.fetcher.conditional:NotModified class ()
+opal_common.fetcher.conditional:NotModified.__init__ function (validators)
+opal_common.fetcher.conditional:NotModified.validators attribute
+opal_common.fetcher.conditional:ValidatedData class ()
+opal_common.fetcher.conditional:ValidatedData.__init__ function (data, validators)
+opal_common.fetcher.conditional:ValidatedData.data attribute
+opal_common.fetcher.conditional:ValidatedData.validators attribute
 opal_common.fetcher.engine module
 opal_common.fetcher.engine.base_fetching_engine module
 opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine class ()
@@ -389,7 +403,7 @@ opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.__aenter__ as
 opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.__aexit__ async function (exc_type, exc, tb)
 opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.fetch_timeout attribute
 opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.queue_fetch_event async function (event, callback)
-opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.queue_url async function (url, callback, config=..., fetcher=...)
+opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.queue_url async function (url, callback, config=..., fetcher=..., validators=...)
 opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.quiet attribute
 opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.register attribute
 opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.register_failure_handler function (callback)
@@ -413,7 +427,7 @@ opal_common.fetcher.engine.fetching_engine:FetchingEngine.fetch_timeout attribut
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.gen_uid staticmethod function ()
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.handle_url async function (url, timeout=..., **kwargs)
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.queue_fetch_event async function (event, callback, enqueue_timeout=...)
-opal_common.fetcher.engine.fetching_engine:FetchingEngine.queue_url async function (url, callback, config=..., fetcher=...)
+opal_common.fetcher.engine.fetching_engine:FetchingEngine.queue_url async function (url, callback, config=..., fetcher=..., validators=...)
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.quiet attribute
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.register attribute
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.register_failure_handler function (callback)
@@ -429,6 +443,7 @@ opal_common.fetcher.events:FetchEvent.model_config attribute
 opal_common.fetcher.events:FetchEvent.name attribute
 opal_common.fetcher.events:FetchEvent.retry attribute
 opal_common.fetcher.events:FetchEvent.url attribute required
+opal_common.fetcher.events:FetchEvent.validators attribute
 opal_common.fetcher.events:FetcherConfig class (opal_common.logging_utils.redaction.RedactedReprMixin, pydantic.BaseModel)
 opal_common.fetcher.events:FetcherConfig.fetcher attribute
 opal_common.fetcher.events:FetcherConfig.model_config attribute
@@ -493,6 +508,7 @@ opal_common.fetcher.providers.http_fetch_provider:HttpFetchProvider.__init__ fun
 opal_common.fetcher.providers.http_fetch_provider:HttpFetchProvider.match_http_method_from_type staticmethod function (session, method_type)
 opal_common.fetcher.providers.http_fetch_provider:HttpFetchProvider.parse_event function (event)
 opal_common.fetcher.providers.http_fetch_provider:HttpFetcherConfig class (opal_common.fetcher.events.FetcherConfig)
+opal_common.fetcher.providers.http_fetch_provider:HttpFetcherConfig.conditional_requests attribute
 opal_common.fetcher.providers.http_fetch_provider:HttpFetcherConfig.data attribute
 opal_common.fetcher.providers.http_fetch_provider:HttpFetcherConfig.force_enum classmethod function (v)
 opal_common.fetcher.providers.http_fetch_provider:HttpFetcherConfig.headers attribute
@@ -680,6 +696,10 @@ opal_common.git_utils.url_credentials:url_credential function (url)
 opal_common.http_utils module
 opal_common.http_utils:FetchCertificateError class (Exception)
 opal_common.http_utils:FetchedResponseTooLargeError class (Exception)
+opal_common.http_utils:ProxyOptions class (typing.TypedDict)
+opal_common.http_utils:ProxyOptions.headers attribute
+opal_common.http_utils:ProxyOptions.proxy attribute
+opal_common.http_utils:ProxyOptions.proxy_headers attribute
 opal_common.http_utils:SENSITIVE_NAME_SUFFIXES attribute
 opal_common.http_utils:SENSITIVE_QUERY_PARAMS attribute
 opal_common.http_utils:UnexpectedStatusError class (ValueError)
@@ -688,6 +708,7 @@ opal_common.http_utils:UnexpectedStatusError.status attribute
 opal_common.http_utils:aiohttp_body_encoding function (response)
 opal_common.http_utils:certificate_failure function (error, url)
 opal_common.http_utils:decode_aiohttp_json function (response, body)
+opal_common.http_utils:env_proxy_options async function (url, headers)
 opal_common.http_utils:is_http_error_response function (response)
 opal_common.http_utils:is_sensitive_name function (name)
 opal_common.http_utils:read_limited_body async function (response, url, limit)
@@ -770,7 +791,7 @@ opal_common.monitoring.metrics:decrement function (metric, tags=...)
 opal_common.monitoring.metrics:distribution function (metric, value, tags=...)
 opal_common.monitoring.metrics:event function (title, message, tags=...)
 opal_common.monitoring.metrics:gauge function (metric, value, tags=...)
-opal_common.monitoring.metrics:increment function (metric, tags=...)
+opal_common.monitoring.metrics:increment function (metric, tags=..., value=...)
 opal_common.paths module
 opal_common.paths:PathUtils class ()
 opal_common.paths:PathUtils.glob_style_match_path_to_list staticmethod function (path, match_paths)
@@ -795,6 +816,7 @@ opal_common.schemas.data:DataEntryReport.entry attribute required
 opal_common.schemas.data:DataEntryReport.fetched attribute
 opal_common.schemas.data:DataEntryReport.hash attribute
 opal_common.schemas.data:DataEntryReport.model_config attribute
+opal_common.schemas.data:DataEntryReport.not_modified attribute
 opal_common.schemas.data:DataEntryReport.saved attribute
 opal_common.schemas.data:DataSourceConfig class (pydantic.BaseModel)
 opal_common.schemas.data:DataSourceConfig.entries attribute
@@ -1076,7 +1098,7 @@ opal_common.urls module
 opal_common.urls:set_url_query_param function (url, param_name, param_value)
 opal_common.utils module
 opal_common.utils:ERROR_BODY_MAX_BYTES attribute
-opal_common.utils:build_aws_rest_auth_headers function (key_id, secret_key, host, path, region)
+opal_common.utils:build_aws_rest_auth_headers function (key_id, secret_key, host, path, region, *, query=...)
 opal_common.utils:get_authorization_header function (token)
 opal_common.utils:get_filepaths_with_glob function (root_path, file_regex)
 opal_common.utils:hash_file function (tmp_file_path)

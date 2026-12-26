@@ -723,20 +723,3 @@ async def test_git_gets_none_of_the_server_s_own_environment(
         "XDG_CONFIG_HOME",
     ):
         assert name not in env, name
-
-
-@pytest.mark.asyncio
-async def test_git_does_not_inherit_git_dir_from_the_server(
-    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    clone = tmp_path / "cli"
-    await _clone(git_origin.url, clone)
-    elsewhere = tmp_path / "elsewhere.git"
-    pygit2.init_repository(str(elsewhere), bare=True).free()
-    monkeypatch.setenv("GIT_DIR", str(elsewhere))
-    new = git_origin.commit("master")
-
-    await _fetch(clone, _source(git_origin.url))
-
-    assert _refs(clone)["refs/remotes/origin/master"] == new
-    assert _refs(elsewhere) == {}

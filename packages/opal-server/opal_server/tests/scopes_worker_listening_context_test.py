@@ -21,65 +21,26 @@ to boot.
 
 import asyncio
 import contextlib
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Never, Protocol, Self, cast
 
 import pytest
-from fastapi_websocket_pubsub import PubSubEndpoint
+from fastapi_websocket_pubsub import EventBroadcaster, PubSubEndpoint
 from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextManager
 from opal_common.config import opal_common_config
-from opal_common.tests.keyless_start import free_port
 from opal_common.topics.publisher import TopicPublisher
 from opal_server import server as server_module
 from opal_server.config import opal_server_config
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.server import OpalServer
 from opal_server.statistics import OpalStatistics
-from opal_server.tests.broadcaster_redis_reconnect_test import FakeRedis, _wait_for
+from opal_server.tests.shared_backbone import CHANNEL, SharedBackbone
 
 
 class _SetStatistics(Protocol):
     def __call__(self, *, enabled: bool) -> None: ...
-
-
-class _FakeReaderTask:
-    """Stable stand-in for the reader asyncio.Task.
-
-    STABLE matters: the real
-    ``get_reader_task()`` returns the same task on every call, so a done
-    callback attached to it can actually fire — an earlier double returned a
-    fresh object per call, which made every callback assertion vacuous.
-    """
-
-    def __init__(self) -> None:
-        self.callbacks: list[Callable[[_FakeReaderTask], object]] = []
-        self._cancelled = False
-
-    def add_done_callback(self, cb: Callable[[_FakeReaderTask], object]) -> None:
-        self.callbacks.append(cb)
-
-    def cancelled(self) -> bool:
-        return self._cancelled
-
-    def complete(self, *, cancelled: bool) -> None:
-        """Finish the task the way asyncio would.
-
-        Finish the task the way asyncio would: mark the state, then run
-        the done callbacks with the task as the argument.
-        """
-        self._cancelled = cancelled
-        for cb in list(self.callbacks):
-            cb(self)
-
-
-class _FakeEventBroadcaster:
-    def __init__(self) -> None:
-        self.reader_task = _FakeReaderTask()
-
-    def get_reader_task(self) -> _FakeReaderTask:
-        return self.reader_task
 
 
 class _FakeListeningContext:
@@ -95,7 +56,6 @@ class _FakeListeningContext:
         self.exited = 0
         self.listen_count = 0
         self.entered_event = asyncio.Event()
-        self._event_broadcaster = _FakeEventBroadcaster()
 
     async def __aenter__(self) -> Self:
         self.listen_count += 1
@@ -111,9 +71,6 @@ class _FakeListeningContext:
     ) -> None:
         self.listen_count -= 1
         self.exited += 1
-        if self.listen_count == 0:
-            # library behaviour: the last exit CANCELS the reader task
-            self._event_broadcaster.reader_task.complete(cancelled=True)
 
 
 class _FakePublisher:
@@ -314,11 +271,6 @@ async def test_scopes_worker_enters_the_listening_context_without_statistics(
         "client-less worker never started reading the backbone: fleet purges would not reach it"
     )
     assert subscribed, "purge handler subscription must still be registered"
-    assert ctx._event_broadcaster.reader_task.callbacks == [], (
-        "with statistics off no done-callback may be attached to the reader: a "
-        "scopes-only worker must not restart over reader completion (give-up is "
-        "_wire_broadcaster_give_up's job)"
-    )
 
 
 @pytest.mark.usefixtures("scopes_config")
@@ -331,86 +283,61 @@ def test_no_broadcaster_means_no_listening_context(statistics: _SetStatistics) -
 
 
 @pytest.mark.usefixtures("scopes_config")
-def test_legacy_broadcaster_does_not_get_a_scopes_reader(
+def test_reconnect_off_still_gives_scopes_a_reader(
     statistics: _SetStatistics, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The legacy broadcaster does not get a reader for scopes.
+    """OPAL_BROADCAST_RECONNECT_ENABLED=false has no effect since 0.10.1.
 
-    BROADCAST_RECONNECT_ENABLED=false builds the legacy EventBroadcaster,
-    whose reader connects EAGERLY in __aenter__ and re-raises: with the
-    backbone down at boot that would abort the background task before the
-    purge subscription and the leadership lock. The scopes reason therefore
-    applies only to the ReconnectingBroadcaster.
+    The broadcaster always reconnects, and its reader never raises when the backbone is
+    down, so every scopes worker gets one.
     """
     statistics(enabled=False)
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
-    infos: list[str] = []
-    monkeypatch.setattr(
-        server_module.logger, "info", lambda msg, *_args, **_kwargs: infos.append(str(msg))
-    )
     server = _build("postgres://localhost/test")
-    assert not isinstance(server.pubsub.broadcaster, server_module.ReconnectingBroadcaster)
-    assert server.broadcast_listening_context is None
-    assert any("BROADCAST_RECONNECT_ENABLED is off" in m for m in infos), infos
+    assert server.broadcast_listening_context is not None
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("scopes_config")
-async def test_a_raising_enter_is_logged_and_the_rest_of_the_background_task_still_runs(
+async def test_a_backbone_down_at_start_holds_up_nothing(
     statistics: _SetStatistics, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A raising enter is one WARNING, and the rest of the background task still runs.
+    """A backbone that is down as the worker starts does not stop its background task.
 
-    The stock broadcaster connects as the context is entered, so a Redis that
-    is down at boot raises there. The worker must still subscribe the purge
-    handler and take the leadership lock; the failure is one WARNING and the
-    context is dropped (so exit does not touch it). Once Redis is back, the
-    worker's first client starts the reader.
+    Entering the listening context returns once the reader's first attempt failed, and the
+    reader keeps trying. The worker still subscribes the purge handler and takes the
+    leadership lock.
     """
     statistics(enabled=False)
-    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
-    redis = FakeRedis()
-    redis.port = free_port()
-    server = _build(redis.url())
-    broadcaster = server.pubsub.broadcaster
-    assert broadcaster is not None
-    server.broadcast_listening_context = broadcaster.get_listening_context()
-    warnings: list[str] = []
-    monkeypatch.setattr(
-        server_module.logger, "warning", lambda msg, *_args, **_kwargs: warnings.append(str(msg))
+    server = _build("postgres://localhost/test")
+    backbone = SharedBackbone()
+    backbone.fault()
+    broadcaster = EventBroadcaster(
+        "memory://",
+        server.pubsub.notifier,
+        channel=CHANNEL,
+        broadcast_type=backbone.factory,
+        backoff_min=0.01,
+        backoff_max=0.02,
+        operation_timeout=1.0,
     )
+    server.broadcast_listening_context = broadcaster.get_listening_context()
 
     subscribed = await _run_to_completion(server, monkeypatch)
 
-    assert subscribed, "purge subscription must still happen after a failed enter"
-    assert _GrantingLock.acquired == 1, "leadership must still be attempted after a failed enter"
-    assert server.broadcast_listening_context is None
-    assert any("Could not start listening on the broadcast channel" in m for m in warnings), (
-        warnings
-    )
-    async with redis, broadcaster.get_listening_context():
-        await _wait_for(lambda: redis.subscribes == 1, within=5)
+    assert subscribed, "purge subscription must still happen with the backbone down"
+    assert _GrantingLock.acquired == 1, "leadership must still be attempted"
+    assert server.health.backbone_subscribed is True
 
 
 @pytest.mark.usefixtures("scopes_config")
-def test_legacy_broadcaster_with_statistics_arms_the_context_and_stays_quiet(
+def test_statistics_arm_the_context_without_scopes(
     statistics: _SetStatistics, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With statistics on, the legacy broadcaster arms the context and logs no INFO line.
-
-    Statistics arm the context on ANY broadcaster (pre-existing behaviour),
-    and then purges are delivered too — so the "not guaranteed" INFO line must
-    not be logged in that combination.
-    """
     statistics(enabled=True)
-    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
-    infos: list[str] = []
-    monkeypatch.setattr(
-        server_module.logger, "info", lambda msg, *_args, **_kwargs: infos.append(str(msg))
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES", False)
     server = _build("postgres://localhost/test")
     assert server.broadcast_listening_context is not None
-    assert not any("BROADCAST_RECONNECT_ENABLED is off" in m for m in infos), infos
 
 
 class _FakeWatcher:
@@ -483,14 +410,14 @@ async def test_exit_path_through_the_mainline_watcher_shape(
 
 
 @pytest.mark.usefixtures("scopes_config")
-def test_no_context_without_scopes_even_on_a_reconnecting_broadcaster(
+def test_no_context_without_scopes_or_statistics(
     statistics: _SetStatistics, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without scopes, a reconnecting broadcaster with statistics off arms no listening context.
+    """Without scopes, a broadcaster with statistics off arms no listening context.
 
     Pins the SCOPES half of the arming gate (P5's blast radius): an ordinary
-    SCOPES=False server with a reconnecting broadcaster and statistics off must
-    NOT gain a permanent backbone reader.
+    SCOPES=False server with a broadcaster and statistics off must NOT gain a
+    permanent backbone reader.
 
     Dropping the
     ``SCOPES`` condition from ``wants_reader_for_scopes`` fails here.
@@ -500,8 +427,8 @@ def test_no_context_without_scopes_even_on_a_reconnecting_broadcaster(
     server = _build("postgres://localhost/test")
     assert server.broadcast_listening_context is None, (
         "SCOPES=False must not arm the listening context: widening P5 to every "
-        "broadcaster deployment would give non-scopes servers a reader (and a "
-        "10-connection pool at boot) they have no purge handler to feed"
+        "broadcaster deployment would give non-scopes servers a reader (and its "
+        "backbone connection) they have no purge handler to feed"
     )
 
 
@@ -510,13 +437,10 @@ def test_no_context_without_scopes_even_on_a_reconnecting_broadcaster(
 async def test_clean_exit_with_statistics_does_not_restart_the_worker(
     statistics: _SetStatistics, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The arity fix makes __aexit__ actually cancel the reader on the way out.
+    """Leaving the listening context on the way out stops the reader and restarts nothing.
 
-    With statistics on, the restart callback must NOT fire on that clean
-    cancellation — on master it never did (the zero-arg __aexit__ raised
-    first), so firing would be a new self-SIGTERM: a boot restart loop
-    of the leader slot under statistics on + keepalive off + watcher
-    off.
+    A restart there would be a boot restart loop of the leader slot under statistics on,
+    keepalive off and watcher off. Only the broadcaster giving up restarts the worker.
     """
     statistics(enabled=True)
     server = _build("postgres://localhost/test")
@@ -529,45 +453,7 @@ async def test_clean_exit_with_statistics_does_not_restart_the_worker(
     await _run_to_completion(server, monkeypatch)
 
     assert ctx.exited == 1, "the exit path must leave the context"
-    assert ctx._event_broadcaster.reader_task.cancelled(), (
-        "the last __aexit__ cancels the reader (library behaviour the double mirrors)"
-    )
     assert shutdowns == [], "clean cancellation on the exit path must not trigger a worker restart"
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("scopes_config")
-async def test_reader_death_with_statistics_still_restarts_the_worker(
-    statistics: _SetStatistics, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A reader that dies, not cancelled, with statistics on still restarts the worker.
-
-    The counterpart guard-rail: when the reader task completes WITHOUT
-    being cancelled (backbone died / gave up), statistics are no longer
-    reliable and the worker must restart — the pre-existing behaviour the
-    cancellation guard must not lose.
-    """
-    statistics(enabled=True)
-    server = _build("postgres://localhost/test")
-    assert server.broadcast_listening_context is not None, (
-        "with SCOPES and STATISTICS both on, the worker must hold the listening context"
-    )
-    ctx = _FakeListeningContext()
-    server.broadcast_listening_context = cast(EventBroadcasterContextManager, ctx)
-    server.opal_statistics = cast(OpalStatistics, _FakeStatistics())
-    shutdowns: list[int] = []
-    monkeypatch.setattr(server, "_graceful_shutdown", lambda: shutdowns.append(1))
-
-    await _run_until_entered(server, ctx, monkeypatch)
-    assert ctx.entered == 1, (
-        "the context must be entered once even when both statistics and scopes want it"
-    )
-    assert ctx._event_broadcaster.reader_task.callbacks, (
-        "with statistics on, the restart callback must be attached"
-    )
-    ctx._event_broadcaster.reader_task.complete(cancelled=False)
-
-    assert shutdowns == [1], "a reader that died (not cancelled) must still restart the worker"
 
 
 @pytest.mark.usefixtures("scopes_config")

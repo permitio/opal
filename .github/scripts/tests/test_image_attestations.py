@@ -68,15 +68,9 @@ ATTEST_LINE = re.compile(r"\s+uses: actions/attest@[0-9a-f]{40}  # v\d+\.\d+\.\d
 DIGEST = "sha256:" + "0123456789abcdef" * 4
 
 
-EXPECTED_PERMISSIONS = {
-    "on_release.yml": {
-        "contents": "read",
-        "id-token": "write",
-        "attestations": "write",
-        "artifact-metadata": "write",
-    },
-    "rebuild_images.yml": {"contents": "read", "id-token": "write", "attestations": "write"},
-}
+# No artifact-metadata: actions/attest writes a storage record only for an attestation it pushes to
+# the registry, and neither job pushes one.
+EXPECTED_PERMISSIONS = {"contents": "read", "id-token": "write", "attestations": "write"}
 
 
 def load(file_name: str) -> dict[str, Any]:
@@ -159,7 +153,7 @@ def test_holds_only_what_signing_needs(file_name: str) -> None:
     job = load(file_name)["jobs"][JOB]
     text = yaml.safe_dump(job)
 
-    assert job["permissions"] == EXPECTED_PERMISSIONS[file_name]
+    assert job["permissions"] == EXPECTED_PERMISSIONS
     assert "environment" not in job
     assert "secrets." not in text
     assert "vars." not in text
@@ -198,8 +192,14 @@ def test_pins_the_signing_action_to_a_commit_with_its_version(file_name: str) ->
         for line in (WORKFLOWS / file_name).read_text().splitlines()
         if "actions/attest@" in line
     ]
+    signing_steps = [
+        step
+        for job in load(file_name)["jobs"].values()
+        for step in steps_using(job, "actions/attest")
+    ]
 
-    assert len(lines) == 2
+    assert len(steps_using(load(file_name)["jobs"][JOB], "actions/attest")) == 2
+    assert len(lines) == len(signing_steps)
     for line in lines:
         assert ATTEST_LINE.fullmatch(line), line
 

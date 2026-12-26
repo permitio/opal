@@ -21,6 +21,7 @@ from opal_client.data.fetcher import DataFetcher
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common import retry_waits
+from opal_common.fetcher.conditional import CacheValidators
 from opal_common.fetcher.events import FetcherConfig
 from opal_common.fetcher.fetch_targets import FetchTargetRefusedError
 from opal_common.schemas.data import (
@@ -56,6 +57,8 @@ class _Sources(DataFetcher):
         url: str | None,
         config: FetcherConfig | dict[str, Any] | None = None,
         data: JsonableValue | None = None,
+        *,
+        validators: CacheValidators | None = None,
     ) -> JsonableValue:
         assert url is not None
         self.asked[url] += 1

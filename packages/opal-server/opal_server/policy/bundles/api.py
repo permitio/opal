@@ -1,7 +1,9 @@
 import asyncio
+import contextlib
 import os
 import time
 from collections import OrderedDict
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, cast
@@ -31,9 +33,10 @@ from opal_server.git_fetcher import (
     base_hash_not_reached,
     diff_base_commit,
 )
+from opal_server.shared_builds import SharedBuilds
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable
 
     from git.objects.commit import Commit
     from opal_common.authentication.deps import JWTAuthenticator
@@ -50,9 +53,10 @@ _FIRST_HELD_MAX = 10_000
 # reached, within HELD_COMMIT_SECONDS before (epoch seconds, as the clone's
 # fetch record is dated). Event-loop only.
 _first_held_at: OrderedDict[str, float] = OrderedDict()
-# How many requests of a worker read the clone at once (get_repo); the others
-# wait on the event loop. Each reads it through git processes of its own, and
-# in a thread of the default pool, which has at least 5. Event-loop only.
+# How many requests (get_repo) and bundle builds (_build_policy_bundle) of a
+# worker read the clone at once; the others wait on the event loop. Each reads
+# it through git processes of its own, and in a thread of the default pool,
+# which has at least 5. Event-loop only.
 _MAX_CLONE_READERS = 4
 _clone_readers = asyncio.Semaphore(_MAX_CLONE_READERS)
 
@@ -201,12 +205,13 @@ def _policy_repo_clone_path() -> str | None:
     return repo_path
 
 
-async def get_repo() -> AsyncIterator[Repo]:
+async def get_repo() -> AsyncGenerator[Repo]:
     """Yield the policy repo's clone, at the location the server's configuration gives.
 
-    At most _MAX_CLONE_READERS requests have it open: an open git.Repo keeps
-    `git cat-file` processes, and the packs they read, until it is closed. The
-    others wait for their turn with nothing open.
+    At most _MAX_CLONE_READERS requests and bundle builds (_build_policy_bundle)
+    have it open: an open git.Repo keeps `git cat-file` processes, and the packs
+    they read, until it is closed. The others wait for their turn with nothing
+    open.
 
     Whatever depends on it takes it with ``scope="function"``: it is closed
     once the answer is made, before it is sent, however slowly the client reads
@@ -231,6 +236,11 @@ async def get_repo() -> AsyncIterator[Repo]:
     async with _clone_readers:
         with Repo(repo_path) as repo:
             yield repo
+
+
+# get_repo for GET /policy, which holds the clone while it finds what to build,
+# and lets go of it before it waits for the build.
+_open_clone = contextlib.asynccontextmanager(get_repo)
 
 
 def normalize_path(path: str) -> Path:
@@ -388,11 +398,69 @@ def _head_and_diff_base(repo: Repo, base_hash: str | None) -> tuple[Commit, Comm
     return head, diff_base_commit(repo, base_hash, head)
 
 
+def _optional_tuple(values: list[str] | None) -> tuple[str, ...] | None:
+    return None if values is None else tuple(values)
+
+
+def _optional_list(values: tuple[str, ...] | None) -> list[str] | None:
+    return None if values is None else list(values)
+
+
+@dataclass(frozen=True)
+class _PolicyBuild:
+    """What a bundle of the policy repo is made of: all that its bytes depend on.
+
+    The bundle is made from these and nothing else (_make_policy_bundle), so
+    requests with equal ones get the same bundle (_policy_builds).
+    """
+
+    repo_path: str
+    head: str
+    # The commit the bundle is a diff from; None for the full bundle.
+    base: str | None
+    directories: frozenset[Path]
+    extensions: tuple[str, ...] | None
+    manifest: str
+    bundle_ignore: tuple[str, ...] | None
+
+
+# The builds of bundles of the policy repo under way on this worker: requests
+# for the same bundle at the same time share one.
+_policy_builds: SharedBuilds[_PolicyBuild, PolicyBundle] = SharedBuilds("policy bundle")
+
+
+async def _build_policy_bundle(build: _PolicyBuild) -> PolicyBundle:
+    """Make the bundle ``build`` names, through a git.Repo of its own.
+
+    Not the request's: the build goes on when the request that started it is
+    cancelled, for the others that wait for it. It reads the clone for one of
+    the worker's _MAX_CLONE_READERS turns, and on a thread: it reads every
+    policy file through git processes, which takes as long as the repo is
+    large. The repo is closed once the thread is done with it.
+    """
+    async with _clone_readers:
+        with Repo(build.repo_path) as repo:
+            return await run_to_its_end(partial(_make_policy_bundle, repo, build))
+
+
+def _make_policy_bundle(repo: Repo, build: _PolicyBuild) -> PolicyBundle:
+    """The bundle ``build`` names, from ``repo``; blocking."""
+    maker = BundleMaker(
+        repo,
+        in_directories=set(build.directories),
+        extensions=_optional_list(build.extensions),
+        root_manifest_path=build.manifest,
+        bundle_ignore=_optional_list(build.bundle_ignore),
+    )
+    head = repo.commit(build.head)
+    if build.base is None:
+        return maker.make_bundle(head)
+    return maker.make_diff_bundle(repo.commit(build.base), head)
+
+
 @router.get("/policy", response_model=PolicyBundle)
 async def get_policy(
     *,
-    repo: Annotated[Repo, Depends(get_repo, scope="function")],
-    input_paths: Annotated[list[Path], Depends(get_input_paths_or_throw)],
     base_hash: Annotated[
         str | None,
         Query(
@@ -410,26 +478,34 @@ async def get_policy(
             ),
         ),
     ] = None,
+    paths: Annotated[list[str] | None, Query(alias="path")] = None,
     asker: Annotated[PolicyPullAsker | None, Depends(policy_pull_asker)],
 ) -> PolicyBundle:
-    """Serve the policy bundle of the server's policy repo: in full, or a diff from base_hash."""
-    # What reads the clone runs on a thread: it reads every policy file through
-    # git processes, which takes as long as the repo is large. get_repo closes the
-    # request's repo, so a cancelled request waits for the thread to be done with it.
-    maker = BundleMaker(
-        repo,
-        in_directories=set(input_paths),
-        extensions=opal_server_config.FILTER_FILE_EXTENSIONS,
-        root_manifest_path=opal_server_config.POLICY_REPO_MANIFEST_PATH,
-        bundle_ignore=opal_server_config.BUNDLE_IGNORE,
-    )
-    head, base_commit = await run_to_its_end(partial(_head_and_diff_base, repo, base_hash))
-    if base_commit is None:
-        if base_hash is not None and base_hash != "":
+    """Serve the policy bundle of the server's policy repo: in full, or a diff from base_hash.
+
+    The request reads the clone to find which bundle that is: the head, the
+    commit to diff it from, and the folders (``path``). It then waits for
+    the build of that bundle, without the clone: requests for the same bundle
+    at the same time share one build (_policy_builds).
+    """
+    # What reads the clone runs on a thread: _open_clone closes the request's
+    # repo, so a cancelled request waits for the thread to be done with it.
+    async with _open_clone() as repo:
+        input_paths = await get_input_paths_or_throw(repo, paths)
+        head, base_commit = await run_to_its_end(partial(_head_and_diff_base, repo, base_hash))
+        if base_commit is None and base_hash is not None and base_hash != "":
             await _refuse_a_bundle_behind_the_client(repo, base_hash, head, asker)
             logger.info(
                 "base_hash is not the full hash of a commit in the history of the "
                 "policy repo's tracked branch; serving the full policy bundle"
             )
-        return await run_to_its_end(partial(maker.make_bundle, head))
-    return await run_to_its_end(partial(maker.make_diff_bundle, base_commit, head))
+        build = _PolicyBuild(
+            repo_path=os.fspath(repo.working_dir),
+            head=head.hexsha,
+            base=None if base_commit is None else base_commit.hexsha,
+            directories=frozenset(input_paths),
+            extensions=_optional_tuple(opal_server_config.FILTER_FILE_EXTENSIONS),
+            manifest=opal_server_config.POLICY_REPO_MANIFEST_PATH,
+            bundle_ignore=_optional_tuple(opal_server_config.BUNDLE_IGNORE),
+        )
+    return await _policy_builds.run(build, partial(_build_policy_bundle, build))

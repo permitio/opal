@@ -24,10 +24,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fastapi_websocket_pubsub.event_notifier import Subscription
+from fastapi_websocket_rpc import RpcRefusedError
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.types import JWTClaims
-from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.schemas.data import ServerDataSourceConfig
 from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
@@ -301,7 +301,7 @@ def test_over_ws_a_scoped_datasource_token_may_publish_on_its_scopes_topics(
 def test_over_ws_a_scoped_datasource_token_may_not_publish_elsewhere(
     topics: list[str], claims: JWTClaims
 ) -> None:
-    with capture_logs() as logs, pytest.raises(Unauthorized):
+    with capture_logs() as logs, pytest.raises(RpcRefusedError):
         _refuse_publishes_outside_peer_topics(topics, claims)
     (line,) = [line for line in logs.text if "Refused a pub/sub publish" in line]
     assert "WARNING" in line

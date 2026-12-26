@@ -132,3 +132,40 @@ async def test_a_policy_that_a_kept_one_uses_is_not_deleted(
 
     assert opa.modules == modules
     assert await client.get_policy_version() == "1"
+
+
+NAMES = {
+    "space": "a b.rego",
+    "folder-and-space": "folder/a b.rego",
+    "plus": "one+two.rego",
+    "percent": "100%.rego",
+    "percent-escape": "a%20b.rego",
+    "query-and-fragment": "what?now#.rego",
+    "not-ascii": "\u05de\u05d3/\u00e9t\u00e9.rego",
+}
+
+
+@pytest.mark.parametrize("name", list(NAMES.values()), ids=list(NAMES))
+@pytest.mark.asyncio
+async def test_a_full_bundle_keeps_a_module_under_its_file_name(
+    opa: FakeOpaPolicies, client: OpaClient, name: str
+) -> None:
+    """A module stored under another id than its file's name is deleted by the next full bundle."""
+    await client.set_policies(_bundle("1", {name: APP, "rbac.rego": RBAC}))
+    await client.set_policies(_bundle("2", {name: APP, "rbac.rego": RBAC}))
+
+    assert opa.modules == {name: APP, "rbac.rego": RBAC}
+    assert await client.get_policy(name) == APP
+
+
+@pytest.mark.parametrize("name", list(NAMES.values()), ids=list(NAMES))
+@pytest.mark.asyncio
+async def test_a_bundle_of_changes_deletes_the_module_of_a_deleted_file(
+    opa: FakeOpaPolicies, client: OpaClient, name: str
+) -> None:
+    opa.modules = {name: APP, "rbac.rego": RBAC}
+
+    await client.set_policies(_bundle("2", {}, old_hash="1", deleted=(name,)))
+
+    assert opa.modules == {"rbac.rego": RBAC}
+    assert await client.get_policy(name) is None

@@ -1,26 +1,51 @@
 # Settings for the repository's tools. The three packages keep their own metadata in
 # packages/opal-{common,client,server}.
 
+# The repository itself, which is never built or published (package = false below). Dependabot
+# reads this table: a project with a description and a name PyPI does not have counts as a
+# library, and for a library it moves a range of packages/*/pyproject.toml only when the range
+# leaves out the new version, so the floors that downstream installs resolve stay where they are.
+# It still moves every exact pin of the groups below. Keep the name off PyPI.
+[project]
+name = "opal-repository"
+version = "0.0.0"
+description = "The repository of OPAL's packages: its tools, dependency groups and lock."
+requires-python = ">=3.14"
+
 [tool.uv]
+# The root is a project, but not a package: uv installs its groups and nothing of its own.
+package = false
 required-version = ">=0.13.4"
 # Only releases at least 7 days old resolve, for the lock and for every `uv` command here.
 exclude-newer = "7 days"
+# The WebSocket libraries OPAL maintains, released on 2026-12-24 for OPAL 0.10.1. Remove these
+# once they are 7 days old, after 2026-12-31T22:15Z (from 2027-01-01), and run `uv lock`.
+exclude-newer-package = { fastapi-websocket-pubsub = "2026-12-24T22:15:00Z", fastapi-websocket-rpc = "2026-12-24T21:30:00Z", permit-broadcaster = "2026-12-24T21:50:00Z" }
 
 [tool.uv.workspace]
 members = ["packages/opal-common", "packages/opal-client", "packages/opal-server"]
 
+[tool.uv.sources]
+opal-common = { workspace = true }
+opal-client = { workspace = true }
+opal-server = { workspace = true }
+
 [dependency-groups]
-# Everything a contributor and CI install with `uv sync --locked`: the test tools and the linters.
+# Everything a contributor and CI install with `uv sync --locked`: the three packages, editable
+# from the workspace, the test tools and the linters.
 dev = [
     { include-group = "server-test" },
+    "opal-client",
+    "opal-common",
+    "opal-server",
     "coverage==7.18.0",
     "griffe==2.4.1",
     "ipython==9.19.1",
-    "pyyaml==6.0.4",
+    "pyyaml==6.0.5",
     "pytest-cov==7.1.0",
     "hatchling==1.33.0",
-    "ruff==0.17.7",
-    "ty==1.4.0",
+    "ruff==0.17.8",
+    "ty==1.5.0",
     "typos==1.53.0",
     "types-aiofiles==25.1.0.20261107",
 ]
@@ -46,7 +71,7 @@ git-leak = [
 release = [
     "hatchling==1.33.0",
     "packaging==26.4",
-    "semver==3.2.1",
+    "semver==3.2.2",
 ]
 # The packages' runtime dependencies and the tools the images build with. docker/Dockerfile
 # exports this group from uv.lock as hashed requirements at build time. hatchling is the build
@@ -110,7 +135,7 @@ convention = "google"
 ban-relative-imports = "all"
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-"websockets.legacy".msg = "Deprecated in websockets 17, and pytest cannot report its use here."
+"websockets.legacy".msg = "Deprecated by websockets: use websockets.asyncio."
 
 [tool.ruff.lint.flake8-type-checking]
 # pydantic and FastAPI evaluate annotations at runtime, so the imports they use must never
@@ -248,21 +273,8 @@ xfail_strict = true
 # that cannot be fixed at the source is listed below with the reason, and nothing else is.
 filterwarnings = [
   "error",
-  # fastapi_websocket_pubsub 1.0.1 copies subscriptions with pydantic's deprecated BaseModel.copy.
-  'ignore:The `copy` method is deprecated:pydantic.warnings.PydanticDeprecatedSince20:fastapi_websocket_pubsub\.(event_notifier|rpc_event_methods)',
-  # fastapi_websocket_pubsub 1.0.1 reads each broadcast with pydantic's deprecated parse_raw.
-  'ignore:The `parse_raw` method is deprecated:pydantic.warnings.PydanticDeprecatedSince20:fastapi_websocket_pubsub\.event_broadcaster',
-  # pydantic 2.14.4's parse_raw, which that broadcaster calls, calls its deprecated load_str_bytes.
-  'ignore:`load_str_bytes` is deprecated:pydantic.warnings.PydanticDeprecatedSince20:pydantic\.main',
   # slowapi 0.1.10 calls asyncio.iscoroutinefunction, which Python 3.14 deprecates.
   "ignore:'asyncio\\.iscoroutinefunction' is deprecated:DeprecationWarning:slowapi\\.extension",
-  # fastapi_websocket_rpc 0.1.29 catches websockets 17's deprecated InvalidStatusCode alias.
-  'ignore:websockets\.InvalidStatusCode is deprecated:DeprecationWarning:fastapi_websocket_rpc\.websocket_rpc_client',
-  # fastapi_websocket_pubsub 1.0.1 catches websockets 17's deprecated InvalidStatusCode alias.
-  'ignore:websockets\.exceptions\.InvalidStatusCode is deprecated:DeprecationWarning:fastapi_websocket_pubsub\.pub_sub_client',
-  # websockets 17 deprecates websockets.legacy, which those InvalidStatusCode aliases import.
-  # The warning names websockets whoever imports it, so ruff bans the import in OPAL (TID251).
-  'ignore:websockets\.legacy is deprecated:DeprecationWarning:websockets\.legacy',
 ]
 # Each async fixture runs in its test's event loop. Set, as pytest-asyncio warns when it is not.
 asyncio_default_fixture_loop_scope = "function"

@@ -12,13 +12,9 @@ if TYPE_CHECKING:
     from collections.abc import Coroutine
     from types import TracebackType
 
-    from fastapi_websocket_pubsub import Topic
+    from fastapi_websocket_pubsub import Subscription, Topic
     from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
     from opal_common.sources.base_policy_source import BasePolicySource
-
-# The pause before the leader tries again to listen to the other workers. It is longer
-# than a subscription takes to fail (broadcast_redis.CONNECT_TIMEOUT_SECONDS).
-_LISTEN_AGAIN_SECONDS = 30
 
 
 def _log_failed_trigger(trigger: asyncio.Task[None]) -> None:
@@ -63,6 +59,10 @@ class BasePolicyWatcherTask:
         trigger.add_done_callback(_log_failed_trigger)
         self._webhook_tasks.append(trigger)
 
+    async def _on_webhook_message(self, subscription: Subscription, data: object) -> None:
+        """Take a message on the webhook topic; the pub/sub library passes its subscription."""
+        await self._on_webhook(subscription.topic, data)
+
     async def _listen_to_webhook_notifications(self) -> None:
         # Webhook api route can be hit randomly in all workers, so it publishes a message to
         # the webhook topic. This listener, running in the leader's context, would actually
@@ -73,40 +73,33 @@ class BasePolicyWatcherTask:
         )
         await self._pubsub_endpoint.subscribe(
             [opal_server_config.POLICY_REPO_WEBHOOK_TOPIC],
-            self._on_webhook,
+            self._on_webhook_message,
         )
         broadcaster = self._pubsub_endpoint.broadcaster
-        # The library's annotation leaves out None, which it takes for no broadcaster.
-        if broadcaster is None:  # ty: ignore[redundant-condition-strict]  # see above
+        if broadcaster is None:
             return
-        missed_webhooks = False
-        while True:
-            try:
-                async with broadcaster.get_listening_context():
-                    reader = broadcaster.get_reader_task()
-                    if missed_webhooks:
-                        # The reader subscribes in its own time, and ends if it cannot.
-                        await asyncio.wait({reader}, timeout=_LISTEN_AGAIN_SECONDS)
-                        if not reader.done():
-                            await self._on_webhook(
-                                opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, None
-                            )
-                    await reader
+        # The webhooks that reach other workers during a backbone gap never reach this
+        # leader: it catches up after each gap, through this one hook.
+        remove_hook = broadcaster.on_reconnect(self._catch_up_after_gap)
+        try:
+            # The library's reader reconnects by itself, and ends only when it gives up
+            # (OPAL_BROADCAST_RECONNECT_MAX_RETRIES): the watcher then stops.
+            async with broadcaster.get_listening_context():
+                await broadcaster.wait_until_done()
+        finally:
+            remove_hook()
+        self.signal_stop()
 
-                    # Stop the watcher if broadcaster disconnects
-                    self.signal_stop()
-                    return
-            except Exception as error:  # noqa: BLE001  # whatever it is, webhooks need the reader
-                # Stopping the watcher here would make each new leader stop at once,
-                # for as long as the broadcaster is down.
-                logger.warning(
-                    "The leader cannot listen to the broadcaster, so it misses the webhooks that "
-                    "reach other workers; it tries again in {seconds} seconds: {error}",
-                    seconds=_LISTEN_AGAIN_SECONDS,
-                    error=describe_error(error),
-                )
-            missed_webhooks = True
-            await asyncio.sleep(_LISTEN_AGAIN_SECONDS)
+    async def _catch_up_after_gap(self) -> None:
+        """Pull the policy repo once in place of the webhooks a backbone gap lost.
+
+        Whatever BROADCAST_RESYNC_ON_RECONNECT is: one check of the policy
+        source reconnects no client, and nothing else brings a missed webhook's
+        commit before the next poll. It only starts the check: the broadcaster
+        waits for its hooks.
+        """
+        logger.info("Broadcaster backbone gap ended; pulling the policy repo for missed webhooks")
+        await self._on_webhook(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, None)
 
     async def start(self) -> None:
         """Starts the policy watcher and registers a failure callback to terminate gracefully."""

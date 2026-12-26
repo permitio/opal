@@ -13,12 +13,13 @@ is removed: peak concurrent writes then equals the burst size.
 
 It also checks that updates waiting for one path's lock are saved in the order
 they arrived, so the newest of them is the value the store keeps, that with
-one update slot, updates over a parent path and its children all finish, and
-that an update gives its slot back when its fetch or save fails or it is
-cancelled.
+one update slot, updates over a parent path and its children all finish, with
+the store as if they were saved in the order they arrived, and that an update
+gives its slot back when its fetch or save fails or it is cancelled.
 """
 
 import asyncio
+from copy import deepcopy
 from typing import Any, override
 
 import pytest
@@ -28,6 +29,7 @@ from opal_client.policy_store.base_policy_store_client import (
     BasePolicyStoreClient,
     JsonableValue,
 )
+from opal_common.fetcher.conditional import CacheValidators
 from opal_common.fetcher.events import FetcherConfig
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
 
@@ -124,6 +126,8 @@ class _InstantFetcher(DataFetcher):
         url: str | None,
         config: FetcherConfig | dict[str, Any] | None = None,
         data: JsonableValue | None = None,
+        *,
+        validators: CacheValidators | None = None,
     ) -> JsonableValue:
         assert url is not None
         return {"value": url}
@@ -335,13 +339,38 @@ async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(
     ]
 
 
+def _put(document: dict[str, Any], path: str, data: JsonableValue) -> None:
+    """Writes ``data`` at ``path`` of ``document``, with the parents it needs, as OPA does."""
+    *parents, name = [segment for segment in path.split("/") if segment]
+    for segment in parents:
+        document = document.setdefault(segment, {})
+    document[name] = deepcopy(data)
+
+
+class _DocumentStore(_SlowConcurrencyTrackingStore):
+    """A slow policy store that keeps the document it is written."""
+
+    def __init__(self, write_delay: float) -> None:
+        super().__init__(write_delay=write_delay)
+        self.document: dict[str, Any] = {}
+
+    @override
+    async def set_policy_data(
+        self, policy_data: JsonableValue, path: str = "", transaction_id: str | None = None
+    ) -> None:
+        await self._slow_write()
+        _put(self.document, path, policy_data)
+
+
 @pytest.mark.asyncio
 async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths() -> None:
     """With one update slot, updates over a parent path and its children all finish.
 
     With one update slot, updates whose entries write a parent path and its children, in
     different orders, all finish: each update holds one path at a time and takes the slot
-    after it, so waiting for a path in turn closes no cycle with the slot.
+    after it, so waiting for a path in turn closes no cycle with the slot. The store ends as
+    if every entry had been saved in the order its update came, though an entry of a later
+    update may have its turn first: an earlier entry that it replaces is not written.
     """
     path_orders = [
         ["/users", "/users/alice", "/groups"],
@@ -350,12 +379,15 @@ async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths() 
         ["/users/bob", "/groups", "/users/alice"],
     ]
     rounds = 5
-    store = _SlowConcurrencyTrackingStore(write_delay=0.005)
+    store = _DocumentStore(write_delay=0.005)
     updater = _make_updater(store, cap=1)
+    expected: dict[str, Any] = {}
 
     for round_number in range(rounds):
         for index, dst_paths in enumerate(path_orders):
             update = _data_update(f"r{round_number}u{index}", *dst_paths)
+            for entry in update.entries:
+                _put(expected, entry.dst_path, {"value": entry.url})
             await updater.trigger_data_update(update)
 
     try:
@@ -363,7 +395,7 @@ async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths() 
     except TimeoutError:
         pytest.fail("updates over parent and child paths did not finish with a cap of 1")
 
-    assert store.writes == rounds * sum(len(paths) for paths in path_orders)
+    assert store.document == expected
     assert store.peak_active == 1
 
 
@@ -376,6 +408,8 @@ class _FailingFetcher(DataFetcher):
         url: str | None,
         config: FetcherConfig | dict[str, Any] | None = None,
         data: JsonableValue | None = None,
+        *,
+        validators: CacheValidators | None = None,
     ) -> JsonableValue:
         assert url is not None
         if url.endswith("/fail"):

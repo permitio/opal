@@ -307,7 +307,10 @@ def _scripted_make_bundle(*outcomes: _Outcome) -> tuple[_MakeBundle, list[str | 
     """
     calls: list[str | None] = []
 
-    def fake_make_bundle(_self: GitPolicyFetcher, base_hash: str | None = None) -> PolicyBundle:
+    def fake_make_bundle(
+        _self: GitPolicyFetcher, base_hash: str | None = None, *, head: str | None = None
+    ) -> PolicyBundle:
+        del head  # the route passes it by keyword; the outcomes are scripted
         calls.append(base_hash)
         return outcomes[min(len(calls) - 1, len(outcomes) - 1)]()
 
@@ -324,7 +327,10 @@ def _gated_make_bundle(gate: dict[str, bool]) -> tuple[_MakeBundle, list[str | N
     """
     calls: list[str | None] = []
 
-    def fake_make_bundle(_self: GitPolicyFetcher, base_hash: str | None = None) -> PolicyBundle:
+    def fake_make_bundle(
+        _self: GitPolicyFetcher, base_hash: str | None = None, *, head: str | None = None
+    ) -> PolicyBundle:
+        del head  # the route passes it by keyword; the gate decides
         calls.append(base_hash)
         if not gate["ready"]:
             _populating()
@@ -1168,7 +1174,10 @@ def test_the_wait_never_stalls_the_event_loop_for_a_poll(
     bed.set_wait(5.0)
     attempts: list[float] = []
 
-    def ready_at_the_third(_self: GitPolicyFetcher, _base_hash: str | None = None) -> PolicyBundle:
+    def ready_at_the_third(
+        _self: GitPolicyFetcher, _base_hash: str | None = None, *, head: str | None = None
+    ) -> PolicyBundle:
+        del head  # the route passes it by keyword; the attempt count decides
         attempts.append(idle_clock.now)
         return _populating() if len(attempts) < 3 else _ready()
 
@@ -1530,7 +1539,10 @@ async def test_a_disconnected_client_stops_being_waited_for(
     monkeypatch.setattr(Request, "is_disconnected", hung_up_after_two_polls)
     calls: list[str | None] = []
 
-    def never_populated(_self: GitPolicyFetcher, base_hash: str | None = None) -> None:
+    def never_populated(
+        _self: GitPolicyFetcher, base_hash: str | None = None, *, head: str | None = None
+    ) -> None:
+        del head  # the route passes it by keyword; the clone is never populated
         calls.append(base_hash)
         _populating()
 

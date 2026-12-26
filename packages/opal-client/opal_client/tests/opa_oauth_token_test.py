@@ -3,7 +3,8 @@
 How long a token is valid is optional in the server's answer, so the client may send one that has
 expired, which OPA answers with 401. An answer with no token in it is an error: a policy or data
 update that could not be stored is made again when the error may pass (``store_may_recover``), as
-that of a server that is down does. Credentials that the server refuses stay refused.
+that of a server that is down does. Credentials that the server refuses stay refused: the token is
+asked for once.
 """
 
 import asyncio
@@ -14,11 +15,11 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
-from aiohttp import BasicAuth, web
+from aiohttp import encode_basic_auth, web
 from aiohttp.test_utils import TestServer
 from opal_client.config import opal_client_config
 from opal_client.policy_store import opa_client
-from opal_client.policy_store.opa_client import OpaClient
+from opal_client.policy_store.opa_client import OAuthTokenError, OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_client.update_retry import store_may_recover
 from opal_common.http_utils import UnexpectedStatusError
@@ -30,12 +31,6 @@ from tenacity import RetryError, stop_after_attempt, wait_none
 STUCK = 10
 CLIENT_ID = "configured-client"
 CLIENT_SECRET = "configured-secret"
-
-# aiohttp 3.14 deprecates BasicAuth and the auth parameter, which the token request still uses
-pytestmark = [
-    pytest.mark.filterwarnings("ignore:BasicAuth is deprecated:DeprecationWarning"),
-    pytest.mark.filterwarnings("ignore:The 'auth' parameter is deprecated:DeprecationWarning"),
-]
 
 
 class _TokenServer:
@@ -168,6 +163,7 @@ ERROR = json.dumps({"error": "failed", "error_description": f"{CLIENT_ID}:{CLIEN
         (429, ERROR, True),
         (400, ERROR, False),
         (401, ERROR, False),
+        (403, ERROR, False),
         pytest.param(200, ERROR, True, id="no-token"),
         pytest.param(200, '{"access_token": null}', True, id="null-token"),
         pytest.param(200, '{"access_token": ""}', True, id="empty-token"),
@@ -190,10 +186,15 @@ async def test_an_answer_with_no_token_is_an_error_that_tells_whether_it_may_pas
 ) -> None:
     token_server.error = (status, body)
 
-    with capture_logs() as logs, pytest.raises(RetryError) as failed:
+    with capture_logs() as logs, pytest.raises((RetryError, OAuthTokenError)) as failed:
         await store_update(store)
 
     assert store_may_recover(failed.value) is may_pass
+    if may_pass:
+        assert isinstance(failed.value, RetryError)
+    else:
+        assert isinstance(failed.value, OAuthTokenError)
+        assert token_server.asked == 1
     assert opa.requests == []
     cause = _first_cause(failed.value)
     assert "OPAL_POLICY_STORE_AUTH_OAUTH_SERVER" in str(cause)
@@ -323,8 +324,12 @@ async def test_no_token_goes_to_another_host_that_opa_redirects_to(
     *,
     credentials: str | None,
 ) -> None:
-    """Also when the request has other credentials for that host, which it refuses."""
-    basic = BasicAuth("someone", "pw").encode()
+    """Also when the URL it redirects to has other credentials for that host, which it refuses.
+
+    The netrc file's credentials for that host are not read: a request with a token goes without
+    ``trust_env``.
+    """
+    basic = encode_basic_auth("someone", "pw")
     other = _Opa()
     other.refused = {basic}
     async with other.server:
@@ -338,7 +343,7 @@ async def test_no_token_goes_to_another_host_that_opa_redirects_to(
         with pytest.raises(RetryError):
             await _store_data_once(store, {"bob": "viewer"}, path="/users")
 
-    assert other.tokens == [None if credentials is None else basic]
+    assert other.tokens == [basic if credentials == "url" else None]
     assert token_server.given == 1
 
 

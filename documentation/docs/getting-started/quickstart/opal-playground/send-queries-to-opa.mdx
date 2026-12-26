@@ -51,3 +51,60 @@ The expected result is `true`, meaning the access is granted.
 ```bash
 {"result": true}
 ```
+
+Now ask whether `bob` can `adopt` a `dog`:
+
+```bash
+curl -w '\n' --request POST 'http://localhost:8181/v1/data/app/rbac/allow' \
+--header 'Content-Type: application/json' \
+--data-raw '{"input": {"user": "bob", "action": "adopt", "object": "id456", "type": "dog"}}'
+```
+
+This time access is denied.
+
+```bash
+{"result": false}
+```
+
+To see why, ask OPA for the permissions that the policy finds for `bob`. They come from the roles
+that `data.users` gives `bob` and from what `data.role_permissions` grants each role. The rule that
+collects them, `user_is_granted`, reads only the user from the input:
+
+```bash
+curl --request POST 'http://localhost:8181/v1/data/app/rbac/user_is_granted' \
+--header 'Content-Type: application/json' \
+--data-raw '{"input": {"user": "bob"}}' | python -m json.tool
+```
+
+`bob` is an `employee` and in `billing`, and neither role grants `adopt`:
+
+```js showLineNumbers
+{
+    "result": [
+        {
+            "action": "read",
+            "type": "cat"
+        },
+        {
+            "action": "read",
+            "type": "dog"
+        },
+        {
+            "action": "read",
+            "type": "finance"
+        },
+        {
+            "action": "update",
+            "type": "cat"
+        },
+        {
+            "action": "update",
+            "type": "dog"
+        },
+        {
+            "action": "update",
+            "type": "finance"
+        }
+    ]
+}
+```

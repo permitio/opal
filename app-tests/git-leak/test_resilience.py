@@ -159,8 +159,8 @@ def test_server_recovers_after_postgres_bounce(
 
     def _publish_during_outage() -> None:
         # A PUT while the backbone is down: scopes.put persists to Redis, and
-        # the sync publish is buffered for replay (the broadcaster's outbound
-        # buffer catches the failed backbone share rather than raising), so
+        # the sync publish is held for the backbone (the broadcaster's outbox
+        # holds the failed backbone share rather than raising), so
         # this returns 201 mid-outage. If it ever starts failing here instead,
         # that is a behavior change worth a loud test failure — bounce_postgres
         # restores Postgres before propagating the exception.

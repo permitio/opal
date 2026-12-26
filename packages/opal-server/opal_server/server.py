@@ -53,7 +53,6 @@ from opal_server.policy.watcher.factory import setup_watcher_task
 from opal_server.policy.webhook.api import init_git_webhook_router
 from opal_server.publisher import setup_broadcaster_keepalive_task
 from opal_server.pubsub import PubSub
-from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.loader import load_scopes
@@ -82,6 +81,13 @@ if TYPE_CHECKING:
 # stop() runs while k8s's terminationGracePeriodSeconds (30s default) is
 # counting down, so blocking longer just converts a clean exit into a SIGKILL.
 _SCOPES_DRAIN_TIMEOUT = 5.0
+
+# How long a worker whose broadcaster gave up waits for its clients to be closed with
+# 1013 before it restarts anyway: the libraries close them all at once, and give each
+# close 10 seconds (fastapi_websocket_pubsub's CLOSE_TIMEOUT).
+_GIVE_UP_CLOSE_WAIT_SECONDS = 11.0
+# How often it looks whether they are closed.
+_GIVE_UP_CLOSE_POLL_SECONDS = 0.05
 
 # Parent of every stdlib logger fastapi_websocket_rpc and fastapi_websocket_pubsub
 # create (e.g. ``fastapi_ws_rpc.RPC_CHANNEL``, ``fastapi_ws_rpc.pubsub.EventNotifier``).
@@ -377,39 +383,18 @@ class OpalServer:
     def _arm_listening_context(self) -> bool:
         """Set this worker's broadcast listening context when it needs a reader of its own.
 
+        Entering it never waits long nor raises when the backbone is down: the library's
+        reader keeps trying in the background.
+
         Returns:
             Whether scopes mode holds the context for this worker's backbone subscription.
         """
-        wants_reader_for_scopes = False
-        if self.broadcaster_uri is not None:
-            # Legacy EventBroadcaster (BROADCAST_RECONNECT_ENABLED=false): its
-            # reader connects EAGERLY in __aenter__ and re-raises, so a backbone
-            # that is down at boot would abort the background task before the
-            # purge subscription and the leadership lock. The reconnecting
-            # broadcaster connects lazily and never raises here, so the scopes
-            # reason is honoured only for it.
-            # Rollout cost (Postgres backbone): entering the context makes THIS
-            # worker open the broadcaster pool - asyncpg's default min_size is
-            # 10 eager connections at boot, decaying to ~1 after ~300 s
-            # (BROADCASTER_PG_MAX_POOL_SIZE can only raise the ceiling, not
-            # lower the floor). Budget the broadcast DB's max_connections for
-            # 10 x workers x pods at a rolling restart, not the steady state.
-            wants_reader_for_scopes = bool(opal_server_config.SCOPES) and isinstance(
-                self.pubsub.broadcaster, ReconnectingBroadcaster
-            )
-            if opal_common_config.STATISTICS_ENABLED or wants_reader_for_scopes:
-                self.broadcast_listening_context = (
-                    self.pubsub.endpoint.broadcaster.get_listening_context()
-                )
-            if opal_server_config.SCOPES and self.broadcast_listening_context is None:
-                # Accurate in all four combinations: statistics on the legacy
-                # broadcaster DOES arm the context (for its own reason), and
-                # then purges are delivered too.
-                logger.info(
-                    "OPAL_SCOPES is on but BROADCAST_RECONNECT_ENABLED is off: "
-                    "workers without a WebSocket client keep no backbone reader, "
-                    "so fleet purge delivery to them is not guaranteed"
-                )
+        broadcaster = self.pubsub.broadcaster
+        if broadcaster is None:
+            return False
+        wants_reader_for_scopes = bool(opal_server_config.SCOPES)
+        if opal_common_config.STATISTICS_ENABLED or wants_reader_for_scopes:
+            self.broadcast_listening_context = broadcaster.get_listening_context()
         return wants_reader_for_scopes
 
     def _connect_scopes(self) -> None:
@@ -639,9 +624,8 @@ class OpalServer:
                 if self.opal_statistics is not None:
                     self._statistics_task = asyncio.create_task(self.opal_statistics.run())
                     self._statistics_task.add_done_callback(_log_statistics_failure)
-                    # The library types the callback as a Coroutine; it takes an async function.
                     self.pubsub.endpoint.notifier.register_unsubscribe_event(
-                        self.opal_statistics.remove_client  # ty: ignore[invalid-argument-type]
+                        self.opal_statistics.remove_client
                     )
 
                 if opal_server_config.SCOPES:
@@ -765,7 +749,7 @@ class OpalServer:
             logger.exception("Failed to drain scope clone purges at shutdown")
 
     async def _start_listening(self, context: EventBroadcasterContextManager) -> None:
-        """Enter this worker's broadcast listening context, and watch its reader.
+        """Enter this worker's broadcast listening context.
 
         Args:
             context: The context, ``self.broadcast_listening_context``.
@@ -779,78 +763,77 @@ class OpalServer:
             stats=self.opal_statistics is not None,
             scopes=bool(opal_server_config.SCOPES),
         )
-        try:
-            await context.__aenter__()
-            self.health.backbone_subscribed = True
-        except Exception as exc:  # noqa: BLE001  # everything below must still run
-            # Belt and braces for the eager-connect case the isinstance
-            # gate above should already exclude: an unreadable backbone
-            # must not cost this worker its purge subscription, the
-            # leadership lock and the watcher. Leave the context None
-            # so the exit path does not touch a half-entered manager.
-            logger.warning(
-                "Could not start listening on the broadcast channel on "
-                "this worker ({etype}: {err}); continuing without a "
-                "global reader — fleet purges reach this worker only "
-                "while it has a WebSocket client",
-                etype=type(exc).__name__,
-                err=exc,
-            )
-            # The failed enter left no listener counted (StockBroadcaster),
-            # so this worker's first client starts the reader.
-            self.broadcast_listening_context = None
-            self.health.backbone_subscribed = False
-        if self.broadcast_listening_context is not None and self.opal_statistics is not None:
-            # If the broadcast channel DIES, statistics on this worker
-            # can't be trusted anymore - restart. Guarded against the
-            # exit path's own clean cancellation (__aexit__ cancels the
-            # reader): on master the zero-arg __aexit__ raised TypeError
-            # before the reader was ever cancelled, so this callback
-            # never saw a cancelled task - firing on one now would be a
-            # NEW self-SIGTERM at the end of every fall-through boot
-            # (statistics on + keepalive off + watcher off = a restart
-            # loop of the leader slot). Give-up (the task RETURNING) is
-            # also covered fleet-wide by _wire_broadcaster_give_up; the
-            # duplicate SIGTERM in that overlap is a harmless no-op.
-            def _restart_if_reader_died(task: asyncio.Task[None]) -> None:
-                if not task.cancelled():
-                    self._graceful_shutdown()
-
-            # The library's context manager has no public accessor for its broadcaster.
-            broadcaster = context._event_broadcaster  # noqa: SLF001  # no public accessor
-            broadcaster.get_reader_task().add_done_callback(_restart_if_reader_died)
-        # No done-callback for the scopes reason: the context exists
-        # for scopes only on a ReconnectingBroadcaster (see _arm_listening_context),
-        # whose reader never completes on its own except by GIVING UP
-        # after BROADCAST_RECONNECT_MAX_RETRIES — and that case already
-        # restarts every worker through _wire_broadcaster_give_up
-        # (fires on give-up, never on clean cancellation). The legacy
-        # broadcaster is skipped for scopes altogether.
+        self._backbone_reading_since = time.monotonic()
+        await context.__aenter__()
+        self.health.backbone_subscribed = True
 
     def _wire_broadcaster_give_up(self) -> None:
-        """Graceful-restart the worker if the reconnecting broadcaster gives up.
+        """Graceful-restart the worker when the broadcaster gives up reconnecting.
 
-        When ``BROADCAST_RECONNECT_MAX_RETRIES`` is exhausted the reader task
-        completes by *returning*. With ``ignore_broadcaster_disconnected=False`` a
-        done reader cancels every client websocket, re-creating the drop storm. The
-        statistics path already restarts the worker on reader completion, but only
-        when ``STATISTICS_ENABLED`` — so with statistics off nothing restarts the
-        worker until the liveness probe acts. This broadcaster-level give-up hook
-        triggers the same graceful shutdown regardless of the statistics flag. It
-        fires only on give-up (return), never on cancellation (clean shutdown), so
-        normal shutdown does not re-trigger it. (When statistics are enabled both
-        this hook and the stats done-callback may fire; a second SIGTERM to an
-        already-terminating worker is a harmless no-op.)
+        It gives up after ``BROADCAST_RECONNECT_MAX_RETRIES`` failed attempts in a row (0, the
+        default, never gives up). Its reader then ends, which closes every client with 1013,
+        and nothing reads the backbone on this worker any more: a new worker starts over.
+
+        The new worker counts its attempts from 0 and makes the first at once, so with few
+        retries and the backbone down, restarting at once restarted each worker several times
+        a second. A worker that began reading the backbone less than
+        ``BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`` ago waits out the rest first: at most one
+        restart per worker per maximum backoff. One that read it longer restarts at once.
+
+        The wait is in the hook, so the reader still runs meanwhile and the worker stays
+        alive on ``/healthz/live``. The restart itself comes once the hook returned and the
+        clients were closed (``_restart_once_clients_closed``).
         """
         broadcaster = self.pubsub.broadcaster
-        if not isinstance(broadcaster, ReconnectingBroadcaster):
+        if broadcaster is None:
             return
+        self._backbone_reading_since = time.monotonic()
+        restarting = False
+        # Held so the event loop, which keeps only weak references to tasks, does not drop it.
+        restart: asyncio.Task[None] | None = None
 
         async def _on_broadcaster_give_up() -> None:
+            nonlocal restarting, restart
+            if restarting:
+                return
+            restarting = True
             logger.error("Broadcaster gave up reconnecting to the backbone; restarting this worker")
-            self._graceful_shutdown()
+            interval = opal_server_config.BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS
+            wait = interval - (time.monotonic() - self._backbone_reading_since)
+            if wait > 0:
+                logger.info(
+                    "Restarting the worker in {wait:.1f}s: while the backbone is down, "
+                    "a worker restarts at most once every {interval:g}s "
+                    "(OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS)",
+                    wait=wait,
+                    interval=interval,
+                )
+                await asyncio.sleep(wait)
+            reader = broadcaster.get_reader_task()
+            restart = asyncio.create_task(self._restart_once_clients_closed(reader))
 
-        broadcaster.set_give_up_callback(_on_broadcaster_give_up)
+        broadcaster.on_give_up(_on_broadcaster_give_up)
+
+    async def _restart_once_clients_closed(self, reader: asyncio.Task[None] | None) -> None:
+        """Restart the worker once the reader that gave up ended and its clients are closed.
+
+        The reader ends once the give-up hooks returned, and the libraries then close each
+        client with 1013, as the documentation says. A SIGTERM sent before that has uvicorn
+        close them with 1012 instead whenever its next look at the signal comes first. A
+        client that does not take its close holds the restart up to
+        ``_GIVE_UP_CLOSE_WAIT_SECONDS``.
+
+        Args:
+            reader: The broadcaster's reader task that gave up, None without one.
+        """
+        if reader is not None:
+            await asyncio.wait({reader})
+        deadline = time.monotonic() + _GIVE_UP_CLOSE_WAIT_SECONDS
+        clients = self.pubsub.connection_manager.active_connections
+        # The libraries' ConnectionManager signals nothing when a connection leaves.
+        while clients and time.monotonic() < deadline:  # noqa: ASYNC110
+            await asyncio.sleep(_GIVE_UP_CLOSE_POLL_SECONDS)
+        self._graceful_shutdown()
 
     def _graceful_shutdown(self) -> None:
         logger.info("Trigger worker graceful shutdown")

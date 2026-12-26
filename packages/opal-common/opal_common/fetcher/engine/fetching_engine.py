@@ -3,6 +3,7 @@ import uuid
 from types import TracebackType  # noqa: TC003  # inspect.signature evaluates signatures at runtime
 from typing import Any, Self, cast, override
 
+from opal_common.fetcher.conditional import CacheValidators  # noqa: TC002  # inspect.signature evaluates signatures at runtime
 from opal_common.fetcher.engine.base_fetching_engine import BaseFetchingEngine
 from opal_common.fetcher.engine.core_callbacks import FetchFailureCallback, FetchResultCallback  # noqa: TC002  # inspect.signature evaluates signatures at runtime
 from opal_common.fetcher.engine.fetch_worker import fetch_worker
@@ -189,6 +190,7 @@ class FetchingEngine(BaseFetchingEngine):
         callback: FetchResultCallback,
         config: FetcherConfig | dict[Any, Any] | None = None,
         fetcher: str = "HttpFetchProvider",
+        validators: CacheValidators | None = None,
     ) -> FetchEvent:
         """Simplified default fetching handler for queuing a fetch task.
 
@@ -198,6 +200,9 @@ class FetchingEngine(BaseFetchingEngine):
             config (FetcherConfig, optional): Configuration to be used by the fetcher.
                 Defaults to None.
             fetcher (str, optional): Which fetcher class to use. Defaults to "HttpFetchProvider".
+            validators (CacheValidators, optional): the validators of the data last fetched
+                from the url, for a conditional fetch (see opal_common.fetcher.conditional).
+                Defaults to None.
 
         Returns:
             the queued event (which will be mutated to at least have an Id)
@@ -213,7 +218,9 @@ class FetchingEngine(BaseFetchingEngine):
             fetcher = config.fetcher
 
         # init a URL event
-        event = FetchEvent(url=url, fetcher=fetcher, config=config, retry=self._retry_config)
+        event = FetchEvent(
+            url=url, fetcher=fetcher, config=config, retry=self._retry_config, validators=validators
+        )
         return await self.queue_fetch_event(event, callback)
 
     @override

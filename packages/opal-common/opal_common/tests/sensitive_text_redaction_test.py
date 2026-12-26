@@ -28,6 +28,7 @@ from opal_common.tests.redaction_fixtures import (
 )
 from pydantic import BaseModel, ValidationError
 from tenacity import RetryError, retry, retry_if_result, stop_after_attempt
+from yarl import URL
 
 FAKE_KEY = "FAKE-KEY-123"
 # The base64 of "fake-user:FAKE-KEY-123".
@@ -65,7 +66,9 @@ def test_free_text_masks_private_token_and_scp_passwords(text: str) -> None:
     assert redact_sensitive_text(out) == out
 
 
-@pytest.mark.parametrize("repeated", ["=a:", "a-", "a-token ", "cookie:a", "%3A%2F%2F"])
+@pytest.mark.parametrize(
+    "repeated", ["=a:", "a-", "a-token ", "cookie:a", "%3A%2F%2F", "<SignatureProvided>a"]
+)
 def test_free_text_that_almost_holds_a_credential_is_redacted_in_linear_time(
     repeated: str,
 ) -> None:
@@ -206,6 +209,26 @@ MASKED_CASES = [
     ("Authorization: ApiKey FAKE-KEY-123 rejected", "Authorization: *** rejected"),
     ("Authorization: FAKE-KEY-123 Host: h", "Authorization: *** Host: h"),
     ("Authorization: FAKE-KEY-123, status=403", "Authorization: ***, status=403"),
+    # Amazon S3's SignatureDoesNotMatch error, as a bundle server's reply is logged: it echoes
+    # the signature of the request, a pre-signed URL's own, and the access key ID
+    (
+        (
+            "Unexpected response code 403: <Error><Code>SignatureDoesNotMatch</Code>"
+            "<AWSAccessKeyId>FAKE-KEY-123</AWSAccessKeyId>"
+            "<StringToSign>AWS4-HMAC-SHA256\n20270101T000000Z</StringToSign>"
+            "<SignatureProvided>FAKE-KEY-123</SignatureProvided></Error>"
+        ),
+        (
+            "Unexpected response code 403: <Error><Code>SignatureDoesNotMatch</Code>"
+            "<AWSAccessKeyId>***</AWSAccessKeyId>"
+            "<StringToSign>AWS4-HMAC-SHA256\n20270101T000000Z</StringToSign>"
+            "<SignatureProvided>***</SignatureProvided></Error>"
+        ),
+    ),
+    (
+        "<signatureprovided>\nFAKE-KEY-123\n</signatureprovided>",
+        "<signatureprovided>***</signatureprovided>",
+    ),
 ]
 
 
@@ -259,19 +282,20 @@ def test_redact_sensitive_text_never_raises(value: bytes | int | str | None) -> 
 
 
 def _connector_error_with_proxy_auth() -> aiohttp.ClientConnectorError:
+    """As a session with ``trust_env`` makes it for a proxy with credentials.
+
+    ``BasicAuth.from_url`` makes the credentials as aiohttp does, without the deprecation
+    warning aiohttp 3.14 gives for ``BasicAuth(...)``.
+    """
+    credentials = aiohttp.BasicAuth.from_url(URL(f"http://fake-user:{FAKE_KEY}@proxy"))
     # the ConnectionKey field set differs between aiohttp versions
     fields: dict[str, Any] = dict.fromkeys(ConnectionKey._fields)
     fields.update(
-        host="h",
-        port=443,
-        is_ssl=True,
-        ssl=True,
-        proxy_auth=aiohttp.BasicAuth("fake-user", FAKE_KEY),
+        host="h", port=443, is_ssl=True, ssl=True, proxy=URL("http://proxy"), proxy_auth=credentials
     )
     return aiohttp.ClientConnectorError(ConnectionKey(**fields), OSError(61, "Connection refused"))
 
 
-@pytest.mark.filterwarnings("ignore:BasicAuth is deprecated:DeprecationWarning")
 @pytest.mark.parametrize(
     "make_error",
     [

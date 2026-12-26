@@ -12,6 +12,9 @@ string, a nested token. The two routes mask the URLs' credentials and every
 string in each entry's config; the stored scope keeps them, and
 GET /scopes/{id}/data, which scoped clients fetch their data sources from,
 still serves them in full.
+
+PUT /scopes refuses a policy URL with a credential in its query string, which
+no sync can use; the scope here is stored as an earlier release stored it.
 """
 
 import asyncio
@@ -166,11 +169,15 @@ def _app(scopes: InMemoryScopeRepository) -> FastAPI:
     return app
 
 
+def _store(scopes: InMemoryScopeRepository, body: dict[str, Any]) -> None:
+    """Store ``body`` as a scope, past PUT /scopes, which refuses POLICY_URL now."""
+    asyncio.run(scopes.put(Scope.model_validate(body)))
+
+
 @pytest.fixture
 def client(scopes: InMemoryScopeRepository) -> Iterator[TestClient]:
+    _store(scopes, SCOPE)
     with TestClient(_app(scopes)) as client:
-        response = client.put("/scopes", json=SCOPE)
-        assert response.status_code == 201, response.text
         yield client
 
 
@@ -271,8 +278,8 @@ def test_entry_configs_of_any_shape_are_masked(
     """Only the top-level ``fetcher`` names the fetch provider."""
     body = json.loads(json.dumps(SCOPE))
     body["data"]["entries"][0]["config"] = config
+    _store(scopes, body)
     with TestClient(_app(scopes)) as client:
-        assert client.put("/scopes", json=body).status_code == 201
         response = client.get(f"/scopes/{SCOPE_ID}")
 
     assert response.status_code == 200

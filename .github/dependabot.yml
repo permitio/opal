@@ -5,13 +5,16 @@ updates:
   # uv.lock reaches them with no other change.
   #
   # The libraries' ranges are in pyproject.toml, and they are floors that every downstream install
-  # resolves, so a floor must not rise just because a newer release exists. Dependabot raises the
-  # floor of each package it updates all the same. `versioning-strategy: increase-if-necessary`
-  # would stop that, but GitHub does not pass it to the uv updater
-  # (dependabot/dependabot-core#14908); set it here once that is fixed. Until then, close a pull
-  # request that only raises floors. In any other, undo the changes to packages/*/pyproject.toml
-  # and run `uv lock`, which keeps the new versions in the lock. Raising a floor, for a security
-  # fix say, stays a manual change.
+  # resolves, so a floor must not rise just because a newer release exists. GitHub does not pass
+  # `versioning-strategy` to the uv updater (dependabot/dependabot-core#14908), so Dependabot
+  # chooses for itself: it keeps a range that already admits the new version, and moves only the
+  # lock, because the root pyproject.toml is a project with a description and a name that PyPI
+  # does not have, which it takes for a library. It still moves the groups' exact pins. A pull
+  # request that raises a floor all the same: undo the changes to packages/*/pyproject.toml and
+  # run `uv lock`, which keeps the new versions in the lock. Raising a floor, for a security fix
+  # say, stays a manual change. Whatever wrote the lock, the pull request's lock_age.py check
+  # fails a release younger than its cutoff in pyproject.toml: exclude-newer (7 days, for a major
+  # too), or the package's own under exclude-newer-package.
   - package-ecosystem: uv
     directory: /
     schedule:
@@ -21,8 +24,9 @@ updates:
       default-days: 7
       semver-major-days: 14
     ignore:
-      # OPAL's own packages, which the lock takes from this workspace. Dependabot finds their
-      # releases on PyPI and fails, as uv cannot put one of those in the lock.
+      # OPAL's own packages, which the lock takes from this workspace, and the root project,
+      # opal-repository. Dependabot finds the packages' releases on PyPI and fails, as uv cannot
+      # put one of those in the lock.
       - dependency-name: "opal-*"
     open-pull-requests-limit: 5
     commit-message:

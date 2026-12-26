@@ -628,6 +628,17 @@ _CEDAR_LISTEN_ERROR = (
     "binding failed: Address already in use (os error 98)"
 )
 _CEDAR_INFO = "2026-12-20T03:47:58.301840675+00:00 INFO rocket::launch::_ - Init Policies (ignite)"
+# Lines in the form of cedar-agent 0.3's log, and the line it ends with when it does not start.
+_CEDAR_03_INFO = "2026-12-24T10:15:02.118264Z  INFO rocket::launch: Rocket has launched"
+_CEDAR_03_WARN = (
+    "2026-12-24T10:15:02.104733Z  WARN cedar_agent: Ignored an environment variable. "
+    "Invalid value for LOG_LEVEL: expected off, error, warn, info, debug or trace"
+)
+_CEDAR_03_ERROR = (
+    "2026-12-24T10:15:09.551027Z ERROR cedar_agent::routes::policies: "
+    "The agent ran out of stack for policy deep.cedar"
+)
+_CEDAR_03_START_ERROR = "Error: Invalid value for CEDAR_AGENT_PORT: invalid digit found in string"
 
 
 @pytest.mark.asyncio
@@ -669,6 +680,8 @@ _CEDAR_INFO = "2026-12-20T03:47:58.301840675+00:00 INFO rocket::launch::_ - Init
         (">&2", [_LONG_INTEGER, _OPA_LISTEN_ERROR], [_OPA_LISTEN_ERROR]),
         (">&2", [_DEEP_LIST, _OPA_LISTEN_ERROR], [_OPA_LISTEN_ERROR]),
         (">&2", [_CEDAR_INFO, _CEDAR_LISTEN_ERROR], [_CEDAR_LISTEN_ERROR]),
+        (">&2", [_CEDAR_03_WARN, _CEDAR_03_INFO, _CEDAR_03_ERROR], [_CEDAR_03_ERROR]),
+        (">&2", [_CEDAR_03_START_ERROR], [_CEDAR_03_START_ERROR]),
         # a crash after many errors that did not end the engine
         (
             ">&2",
@@ -694,6 +707,8 @@ _CEDAR_INFO = "2026-12-20T03:47:58.301840675+00:00 INFO rocket::launch::_ - Init
         "long-integer",
         "deep-list",
         "cedar",
+        "cedar-0.3",
+        "cedar-0.3-start",
         "crash",
         "trace",
         "long",

@@ -141,8 +141,11 @@ changed. A scope's branch is looked up by its exact name,
 `refs/remotes/origin/<branch>`, so a tag of the same name is never served in
 its place. A scope whose branch is not on the remote gets no policy
 (`GET /scopes/<scope_id>/policy` answers 409), and the server logs
-`Did not find target branch on remote: <branch> (<url>)` at ERROR; a sync pass
-logs it once for each branch of each clone. A branch deleted on the remote
+`Did not find target branch on remote: <branch> (<url>)` at ERROR the first
+time for a branch of a clone, then at DEBUG until a sync finds the branch
+there again (`Found target branch on remote again: <branch> (<url>)`, at
+INFO); `opal_server.scopes.missing_branches` counts each, a sync pass once for
+each branch of each clone. A branch deleted on the remote
 after the server fetched it is still served at its last commit, unless
 [`OPAL_SCOPES_GIT_FETCH_PRUNE`](/getting-started/configuration#opal_scopes_git_fetch_prune)
 is on or a new branch needs its name: git cannot hold `release` beside
@@ -295,6 +298,24 @@ checks. It refuses a host that holds a comma, whitespace or one of `*`, `?`,
 ssh's known_hosts reads such a host as a list of hosts or a pattern, and the
 host keys recorded for it would be taken for other hosts' keys. Such a host
 is refused before each clone and fetch of a stored scope as well.
+
+Whatever the settings, `PUT /scopes` also refuses, with 422 and the reason, a
+source that every clone and fetch would refuse before git runs:
+
+- an scp-like URL with a password (`user:password@host:path`): use an SSH key;
+- a URL with a credential in its query string, fragment or a path parameter
+  (`?private_token=...`, `#access_token=...`, `;private_token=...`): give it
+  in the scope's `auth` instead;
+- a URL that is not `http(s)` whose user holds its password
+  (`ssh://pw:pw@host/repo.git`): remove the password, which git does not use
+  there;
+- a user, password or token with a newline or a NUL, in the URL or in `auth`;
+- an SSH URL whose host the server cannot tell: write it as
+  `ssh://[user@]host[:port]/path` or `[user@]host:path`.
+
+The reply never repeats the URL. A scope stored with such a source by an
+earlier release is still read: each of its syncs logs a WARNING with the same
+reason and counts `source_refused`, until a `PUT` fixes it.
 
 A remote source on the server itself or its link is refused with 422 too,
 unless the server sets
@@ -451,8 +472,12 @@ A scope's `policy.auth` says how the server signs in to its repository:
   another process holds is left for a later sync).
 - A scope whose credentials stop working (a token or key revoked, a password
   changed on the git host) is still served from its clone as its last fetch
-  left it: each sync's fetch fails (an ERROR, reason `git_error` in
-  `opal_server.scopes.git_op_failures`) and backs the source off, but
+  left it: each sync's fetch fails (counted in
+  `opal_server.scopes.git_op_failures` with reason `git_error` and cause
+  `key_rejected`, or `repo_not_found` from a host that answers so for a
+  repository the credentials may not read; an ERROR the first time, DEBUG
+  until a fetch succeeds) and
+  backs the source off, but
   `GET /scopes/<scope_id>/policy` keeps serving the policy the clone holds,
   without updates. Revoking the credentials stops new fetches, not what the
   server already has: delete the scope to stop serving its clone; a `PUT`

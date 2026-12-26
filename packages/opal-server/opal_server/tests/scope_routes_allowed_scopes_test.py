@@ -134,7 +134,7 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(
         GitPolicyFetcher,
         "make_bundle",
-        lambda self, _base_hash: PolicyBundle(
+        lambda self, _base_hash, **_kwargs: PolicyBundle(
             manifest=[],
             hash=f"{self._scope_id}-head",
             data_modules=[],
@@ -283,8 +283,9 @@ def _manage(server: _Server, route: str, scope_id: str) -> Response:
                 ],
             }
             return client.post(f"/scopes/{scope_id}/data/update", json=update, headers=_HEADERS)
-    msg = f"no such route in this test: {route}"
-    raise AssertionError(msg)
+        case _:
+            msg = f"no such route in this test: {route}"
+            raise AssertionError(msg)
 
 
 def _manage_acted(server: _Server, route: str, scope_id: str, response: Response) -> bool:
@@ -311,8 +312,9 @@ def _manage_acted(server: _Server, route: str, scope_id: str, response: Response
             return response.status_code == 200 and [list(topics) for topics, _ in published] == [
                 [f"{scope_id}:data:policy_data"]
             ]
-    msg = f"no such route in this test: {route}"
-    raise AssertionError(msg)
+        case _:
+            msg = f"no such route in this test: {route}"
+            raise AssertionError(msg)
 
 
 _MANAGE_ROUTES = [

@@ -1,17 +1,203 @@
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
 import pytest
-from git import Repo
+from git import Actor, Repo
 from git.objects import Commit
+from opal_common.git_utils import bundle_maker
 from opal_common.git_utils.bundle_maker import BundleMaker
 from opal_common.git_utils.commit_viewer import CommitViewer
-from opal_common.git_utils.tests.conftest import Helpers
+from opal_common.git_utils.tests.conftest import Helpers, WalkPerLookupViewer
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.tests.log_capture import capture_records
 
 OPA_FILE_EXTENSIONS = [".rego", ".json"]
+
+
+@dataclass
+class ManifestCase:
+    """What a commit adds to ``local_repo`` (path: contents) and removes; the maker's options.
+
+    ``bundle_starts_with``: the files the full bundle lists first, in that order.
+    """
+
+    files: dict[str, str]
+    deleted: tuple[str, ...] = ()
+    root_manifest_path: str = ".manifest"
+    bundle_ignore: tuple[str, ...] | None = None
+    in_directories: tuple[str, ...] = (".",)
+    bundle_starts_with: tuple[str, ...] = ()
+
+    def maker(self, repo: Repo) -> BundleMaker:
+        return BundleMaker(
+            repo,
+            in_directories={Path(directory) for directory in self.in_directories},
+            extensions=OPA_FILE_EXTENSIONS,
+            root_manifest_path=self.root_manifest_path,
+            bundle_ignore=None if self.bundle_ignore is None else list(self.bundle_ignore),
+        )
+
+    def commit(self, repo: Repo) -> Commit:
+        root = Path(repo.working_dir)
+        for name, contents in self.files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
+            repo.index.add([str(path)])
+        if self.deleted:
+            repo.index.remove([str(root / name) for name in self.deleted], working_tree=True)
+        return repo.index.commit("manifest case", author=Actor("John doe", "john@doe.com"))
+
+
+def lines(*entries: str) -> str:
+    """A manifest's text: one entry per line."""
+    return "\n".join(entries)
+
+
+def policies_in_nested_directories(count: int) -> ManifestCase:
+    """``count`` policies under policies/, and a root .manifest listing them last to first."""
+    names = [f"policies/d{i % 3}/p{i}.rego" for i in range(count)]
+    files = {name: Helpers.rego_contents(f"app.p{i}") for i, name in enumerate(names)}
+    order = tuple(reversed(names))
+    files[".manifest"] = lines(*order)
+    return ManifestCase(files, bundle_starts_with=order)
+
+
+MANIFEST_CASES = {
+    "nested manifests": ManifestCase(
+        {
+            ".manifest": lines("other/data.json", "some/dir", "other", "rbac.rego", "some"),
+            "other/.manifest": lines("data.json", "abac.rego"),
+            "some/dir/.manifest": lines("to"),
+            "some/dir/to/.manifest": lines("file.rego"),
+        },
+        # All of the bundle's files, in this order: other/data.json, referenced again, is
+        # skipped, and some, which holds no .manifest, adds nothing.
+        bundle_starts_with=(
+            "other/data.json",
+            "some/dir/to/file.rego",
+            "other/abac.rego",
+            "rbac.rego",
+        ),
+    ),
+    "duplicates and missing lines": ManifestCase(
+        {
+            ".manifest": lines(
+                "rbac.rego",
+                "rbac.rego",
+                "missing.rego",
+                "./rbac.rego",
+                "other/",
+                "other/abac.rego",
+                "other/../rbac.rego",
+                "",
+                " ",
+                "RBAC.rego",
+                "other/missing/",
+                "some/dir/to/file.rego",
+                ".manifest",
+            )
+        }
+    ),
+    "paths outside the manifest's directory": ManifestCase(
+        {
+            ".manifest": lines("other", "rbac.rego"),
+            "other/.manifest": lines(
+                "../",
+                "..",
+                "./",
+                ".",
+                "../rbac.rego",
+                "../other/abac.rego",
+                "/other/abac.rego",
+                "/rbac.rego",
+                "data.json",
+                "abac.rego",
+            ),
+        }
+    ),
+    "ignored lines": ManifestCase(
+        {
+            ".manifest": lines(
+                "other/abac.rego", "other", "mylist.txt", "some/dir/to/file.rego", "rbac.rego"
+            )
+        },
+        bundle_ignore=("other/**", "*.txt"),
+    ),
+    "lines in a directory the bundle leaves out": ManifestCase(
+        {".manifest": lines("some/dir/to/file.rego", "other/data.json", "other/abac.rego")},
+        in_directories=("other",),
+    ),
+    "deleted files": ManifestCase(
+        {
+            ".manifest": lines(
+                "other/abac.rego", "rbac.rego", "some/dir/to/file.rego", "other/data.json"
+            )
+        },
+        deleted=("rbac.rego", "some/dir/to/file.rego"),
+    ),
+    "root manifest named as a file": ManifestCase(
+        {
+            "other/order": lines(
+                "data.json", "abac.rego", "some.json", "missing.rego", "../rbac.rego"
+            )
+        },
+        root_manifest_path="other/order",
+    ),
+    "root manifest named as a directory": ManifestCase(
+        {"some/.manifest": lines("dir/to/file.rego", "dir", "../rbac.rego")},
+        root_manifest_path="some",
+    ),
+    "root manifest missing": ManifestCase(
+        {".manifest": lines("rbac.rego")},
+        root_manifest_path="nowhere",
+    ),
+    "windows line ends": ManifestCase({".manifest": "rbac.rego\r\nother/abac.rego\r\n"}),
+    "an OPA bundle's manifest": ManifestCase({".manifest": '{"revision": "abc", "roots": [""]}'}),
+    "many lines": policies_in_nested_directories(30),
+}
+
+
+def bundles_and_logs(
+    maker: BundleMaker, viewer: type[CommitViewer], base: Commit, head: Commit
+) -> tuple[list[str] | None, PolicyBundle, PolicyBundle, list[tuple[str, str]]]:
+    """The explicit manifest, the full and the diff bundle, and every line logged making them."""
+    with capture_records() as records:
+        explicit = maker._get_explicit_manifest(viewer(head))
+        full = maker.make_bundle(head)
+        diff = maker.make_diff_bundle(base, head)
+    logged: list[tuple[str, str]] = [
+        (record["level"].name, record["message"]) for record in records.emitted
+    ]
+    return explicit, full, diff, logged
+
+
+@pytest.mark.parametrize("case", list(MANIFEST_CASES.values()), ids=list(MANIFEST_CASES))
+def test_bundles_are_as_a_walk_per_lookup_made_them(
+    local_repo: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    root_walks: list[str],
+    case: ManifestCase,
+) -> None:
+    """Same bundles, same order and the same log lines; the manifest's lookups walk no tree.
+
+    The full bundle lists first the files the manifest names, in its order.
+    """
+    base = local_repo.head.commit
+    head = case.commit(local_repo)
+    maker = case.maker(local_repo)
+
+    kept = bundles_and_logs(maker, CommitViewer, base, head)
+    assert root_walks == [head.hexsha], "one walk: the full bundle's listing of the files"
+    _, full, _, _ = kept
+    assert full.manifest[: len(case.bundle_starts_with)] == list(case.bundle_starts_with)
+
+    monkeypatch.setattr(bundle_maker, "CommitViewer", WalkPerLookupViewer)
+    walked = bundles_and_logs(maker, WalkPerLookupViewer, base, head)
+
+    assert kept == walked
 
 
 def assert_is_complete_bundle(bundle: PolicyBundle) -> None:
@@ -284,46 +470,6 @@ def test_a_manifest_of_json_that_is_not_an_object_is_read_as_paths(
     assert bundle.manifest[0] == "rbac.rego"
     warnings = [r["message"] for r in records.emitted if r["level"].name == "WARNING"]
     assert any(text in warning for warning in warnings)
-
-
-def test_bundle_maker_sorts_according_to_explicit_manifest_nested(
-    local_repo: Repo, helpers: Helpers
-) -> None:
-    """Test bundle maker filtered on directory only returns opa files from that directory."""
-    repo: Repo = local_repo
-    root = Path(repo.working_dir)
-
-    # Create multiple recursive .manifest files
-    helpers.create_new_file_commit(
-        repo,
-        root / ".manifest",
-        contents="other/data.json\nsome/dir\nother\nrbac.rego\nsome",
-    )
-    helpers.create_new_file_commit(
-        repo,
-        root / "other/.manifest",
-        contents="data.json\nabac.rego",
-    )
-    helpers.create_new_file_commit(repo, root / "some/dir/.manifest", contents="to")
-    helpers.create_new_file_commit(repo, root / "some/dir/to/.manifest", contents="file.rego")
-
-    commit = cast(Commit, repo.head.commit)
-
-    maker = BundleMaker(repo, in_directories={Path()}, extensions=OPA_FILE_EXTENSIONS)
-    bundle: PolicyBundle = maker.make_bundle(commit)
-    # assert the bundle is a complete bundle (no old hash, etc)
-    assert_is_complete_bundle(bundle)
-    # assert the commit hash is correct
-    assert bundle.hash == commit.hexsha
-
-    # assert manifest compiled in right order, redundant references skipped ('other/data.json'),
-    # and empty directories ignored ('some')
-    assert bundle.manifest == [
-        "other/data.json",
-        "some/dir/to/file.rego",
-        "other/abac.rego",
-        "rbac.rego",
-    ]
 
 
 def test_bundle_maker_nested_manifest_cycle(local_repo: Repo, helpers: Helpers) -> None:

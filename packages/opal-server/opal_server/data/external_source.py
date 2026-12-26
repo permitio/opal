@@ -25,12 +25,12 @@ makes one such read.
 from typing import TYPE_CHECKING, NoReturn, TypedDict
 
 import aiohttp
-from aiohttp.helpers import get_env_proxy_for_url
 from fastapi import HTTPException, status
 from fastapi.responses import RedirectResponse
 from opal_common.config import opal_common_config
 from opal_common.http_utils import (
     FetchedResponseTooLargeError,
+    env_proxy_options,
     read_limited_body,
     redact_sensitive_text,
     redact_url,
@@ -41,18 +41,12 @@ from opal_common.security.sslcontext import get_custom_ssl_context
 from opal_common.urls import set_url_query_param
 from opal_server.config import opal_server_config
 from pydantic import ValidationError
-from yarl import URL
 
 if TYPE_CHECKING:
     import ssl
 
 # How long the server waits for the external source's answer.
 EXTERNAL_SOURCE_TIMEOUT_SECONDS = 30
-
-
-class _ProxyOptions(TypedDict, total=False):
-    proxy: URL
-    proxy_auth: aiohttp.BasicAuth | None
 
 
 class _SSLOptions(TypedDict, total=False):
@@ -106,16 +100,11 @@ async def _fetch(url: str, token: str | None) -> DataSourceConfig:
     custom_ssl_context = get_custom_ssl_context()
     ssl_kwargs: _SSLOptions = {} if custom_ssl_context is None else {"ssl": custom_ssl_context}
     try:
+        proxy_options = await env_proxy_options(url, headers)
         # No trust_env: it would also send ~/.netrc credentials to the source
         async with (
             aiohttp.ClientSession(timeout=timeout) as session,
-            session.get(
-                url,
-                headers=headers,
-                allow_redirects=False,
-                **_env_proxy(url),
-                **ssl_kwargs,
-            ) as response,
+            session.get(url, allow_redirects=False, **proxy_options, **ssl_kwargs) as response,
         ):
             if response.status != status.HTTP_200_OK:
                 _fail(url, f"the external source answered {response.status}")
@@ -150,19 +139,6 @@ async def _fetch(url: str, token: str | None) -> DataSourceConfig:
             f"the external source's answer is not a data source config "
             f"({error.error_count()} errors)",
         )
-
-
-def _env_proxy(url: str) -> _ProxyOptions:
-    """Return the proxy that HTTP_PROXY, HTTPS_PROXY and NO_PROXY give ``url``.
-
-    The proxy is the one aiohttp's trust_env would use, without its ~/.netrc
-    lookup for the source's own host.
-    """
-    try:
-        proxy, proxy_auth = get_env_proxy_for_url(URL(url))
-    except LookupError:
-        return {}
-    return {"proxy": proxy, "proxy_auth": proxy_auth}
 
 
 def _without(text: str, url: str, token: str | None) -> str:

@@ -1,12 +1,15 @@
+import asyncio
 import codecs
 import json
 import re
 import ssl
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Mapping  # noqa: TC003  # module_annotations_test evaluates annotations
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import aiohttp
 import httpx
+from aiohttp.helpers import get_env_proxy_for_url
 from yarl import URL
 
 if TYPE_CHECKING:
@@ -178,6 +181,13 @@ _HEADER_COOKIE_RE = re.compile(
 #: A ``Bearer``/``Basic`` credential anywhere in free text.
 _AUTH_SCHEME_RE = re.compile(
     r"(?P<prefix>\b(?:bearer|basic)\s+)(?P<token>[A-Za-z0-9][A-Za-z0-9\-._~+/]*=*)",
+    re.IGNORECASE,
+)
+
+#: The value of an XML element in which Amazon S3's SignatureDoesNotMatch error echoes the
+#: request's credentials: its signature, which is a pre-signed URL's own, and its access key ID.
+_XML_CREDENTIAL_RE = re.compile(
+    r"(?P<open><(?P<name>SignatureProvided|AWSAccessKeyId)>)[^<]*(?=</(?P=name)>)",
     re.IGNORECASE,
 )
 
@@ -381,10 +391,12 @@ def redact_sensitive_text(text: str, url: str = "") -> str:
     Proxy-Authorization header values - as rendered in dict and multidict
     reprs (``'Authorization': '...'``), JSON (``"Authorization": "..."``) and
     header form (``Authorization: ...``) - the values of the other headers that
-    carry a credential (``X-Api-Key``, ``Cookie``) in the same forms, and
-    ``Bearer``/``Basic`` credentials wherever they appear. Matching is
-    case-insensitive and the result is idempotent. A known ``url`` is redacted
-    as a whole first, as in ``redact_url_in_text``.
+    carry a credential (``X-Api-Key``, ``Cookie``) in the same forms,
+    ``Bearer``/``Basic`` credentials wherever they appear, and the signature and
+    access key ID that an Amazon S3 error echoes (``<SignatureProvided>``,
+    ``<AWSAccessKeyId>``). Matching is case-insensitive and the result is
+    idempotent. A known ``url`` is redacted as a whole first, as in
+    ``redact_url_in_text``.
 
     Never raises: this runs on every log record, so a non-string input is
     returned unchanged rather than breaking logging.
@@ -400,6 +412,7 @@ def redact_sensitive_text(text: str, url: str = "") -> str:
     scrubbed = _HEADER_AUTH_RE.sub(lambda m: f"{m.group('prefix')}***", scrubbed)
     scrubbed = _HEADER_COOKIE_RE.sub(lambda m: f"{m.group('prefix')}***", scrubbed)
     scrubbed = _HEADER_CREDENTIAL_RE.sub(_mask_auth_scheme_token, scrubbed)
+    scrubbed = _XML_CREDENTIAL_RE.sub(lambda m: f"{m.group('open')}***", scrubbed)
     return _AUTH_SCHEME_RE.sub(_mask_auth_scheme_token, scrubbed)
 
 
@@ -415,6 +428,68 @@ def is_http_error_response(
     )
 
     return status >= _FIRST_ERROR_STATUS
+
+
+#: The schemes of the URLs whose requests aiohttp sends through a proxy's CONNECT tunnel.
+_TUNNELED_SCHEMES = frozenset({"https", "wss"})
+
+
+class ProxyOptions(TypedDict):
+    """The headers and proxy options of an aiohttp request, from ``env_proxy_options``."""
+
+    headers: dict[str, str]
+    proxy: URL | None
+    proxy_headers: dict[str, str] | None
+
+
+async def env_proxy_options(url: str | URL, headers: Mapping[str, str]) -> ProxyOptions:
+    """The headers and proxy options of a request to ``url`` through the environment's proxy.
+
+    For an aiohttp session without ``trust_env``. The proxy is the one HTTP_PROXY, HTTPS_PROXY
+    and NO_PROXY give ``url``, and its credentials are those ``trust_env`` would use: from the
+    proxy's URL, else from ``~/.netrc`` (or the file ``NETRC`` names) for the proxy's host.
+    Unlike ``trust_env``, nothing is read from ``~/.netrc`` for ``url``'s own host. The lookup
+    reads that file, so it runs in a thread, as aiohttp runs it. A ``url`` that is not a URL
+    is given no proxy, and aiohttp refuses it with its own InvalidURL, as it does without one.
+
+    The proxy's URL is given without its credentials: aiohttp shows that URL in some errors,
+    such as the ClientHttpProxyError of a CONNECT the proxy refuses. They go in a
+    Proxy-Authorization header instead, where aiohttp sends it to the proxy: in
+    ``proxy_headers``, sent with the CONNECT of an https request, or, for an http request,
+    which goes to the proxy whole, in the request's own headers, in place of any it has.
+    aiohttp 3.14 deprecates its ``proxy_auth`` parameter.
+
+    The options are those of ``url`` only, unlike ``trust_env``, which looks the proxy up for
+    each URL. aiohttp sends each redirect it follows through the proxy it was given, whatever
+    the redirect's URL, and drops the Proxy-Authorization of an http request at a redirect to
+    another origin, so that a proxy that asks for credentials refuses that request. A request
+    that may be redirected to another host follows its redirects itself, with
+    ``allow_redirects=False``, and takes the options of each URL.
+
+    Args:
+        url: The URL requested.
+        headers: The request's own headers.
+
+    Returns:
+        The request's headers; the proxy's URL, None when ``url`` goes to its host directly;
+        and the headers of the CONNECT, None when there is none or the proxy has no credentials.
+    """
+    direct: ProxyOptions = {"headers": dict(headers), "proxy": None, "proxy_headers": None}
+    try:
+        target = URL(url)
+    except ValueError:
+        return direct
+    try:
+        proxy, credentials = await asyncio.to_thread(get_env_proxy_for_url, target)
+    except LookupError:
+        return direct
+    if credentials is None:
+        return {"headers": dict(headers), "proxy": proxy, "proxy_headers": None}
+    authorization = {"Proxy-Authorization": credentials.encode()}
+    if target.scheme in _TUNNELED_SCHEMES:
+        return {"headers": dict(headers), "proxy": proxy, "proxy_headers": authorization}
+    own = {name: value for name, value in headers.items() if name.lower() != "proxy-authorization"}
+    return {"headers": own | authorization, "proxy": proxy, "proxy_headers": None}
 
 
 # aiohttp's test for a JSON content type (ClientResponse.json)

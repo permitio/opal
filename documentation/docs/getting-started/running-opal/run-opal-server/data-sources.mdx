@@ -75,6 +75,39 @@ export OPAL_DATA_CONFIG_SOURCES='{"config": {"entries": [{"url": "https://api.pe
 
 Please be advised, this will not work so great in docker-compose. Docker compose does not know how to deal with env vars that contain spaces, and it treats single quotes (i.e: `''`) as part of the value. But with `docker run` you should be fine.
 
+#### Skipping unchanged data (conditional requests)
+
+_Added in OPAL v0.10.1_
+
+An entry with a `periodic_update_interval` is fetched in full at every interval, and so is an entry that a data update names again. If its source sends an `ETag` or `Last-Modified` header, you can have the client skip data that did not change, by setting `conditional_requests` in the entry's `config`. It is off by default, and each entry turns it on for itself:
+
+```json
+{
+    "url": "https://api.example.com/roles",
+    "topics": ["policy_data"],
+    "dst_path": "/roles",
+    "config": {
+        "conditional_requests": true
+    }
+}
+```
+
+The client then sends the validators of its last fetch (`If-None-Match`, `If-Modified-Since`). When the source answers `304 Not Modified`, the client keeps the data the policy store has and writes nothing. The entry's update report has `not_modified: true`, with `fetched` and `saved` true and the `hash` of the data saved before, and the transaction counts as a success.
+
+- Only a `GET` whose data is processed (`process_data`, the default) is conditional. The setting does nothing for other entries.
+- The setting is read by the client: an OPAL server of any version passes it on, and clients before v0.10.1 ignore it and fetch in full. With the setting off, the client sends the same requests as before, and the server and the update reports see the same messages.
+- The client keeps the validators in memory, and forgets them, so that the next fetch is a full one:
+  - when a fetch or a save of the entry fails;
+  - when another update writes to the same path, or to a path above or below it;
+  - when it loads all its data sources again: at start, on a reconnect, when an inline engine restarts, when it refills an OPA that restarted ([OPAL_POLICY_STORE_REHYDRATION_ENABLED](/getting-started/configuration#opal_policy_store_rehydration_enabled)), and on `POST /data-updater/trigger`. Those loads are full fetches.
+- The client saves the entries of data updates in the order the updates came. While an older entry that writes the same data is not saved yet, the entry is fetched in full, as its data may have to go into what the older entry writes. And when the data of a later update, saved first, goes into what the entry writes, the client keeps no validators for it: the store then holds more than the source's data.
+- The entries of one url share validators only when they have the same `dst_path`, `save_method` and `config`: a `PUT` and a `PATCH` from one url do not.
+- Before it trusts a `304`, the client compares OPA's instance id (`labels.id` from `GET /v1/config`, a new id for each OPA process) with the one it read before it saved the data, and fetches in full when they differ or the id cannot be read. This covers an external OPA that restarted empty. When the id differs, the client forgets the validators of every entry saved before the restart. With `--authorization=basic`, the `system.authz` policy must allow `GET /v1/config` for the client's token, or the client fetches in full every time and logs a warning once. A store that has no instance id, such as Cedar, is asked for the data at `dst_path` instead (only the data root, for Cedar), and a source whose data is empty there is always fetched in full.
+- Data that the client's data updates did not write, such as the data files of the policy bundle, is not noticed when it lands on the same path.
+- The client keeps a `Last-Modified` only when the response's `Date` is at least one second later. Within that second the data could change again under the same `Last-Modified`, and a `304` would hide the change, so a fetch made in the second the data changed is followed by a full one. The client also ignores an `ETag` or `Last-Modified` that is empty or has other than ASCII characters.
+- A redirect to another origin drops the conditional headers, as it drops the entry's other headers, so such a source never answers `304`.
+- [OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS](/getting-started/configuration#opal_data_updater_conditional_fetch_max_age_seconds) has the client fetch in full once its last full fetch of the entry is that many seconds old.
+
 #### Delegating the sources config to an API server
 
 For more dynamic cases where you'd need different clients to load different sets of data at different times,

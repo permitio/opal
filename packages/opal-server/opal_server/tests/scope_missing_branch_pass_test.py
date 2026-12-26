@@ -9,8 +9,8 @@ record of that fetch, so each scope of a clone whose remote lacks its branch
 fetched the clone again: N such scopes cost N fetches in every pass, and one
 "Did not find target branch" ERROR each. Phase 1 of a pass already fetches
 every clone, so a scope whose branch is missing no longer fetches its clone
-again once the clone was fetched after the pass started, and the ERROR is
-logged once per branch per pass.
+again once the clone was fetched after the pass started, and the branch is
+reported once per branch per pass (an ERROR the first time, DEBUG after it).
 
 Phase 2 ran each scope as its own task under the SCOPES_GIT_MAX_WORKERS
 semaphore, and a task takes its slot before it waits for its clone's lock. A
@@ -228,16 +228,18 @@ def _service(
     return _service_on(tmp_path, _Scopes(scopes), pubsub if pubsub is not None else _PubSub())
 
 
-def _missing_branch_errors(records: list[dict[str, Any]]) -> collections.Counter[str]:
-    """The missing-branch ERROR lines logged, counted by branch.
+def _missing_branch_errors(
+    records: list[dict[str, Any]], level: str = "ERROR"
+) -> collections.Counter[str]:
+    """The missing-branch lines logged at ``level``, counted by branch.
 
-    The missing-branch ERROR lines logged, counted by branch (each line ends in
-    the source's URL, in parentheses).
+    The missing-branch lines logged at ``level``, counted by branch (each
+    line ends in the source's URL, in parentheses).
     """
     return collections.Counter(
         r["message"][len(_MISSING) :].split(" (", 1)[0]
         for r in records
-        if r["level"].name == "ERROR" and r["message"].startswith(_MISSING)
+        if r["level"].name == level and r["message"].startswith(_MISSING)
     )
 
 
@@ -487,9 +489,16 @@ async def test_a_burst_for_a_missing_branch_costs_one_fetch(
 
 @pytest.mark.asyncio
 async def test_a_pass_logs_a_missing_branch_once_however_many_scopes_name_it(
-    tmp_path: Path,
+    tmp_path: Path, emitted: list[tuple[str, dict[str, str] | None]]
 ) -> None:
-    """Once per branch and per pass: the next pass logs it again."""
+    """Once per branch and per pass, counted each time; an ERROR in the first pass only.
+
+    The next pass reports it at DEBUG. A pass that finds the branch on the
+    remote again logs that once, at INFO.
+
+    Mutation: dropping the per-pass check counts and logs it once per scope;
+    logging every pass's report at ERROR gives the second pass two ERROR lines.
+    """
     origin = _origin(tmp_path / "origin")
     scopes = [_scope("s-main", origin)]
     scopes += [_scope(f"x{i}", origin, "gone-x") for i in range(3)]
@@ -497,10 +506,23 @@ async def test_a_pass_logs_a_missing_branch_once_however_many_scopes_name_it(
     svc = _service(tmp_path, scopes)
     await svc.sync_scope(scope_id="s-main")
 
-    for _ in range(2):
-        with capture_records() as logs:
-            await svc.sync_scopes()
-        assert _missing_branch_errors(logs.emitted) == {"gone-x": 1, "gone-y": 1}
+    with capture_records() as first:
+        await svc.sync_scopes()
+    with capture_records() as second:
+        await svc.sync_scopes()
+    origin.create_head("gone-x")
+    with capture_records() as third:
+        await svc.sync_scopes()
+
+    assert _missing_branch_errors(first.emitted) == {"gone-x": 1, "gone-y": 1}
+    assert _missing_branch_errors(second.emitted) == {}
+    assert _missing_branch_errors(second.emitted, "DEBUG") == {"gone-x": 1, "gone-y": 1}
+    assert _missing_branch_errors(third.emitted, "DEBUG") == {"gone-y": 1}
+    assert [r["message"] for r in third.emitted if r["message"].startswith("Found target")] == [
+        f"Found target branch on remote again: gone-x ({_working_tree(origin)})"
+    ]
+    counted = [metric for metric, _ in emitted if metric == "opal_server.scopes.missing_branches"]
+    assert len(counted) == 5
 
 
 @pytest.mark.asyncio
@@ -835,7 +857,8 @@ async def test_a_task_that_outlives_its_pass_is_no_longer_in_it() -> None:
     over.
 
     Mutation: not marking the pass ended gives the task the pass's start, and
-    its second missing-branch report is dropped as a repeat.
+    its second missing-branch report is dropped as a repeat. Outside a pass
+    both are logged: an ERROR, then DEBUG for the same branch.
     """
     source = GitPolicyScopeSource(
         source_type="git", url="https://git/a.git", branch="gone", auth=NoAuthData()
@@ -857,7 +880,8 @@ async def test_a_task_that_outlives_its_pass_is_no_longer_in_it() -> None:
         started = await task
 
     assert started is None
-    assert _missing_branch_errors(logs.emitted) == {"gone": 2}
+    assert _missing_branch_errors(logs.emitted) == {"gone": 1}
+    assert _missing_branch_errors(logs.emitted, "DEBUG") == {"gone": 1}
 
 
 def test_a_fetch_that_started_when_the_pass_did_is_not_one_of_the_pass() -> None:

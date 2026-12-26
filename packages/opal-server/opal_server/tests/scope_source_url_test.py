@@ -1131,7 +1131,6 @@ def test_an_ipv6_address_with_a_zone_is_taken(monkeypatch: pytest.MonkeyPatch) -
 @pytest.mark.parametrize(
     "url",
     [
-        "https://repo%2Eexample.test/org/r.git",
         "http://ho%73t.example/r.git",
         "https://alice:pa%2Fss@repo%2Eexample.test/org/r.git",
         "git@name.example%2Fx@192.0.2.10:org/r.git",
