@@ -993,6 +993,9 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                     **options,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
+                    if opa_response.status == status.HTTP_404_NOT_FOUND:
+                        return None
+                    await _refuse_other_statuses(opa_response, [status.HTTP_200_OK])
                     result = await opa_response.json()
                     # OPA's reply carries the module's text in result.raw
                     return cast("str | None", result.get("result", {}).get("raw", None))

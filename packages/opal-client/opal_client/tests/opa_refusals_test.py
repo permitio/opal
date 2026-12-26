@@ -83,6 +83,7 @@ def _commit_of_a_data_file() -> PolicyBundle:
 #: Each call of the client to OPA whose answer it checks.
 CALLS: dict[str, Callable[[OpaClient], Awaitable[object]]] = {
     "set_policy": lambda store: store.set_policy("app.rego", "package app"),
+    "get_policy": lambda store: store.get_policy("app.rego"),
     "delete_policy": lambda store: store.delete_policy("app.rego"),
     "get_policies": lambda store: store.get_policies(),
     "set_policy_data": lambda store: store.set_policy_data({"bob": "viewer"}, path="/users"),
@@ -97,6 +98,7 @@ CALLS: dict[str, Callable[[OpaClient], Awaitable[object]]] = {
 #: another one needs, or there is no such module or data.
 _ANSWERS = {
     ("set_policy", 400),
+    ("get_policy", 404),
     ("delete_policy", 400),
     ("delete_policy", 404),
     ("delete_policy_data", 404),
