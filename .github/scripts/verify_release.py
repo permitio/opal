@@ -503,6 +503,8 @@ def check_packages(
                 f"verify-release: version {version}: PyPI does not have every file of {project}"
                 f" yet ({len(found.pending)} pending); checking again in {pause:.3g} s\n"
             )
+            # A pipe, as the runner's log is, holds the line in Python's buffer until it is flushed.
+            sys.stdout.flush()
             time.sleep(pause)
             found = check_package(project, version, built, publisher)
         problems += found.final + found.pending

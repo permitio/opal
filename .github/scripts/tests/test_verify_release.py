@@ -45,7 +45,8 @@ cat -- "$FAKE_DIR/inspect.json"
 # writes the body to --output's file, or else to stdout, then --write-out with %{http_code} filled
 # in. A <key>.retried file is an answer curl retried before that one: as real curl does, it leaves
 # the retried body on stdout, which it cannot take back, but not in an --output file, which it
-# truncates before the next try.
+# truncates before the next try. With FAKE_PRINTED, the file the script's stdout goes to, each call
+# first copies what the script has printed so far to FAKE_DIR/printed-at-last-read.
 FAKE_CURL = r"""set -euo pipefail
 url=${*: -1}
 output=
@@ -58,6 +59,7 @@ while (($#)); do
   shift
 done
 printf '%s\n' "$url" >>"$FAKE_DIR/curl.log"
+[[ -z ${FAKE_PRINTED:-} ]] || cp -- "$FAKE_PRINTED" "$FAKE_DIR/printed-at-last-read"
 [[ -z ${FAKE_CURL_FAILS:-} ]] || { echo "curl: (6) Could not resolve host" >&2; exit 6; }
 [[ -z ${FAKE_CURL_NO_STATUS:-} ]] || { printf 'body only'; exit 0; }
 key=$(printf '%s' "$url" | shasum -a 256 | cut -d' ' -f1)
@@ -82,6 +84,10 @@ else
 fi
 printf '%s' "${format//'%{http_code}'/$status}"
 """
+
+# Runs the command it is given with its stdout going to the file FAKE_PRINTED names.
+PRINT_TO_FILE = "print-to-file.sh"
+PRINT_TO_FILE_BODY = '#!/usr/bin/env bash\nexec "$@" >"$FAKE_PRINTED"\n'
 
 
 def provenance(
@@ -166,6 +172,7 @@ class Verify:
         self.built = tmp_path / "built"
         (self.dir / "urls").mkdir(parents=True)
         repo.copy(SCRIPT)
+        repo.write(PRINT_TO_FILE, PRINT_TO_FILE_BODY, executable=True)
         repo.stub("docker", FAKE_DOCKER)
         repo.stub("curl", FAKE_CURL)
         self.image(
@@ -241,8 +248,12 @@ class Verify:
         return path
 
     def run(self, *args: str, path: str | None = None, **env: str) -> ScriptRun:
+        """Run the script; with FAKE_PRINTED set, its stdout goes to that file, not to a pipe."""
+        script = SCRIPT
+        if "FAKE_PRINTED" in env:
+            script, args = PRINT_TO_FILE, (SCRIPT, *args)
         return self.repo.run(
-            SCRIPT,
+            script,
             *args,
             env={"FAKE_DIR": str(self.dir), **env},
             path=path,
@@ -895,6 +906,24 @@ def test_a_project_pypi_does_not_have_in_full_yet_passes_once_it_does(
     assert result.stdout.splitlines()[-1] == "verify-release: version 0.10.0: PASS"
     assert result.stdout.count("PyPI does not have every file of opal-common yet") == 2
     assert verify.logged("curl.log").count(RELEASE_JSON) == 3
+
+
+def test_a_line_of_the_wait_reaches_the_log_before_the_next_read(verify: Verify) -> None:
+    """The step's log shows the wait while it lasts, not only once the script exits.
+
+    Python buffers what it prints to a pipe or a file, as the runner's log is; the fake curl's
+    copy at the last read shows what had left the script by then.
+    """
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+    verify.first(RELEASE_JSON, (404, "Not Found"))
+    printed = verify.dir / "printed"
+
+    result = verify.run_packages("opal-common", wait=WAIT, FAKE_PRINTED=str(printed))
+
+    assert result.returncode == 0, result.output + printed.read_text()
+    seen = (verify.dir / "printed-at-last-read").read_text()
+    assert "PyPI does not have every file of opal-common yet" in seen
+    assert printed.read_text().splitlines()[-1] == "verify-release: version 0.10.0: PASS"
 
 
 def test_a_file_pypi_still_does_not_have_when_the_wait_is_over_fails(verify: Verify) -> None:
