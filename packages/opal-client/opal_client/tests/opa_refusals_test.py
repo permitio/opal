@@ -1,9 +1,10 @@
 """Which calls opal-client makes to OPA again.
 
-A call that OPA refuses (a 4xx status but 401, 408, 425 and 429) is made once: OPA would refuse it
-again, as it does bad data or a policy that does not compile. One that did not reach OPA, that it
-could not serve then, or that it answered with 401 is made again, as OPAL_POLICY_STORE_CONN_RETRY
-says: the next attempt takes a new OAuth token if the old one has expired meanwhile.
+A call that OPA refuses (a 4xx status but 408, 425 and 429) is made once: OPA would refuse it
+again, as it does bad data or a policy that does not compile. So is a 401, unless the client sends
+OPA an OAuth token: the next attempt takes a new one if the old one has expired meanwhile. A call
+that did not reach OPA, or that it could not serve then, is made again, as
+OPAL_POLICY_STORE_CONN_RETRY says.
 """
 
 import asyncio
@@ -15,23 +16,34 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opal_client.config import opal_client_config
 from opal_client.policy_store.opa_client import OpaClient
+from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_common.http_utils import UnexpectedStatusError
 from opal_common.schemas.policy import DataModule, PolicyBundle
 from tenacity import RetryError
 
+#: The path at which the stand-in gives OAuth tokens.
+TOKEN_PATH = "/token"
+
 
 class _Opa:
-    """Answers every request with ``status``, and records them."""
+    """Answers every request with ``status``, and records them.
+
+    It also stands in for the OAuth server, whose tokens are valid for an hour.
+    """
 
     def __init__(self) -> None:
         self.status = 400
         self.requests: list[str] = []
         app = web.Application()
+        app.router.add_post(TOKEN_PATH, self._token)
         app.router.add_route("*", "/{path:.*}", self._answer)
         self.server = TestServer(app)
 
     def url(self) -> str:
         return str(self.server.make_url("")).rstrip("/")
+
+    async def _token(self, _request: web.Request) -> web.Response:
+        return web.json_response({"access_token": "oauth-token", "expires_in": 3600})
 
     async def _answer(self, request: web.Request) -> web.Response:
         self.requests.append(f"{request.method} {request.path}")
@@ -113,17 +125,59 @@ async def test_a_call_that_opa_refuses_is_made_once(opa: _Opa, call: str, status
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("call", CALLS)
-@pytest.mark.parametrize("status", [401, 503])
 @pytest.mark.usefixtures("no_waits")
-async def test_a_call_that_opa_cannot_serve_now_is_made_again(
-    opa: _Opa, call: str, status: int
-) -> None:
-    opa.status = status
+async def test_a_call_that_opa_cannot_serve_now_is_made_again(opa: _Opa, call: str) -> None:
+    opa.status = 503
 
     with pytest.raises(RetryError) as failed:
         await CALLS[call](OpaClient(opa.url()))
 
     last = failed.value.last_attempt.exception()
     assert isinstance(last, UnexpectedStatusError)
-    assert last.status == status
+    assert last.status == 503
     assert len(opa.requests) == opal_client_config.POLICY_STORE_CONN_RETRY.attempts
+
+
+def _client_with_oauth(opa: _Opa) -> OpaClient:
+    return OpaClient(
+        opa.url(),
+        auth_type=PolicyStoreAuth.OAUTH,
+        oauth_client_id="client",
+        oauth_client_secret="secret",
+        oauth_server=f"{opa.url()}{TOKEN_PATH}",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_waits")
+async def test_a_401_to_an_oauth_token_is_made_again(opa: _Opa) -> None:
+    opa.status = 401
+
+    with pytest.raises(RetryError) as failed:
+        await CALLS["set_policy_data"](_client_with_oauth(opa))
+
+    last = failed.value.last_attempt.exception()
+    assert isinstance(last, UnexpectedStatusError)
+    assert last.status == 401
+    assert len(opa.requests) == opal_client_config.POLICY_STORE_CONN_RETRY.attempts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("auth_type", "token"),
+    [(PolicyStoreAuth.NONE, None), (PolicyStoreAuth.TOKEN, "static-token")],
+    ids=["no-credentials", "static-token"],
+)
+@pytest.mark.usefixtures("no_waits")
+async def test_a_401_to_credentials_that_do_not_change_is_made_once(
+    opa: _Opa, auth_type: PolicyStoreAuth, token: str | None
+) -> None:
+    """The next attempt would send them again."""
+    opa.status = 401
+    client = OpaClient(opa.url(), auth_type=auth_type, opa_auth_token=token)
+
+    with pytest.raises(UnexpectedStatusError) as refused:
+        await CALLS["set_policy_data"](client)
+
+    assert refused.value.status == 401
+    assert len(opa.requests) == 1

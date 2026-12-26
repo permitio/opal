@@ -10,7 +10,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_client.policy_store.opa_client import OpaClient
-from tenacity import RetryError
+from opal_common.http_utils import UnexpectedStatusError
 
 
 async def _policies(_request: web.Request) -> web.Response:
@@ -61,6 +61,6 @@ async def test_policies_that_opa_does_not_give_are_not_taken_for_none(tmp_path: 
         aiofiles.open(tmp_path / "backup.json", "w") as backup,
     ):
         client = OpaClient(str(server.make_url("")).rstrip("/"), cache_policy_data=True)
-        with pytest.raises(RetryError) as refused:
+        with pytest.raises(UnexpectedStatusError) as refused:
             await client.full_export(backup)
-    assert "401" in str(refused.value.last_attempt.exception())
+    assert refused.value.status == 401

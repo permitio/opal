@@ -63,11 +63,11 @@ from opal_common.synchronization.hierarchical_lock import HierarchicalLock
 from pydantic import (
     BaseModel,  # noqa: TC002  # store method annotations are evaluated at runtime
 )
-from tenacity import retry, retry_if_exception
+from tenacity import retry, retry_base, retry_if_exception
 
 if TYPE_CHECKING:
     from opal_client.utils import SslContextKwargs
-    from tenacity.retry import retry_base
+    from tenacity import RetryCallState
     from tenacity.stop import stop_base
     from tenacity.wait import wait_base
 
@@ -88,25 +88,37 @@ class OAuthTokenError(Exception):
     """
 
 
-def _opa_may_recover(error: BaseException) -> bool:
-    """Whether a call to OPA, or to the OAuth server for it, that failed may succeed if made again.
+class _RefusedOAuthToken(retry_base):
+    """Makes a call of an ``OpaClient`` again when OPA answered 401 to the OAuth token it sent.
 
-    When ``store_may_recover`` says so, and when OPA answered 401: the next attempt takes a new
-    OAuth token if the old one has expired meanwhile. Any other refusal would come again.
+    The next attempt takes a new token if the old one has expired meanwhile. A static token, a
+    client certificate or no credentials at all would be refused again.
     """
-    return store_may_recover(error) or (
-        isinstance(error, UnexpectedStatusError) and error.status == status.HTTP_401_UNAUTHORIZED
-    )
+
+    @override
+    def __call__(self, retry_state: RetryCallState) -> bool:
+        outcome = retry_state.outcome
+        if outcome is None or not outcome.failed:
+            return False
+        error = outcome.exception()
+        client: object = retry_state.args[0] if retry_state.args else None
+        return (
+            isinstance(error, UnexpectedStatusError)
+            and error.status == status.HTTP_401_UNAUTHORIZED
+            and isinstance(client, OpaClient)
+            and client._auth_type == PolicyStoreAuth.OAUTH  # noqa: SLF001  # its own calls' retry
+        )
 
 
 #: The attempts of OPAL_POLICY_STORE_CONN_RETRY, for a call that did not reach OPA (or the OAuth
-#: server) or that it could not serve then, and for OPA's 401. One that it refused (any other 4xx
-#: status but 408, 425 and 429), or that failed in the client, would fail again, so it is made once.
+#: server) or that it could not serve then, and for OPA's 401 to an OAuth token. One that it
+#: refused (any other 4xx status but 408, 425 and 429), or that failed in the client, would fail
+#: again, so it is made once.
 _CONN_RETRY = opal_client_config.POLICY_STORE_CONN_RETRY.toTenacityConfig()
 RETRY_CONFIG: _RetryConfig = {
     "wait": _CONN_RETRY["wait"],
     "stop": _CONN_RETRY["stop"],
-    "retry": retry_if_exception(_opa_may_recover),
+    "retry": retry_if_exception(store_may_recover) | _RefusedOAuthToken(),
 }
 
 
