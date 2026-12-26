@@ -1100,7 +1100,7 @@ The most topics one `/ws` subscribe, unsubscribe or publish call may name, dupli
 
 Default: `10000`
 
-The most topics one `/ws` peer may be subscribed to at once, over all its subscribe calls; topics it is subscribed to already do not count twice. A subscribe that would take it past this is refused like one past `OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE`. The server keeps a topic only while someone is subscribed to it, so a peer's topics take no memory once it unsubscribes or disconnects. Applies with authentication on or off. `0` sets no limit.
+The most topics one `/ws` peer may be subscribed to at once, over all its subscribe calls; topics it is subscribed to already do not count twice. A subscribe that would take it past this, or a publish that names more topics than this, is refused like one past `OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE`. The server keeps a topic only while someone is subscribed to it, so a peer's topics take no memory once it unsubscribes or disconnects. Applies with authentication on or off. `0` sets no limit.
 
 #### OPAL_PUBLISHER_ENABLED
 

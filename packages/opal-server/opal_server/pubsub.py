@@ -720,12 +720,12 @@ class _PeerRpcMethods(RpcEventServerMethods):
     Every call's topics must be a list of strings, none longer than
     ``OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH``, and one call may name at most
     ``OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE``; a subscribe may not take the peer past
-    ``OPAL_PUBSUB_CLIENT_MAX_TOPICS``. These apply with authentication on or off, and run before
-    the library's own checks, so that the line and the reason name the setting. Then the token's
-    rules apply: which topics it may subscribe and publish to, and how much data it may publish
-    (``max_publish_bytes``, None for no limit). With authentication off these rules check
-    nothing, as ``require_peer_type`` checks nothing. The library runs the notifier's channel
-    restrictions.
+    ``OPAL_PUBSUB_CLIENT_MAX_TOPICS``, and a publish may name no more topics than that. These
+    apply with authentication on or off, and run before the library's own checks, so that the
+    line and the reason name the setting. Then the token's rules apply: which topics it may
+    subscribe and publish to, and how much data it may publish (``max_publish_bytes``, None for
+    no limit). With authentication off these rules check nothing, as ``require_peer_type``
+    checks nothing. The library runs the notifier's channel restrictions.
 
     A refused call raises ``RpcRefusedError``: the library closes the peer's connection with
     code 1008 and the reason.
@@ -763,8 +763,9 @@ class _PeerRpcMethods(RpcEventServerMethods):
 
         Args:
             topics: The topics, as the peer sent them.
-            call: "subscribe", "unsubscribe" or "publish"; only a subscribe is held to the
-                topics a peer may hold.
+            call: "subscribe", "unsubscribe" or "publish". A subscribe is held to the topics
+                a peer may hold, and a publish may name no more than that, as the library
+                holds it; an unsubscribe is held to neither.
 
         Raises:
             RpcRefusedError: the topics are malformed or past a limit.
@@ -782,6 +783,15 @@ class _PeerRpcMethods(RpcEventServerMethods):
                 setting="OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE",
             )
         held = limits.max_topics
+        if call == "publish" and held is not None and len(names) > held:
+            # The library's publish refuses it too, with neither OPAL's line nor the setting.
+            _refuse_topics(
+                call,
+                len(names),
+                what=f"one {call} may name",
+                limit=held,
+                setting="OPAL_PUBSUB_CLIENT_MAX_TOPICS",
+            )
         if call == "subscribe" and held is not None and len(names) > held:
             # The library refuses such a call before it counts what the peer holds
             # (_PeerNotifier._limit_held).
