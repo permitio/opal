@@ -38,8 +38,8 @@ def warn_on_unescaped_percent_in_uri(uri: str) -> None:
     """Log a warning, without the password, when the URI's password looks wrongly escaped.
 
     Warns when ``uri``'s password decodes to a control character. A Redis password that holds
-    a ``%`` gets a warning too: OPAL 0.10.0 sent it to Redis as written, and since 0.10.1 it
-    is percent-decoded again, as for every backbone and as before 0.10.
+    a ``%`` gets a warning too: since 0.10.1 it is percent-decoded, as for Postgres, while
+    OPAL 0.10.0 and the releases before it sent it to Redis as written.
 
     Args:
         uri: The broadcast URI to check.
@@ -52,8 +52,8 @@ def warn_on_unescaped_percent_in_uri(uri: str) -> None:
         if password is not None and "%" in password:
             logger.warning(
                 "The Redis password in OPAL_BROADCAST_URI holds a %: it is percent-decoded "
-                "(as before OPAL 0.10, and unlike 0.10.0, which sent it as written). Write a "
-                "% in the password as %25 (urllib.parse.quote does it)."
+                "(OPAL 0.10.0 and earlier sent it as written). Write a % in the password as "
+                "%25 (urllib.parse.quote does it)."
             )
             return
     if not password_decodes_to_control_characters(uri):
