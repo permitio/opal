@@ -5,7 +5,8 @@ the policy store and reports the entry saved and not modified. It fetches in ful
 validators, after a failed fetch or write, once the store restarted, once another update wrote
 over the entry's data, after a reload of all data sources, and after the max age. With the
 setting off, the requests and the writes are the same as before. A data fetcher of the caller's
-that overrides handle_url sees the conditional fetches too.
+that overrides handle_url sees the conditional fetches too, and fetches in full, with a warning,
+when its handle_url takes no validators.
 
 It also holds with the rest of the updater: entries are saved in the order their updates came,
 the large-data warning is logged before each save and not for a 304, and a refill of a store
@@ -648,6 +649,78 @@ async def test_an_override_of_handle_url_sees_the_conditional_fetch(source: Sour
     assert (second.fetched, second.saved, second.not_modified) == (True, True, True)
     assert second.hash == first.hash
     assert updater.store.writes == [("/users", source.body)]
+
+
+class _DelegatingFetcher(DataFetcher):
+    """A caller's own data fetcher, written before validators, that passes each fetch on."""
+
+    @override
+    async def handle_url(  # ty: ignore[incompatible-method-override]  # written before validators
+        self,
+        url: str | None,
+        config: FetcherConfig | dict[str, Any] | None = None,
+        data: JsonableValue | None = None,
+    ) -> JsonableValue | ValidatedData | NotModified | None:
+        return await super().handle_url(url, config, data)
+
+
+class _KeywordsFetcher(DataFetcher):
+    """A caller's own data fetcher that passes each fetch on with whatever keywords it has."""
+
+    @override
+    async def handle_url(
+        self,
+        url: str | None,
+        config: FetcherConfig | dict[str, Any] | None = None,
+        data: JsonableValue | None = None,
+        **kwargs: Any,
+    ) -> JsonableValue | ValidatedData | NotModified | None:
+        return await super().handle_url(url, config, data, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_an_override_without_validators_that_passes_each_fetch_on_fetches_in_full(
+    source: Source,
+) -> None:
+    """The fetch it passes on brings the source's ETag, but it cannot take validators.
+
+    Every update is saved, and one warning names the fetcher and what it needs.
+    """
+    fetcher = _DelegatingFetcher()
+    updater = _Updater(Store(instance_id="opa-1"), data_fetcher=fetcher)
+    await fetcher.start()
+    try:
+        with capture_logs() as logs:
+            reports = [await updater.update(_entry(source.url)) for _ in range(3)]
+    finally:
+        await updater.stop()
+
+    assert source.requests == [None, None, None]
+    assert all(report.saved and not report.not_modified for report in reports)
+    assert len(updater.store.writes) == 3
+    assert not [line for line in logs.text if "| ERROR" in line]
+    [warning] = [line for line in logs.text if "| WARNING" in line and "handle_url" in line]
+    assert "_DelegatingFetcher" in warning
+    assert "pass it on to super().handle_url()" in warning
+
+
+@pytest.mark.asyncio
+async def test_an_override_that_passes_its_keywords_on_makes_conditional_fetches(
+    source: Source,
+) -> None:
+    fetcher = _KeywordsFetcher()
+    updater = _Updater(Store(instance_id="opa-1"), data_fetcher=fetcher)
+    await fetcher.start()
+    try:
+        with capture_logs() as logs:
+            await updater.update(_entry(source.url))
+            second = await updater.update(_entry(source.url))
+    finally:
+        await updater.stop()
+
+    assert source.requests == [None, source.etag]
+    assert second.not_modified
+    assert not [line for line in logs.text if "| WARNING" in line and "handle_url" in line]
 
 
 @pytest.mark.asyncio

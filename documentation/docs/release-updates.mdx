@@ -268,7 +268,8 @@ refused source and a failure on the server's own side.
   source entry, and passes `validators` only for the entries with `conditional_requests` on, so a
   `DataFetcher` of your own that overrides `handle_url()` without the argument is called as
   before for every other entry. To use `conditional_requests` with such an override, accept
-  `validators`, pass it on to `super().handle_url()`, and return what that returns.
+  `validators`, pass it on to `super().handle_url()`, and return what that returns. Until then
+  the client fetches those entries in full, and logs one WARNING that names the class.
 
 #### Package attestations
 

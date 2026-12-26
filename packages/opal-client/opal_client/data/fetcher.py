@@ -82,9 +82,10 @@ class DataFetcher:
         """Returns ``data`` when the update has it inline, or fetches it from ``url``.
 
         The data updater calls this for every fetch of a data source entry, so a subclass that
-        overrides it sees each one. It passes ``validators`` only for a conditional fetch: an
-        override that is used for entries with conditional requests must take them and pass
-        them on.
+        overrides it sees each one. It passes ``validators`` only for a conditional fetch, and
+        only to an override that takes them, by name or with ``**kwargs``: such an override must
+        pass them on. Another override gets none, and the entries with conditional requests are
+        then fetched in full, with a warning.
 
         Args:
             url: where to fetch the data from.

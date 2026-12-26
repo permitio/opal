@@ -1,9 +1,11 @@
 import asyncio
 import hashlib
+import inspect
 import json
 import re
 import time
 import uuid
+from annotationlib import Format
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import replace
 from functools import partial
@@ -99,6 +101,22 @@ _MOST_LOST_SOURCES = 100
 _POLICY_STORE = ("", "")
 #: The validators of data that came with none.
 _NO_VALIDATORS = CacheValidators()
+#: The kinds of parameter that a keyword argument can be given to.
+_BY_KEYWORD = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+
+
+def _handle_url_takes_validators(fetcher: DataFetcher) -> bool:
+    """Whether ``fetcher.handle_url`` can be given ``validators`` by keyword.
+
+    A DataFetcher of the caller's may override it as it was before validators. Its annotations
+    are not evaluated: they may name types imported only for type checkers.
+    """
+    signature = inspect.signature(fetcher.handle_url, annotation_format=Format.FORWARDREF)
+    return any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        or (parameter.name == "validators" and parameter.kind in _BY_KEYWORD)
+        for parameter in signature.parameters.values()
+    )
 
 
 def _source(entry: DataSourceEntry) -> tuple[str, str]:
@@ -284,6 +302,8 @@ class DataUpdater:
         # said that the store's instance id, which they need, could not be read
         self._conditional_fetches = ConditionalFetches()
         self._told_unknown_instance_id = False
+        # Whether each fetcher's handle_url takes validators (see _takes_validators)
+        self._fetchers_taking_validators: dict[DataFetcher, bool] = {}
 
         # Optional user-defined hooks for connection lifecycle
         self._on_connect_callbacks = on_connect or []
@@ -1614,7 +1634,8 @@ class DataUpdater:
 
         Args:
             entry (DataSourceEntry): The configuration specifying how and where to fetch data.
-            fetcher (DataFetcher): What to fetch it with.
+            fetcher (DataFetcher): What to fetch it with. One whose handle_url takes no
+                validators fetches in full (see _takes_validators).
             validators (CacheValidators, optional): Those of the data last fetched for the entry.
 
         Raises:
@@ -1625,6 +1646,8 @@ class DataUpdater:
             The fetched data, with the validators that came with it: none but from a fetch whose
             config asks for conditional requests. NotModified only for a fetch with validators.
         """
+        if validators is not None and not self._takes_validators(fetcher):
+            validators = None
         try:
             if validators is None:
                 # a fetcher of the caller's may override handle_url without validators
@@ -1667,6 +1690,25 @@ class DataUpdater:
             raise Exception(msg) from UnexpectedStatusError(msg, data.status)  # noqa: TRY002  # its type name is in the report
 
         return fetched
+
+    def _takes_validators(self, fetcher: DataFetcher) -> bool:
+        """Whether ``fetcher.handle_url`` takes validators, as checked once for each fetcher.
+
+        One that does not, as a caller's override written before validators, is given none: the
+        entries with conditional requests are fetched in full, and one warning names its class.
+        """
+        takes = self._fetchers_taking_validators.get(fetcher)
+        if takes is None:
+            takes = _handle_url_takes_validators(fetcher)
+            self._fetchers_taking_validators[fetcher] = takes
+            if not takes:
+                logger.warning(
+                    "{fetcher}.handle_url takes no validators, so the data source entries with "
+                    "conditional_requests are fetched in full: conditional requests need "
+                    "handle_url to take validators and pass it on to super().handle_url()",
+                    fetcher=f"{type(fetcher).__module__}.{type(fetcher).__qualname__}",
+                )
+        return takes
 
     async def _store_fetched_data(
         self,
