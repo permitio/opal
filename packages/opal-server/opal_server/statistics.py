@@ -191,6 +191,9 @@ _RESEND_INTERVAL_SECONDS = 0.02
 # How many of the workers it dropped for silence a worker remembers, the latest
 # ones, to tell when it hears one of them again.
 _DROPPED_SERVERS_KEPT = 1000
+# The part of the keepalive timeout a worker leaves for keepalives that reach it
+# late, or wait while its own event loop is held up (OpalStatistics._keepalive_round).
+_KEEPALIVE_MARGIN = 0.25
 
 
 class OpalStatistics:
@@ -256,6 +259,8 @@ class OpalStatistics:
         # task that sends them (_send_records_again).
         self._resend_due = False
         self._resend_task: asyncio.Task[None] | None = None
+        # Set by stop(): this worker starts no keepalives and sends no records again.
+        self._stopped = False
 
     @property
     def state(self) -> ServerStats:
@@ -346,8 +351,12 @@ class OpalStatistics:
 
         ``worker_id`` sent a message itself. Whatever kept its keepalives from this
         worker for the keepalive timeout, a backbone outage or an event loop held
-        up, most likely kept this worker's from it too: it dropped this worker's
-        clients, and lists them again once it has their records.
+        up, often kept this worker's from it too: then it dropped this worker's
+        clients, and lists them again once it has their records. When it did not
+        drop this worker, as when only ``worker_id``'s own broadcasts could not be
+        sent, it holds them already, and nothing sends this worker the records of
+        ``worker_id``'s clients: they are listed here again only when they connect
+        again.
 
         Call with ``_lock`` held.
         """
@@ -364,8 +373,10 @@ class OpalStatistics:
         """Have the records of this worker's clients sent again (``_send_records_again``).
 
         Asked again before the records go out, they go once; asked while they go
-        out, they go once more after.
+        out, they go once more after. A worker that stopped sends none.
         """
+        if self._stopped:
+            return
         self._resend_due = True
         if self._resend_task is None or self._resend_task.done():
             self._resend_task = asyncio.create_task(self._send_records_again())
@@ -420,33 +431,46 @@ class OpalStatistics:
     async def _keepalive_round(self) -> None:
         """Drop the workers not heard from, and send this worker's keepalive.
 
-        The time since each worker was heard is counted up to when the round was
-        due, half the keepalive timeout after the keepalive before, not to when it
-        runs. A round runs late when this worker's event loop was held up, and the
-        keepalives that reached the worker meanwhile are handled only after the
-        round: counted to when it runs, a worker that kept sending them would be
-        dropped, and its clients would not be listed again here, as that worker
-        heard this one all along and has no reason to send their records again.
+        The time since each worker was heard is counted up to a quarter of the
+        keepalive timeout after the keepalive before (``_KEEPALIVE_MARGIN``), not
+        to when the round runs. A round runs late when this worker's event loop
+        was held up, and the keepalives that reached the worker meanwhile are
+        handled only after the round. Counted further, a worker whose keepalive
+        came just after the round before, and waited, would be dropped, and its
+        clients would not be listed again here: that worker heard this one all
+        along, and has no reason to send their records again. Its keepalives
+        come half the timeout apart, so the quarter left is the margin for one
+        that comes late. A worker not heard from is dropped a quarter of the
+        timeout later for it.
 
-        A keepalive sent the keepalive timeout or more after the one before (the
-        event loop was held up, or the rounds between failed) sends the records
-        of this worker's clients again: the other workers may have dropped them.
+        A keepalive sent three quarters of the timeout or more after the one
+        before (the event loop was held up, or the rounds between failed) sends
+        the records of this worker's clients again: the other workers may have
+        dropped them. A worker that counts as this one does drops a worker only
+        after keepalives that far apart, and one of 0.10.0, which counts to when
+        its round runs, after keepalives the timeout apart.
         """
         timeout = opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT
+        margin = timeout * _KEEPALIVE_MARGIN
         last = self._last_keepalive
         started = datetime.now(UTC)
-        due = started if last is None else min(started, last + timedelta(seconds=timeout / 2))
-        await self._expire_old_servers(as_of=due)
+        as_of = (
+            started
+            if last is None
+            else min(started, last + timedelta(seconds=timeout / 2 - margin))
+        )
+        await self._expire_old_servers(as_of=as_of)
         self._publish(
             opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL,
             ServerKeepalive(worker_id=self._worker_id).model_dump(),
         )
         now = datetime.now(UTC)
         self._last_keepalive = now
-        if last is not None and (now - last).total_seconds() >= timeout:
+        if last is not None and (now - last).total_seconds() >= timeout - margin:
             logger.info(
                 "Statistics: this worker's keepalives were {seconds:.1f} seconds apart, "
-                "not less than OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT ({timeout})",
+                "enough for other workers to drop it "
+                "(OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT={timeout})",
                 seconds=(now - last).total_seconds(),
                 timeout=timeout,
             )
@@ -505,6 +529,8 @@ class OpalStatistics:
         # However, since broadcaster is using asyncio.create_task(), there is a
         # race condition that is mitigated by this asyncio.sleep() call.
         await asyncio.sleep(SLEEP_TIME_FOR_BROADCASTER_READER_TO_START)
+        if self._stopped:
+            return
         # Let all the other opal servers know that new opal server started
         logger.info("sending stats wakeup message: {}", self._worker_id)
         self._publish(
@@ -514,7 +540,12 @@ class OpalStatistics:
         self._periodic_keepalive_task = asyncio.create_task(self._periodic_server_keepalive())
 
     async def stop(self) -> None:
-        """Stop sending this worker's keepalive, and the records of its clients again."""
+        """Stop sending this worker's keepalive, and the records of its clients again.
+
+        It stays stopped: the subscriptions still deliver while the server shuts
+        down, and a ``run`` still waiting to start sends nothing.
+        """
+        self._stopped = True
         for task in (self._periodic_keepalive_task, self._resend_task):
             if task is not None:
                 task.cancel()

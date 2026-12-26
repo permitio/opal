@@ -12,12 +12,15 @@ A record from a worker of an earlier release names no worker, and stays until
 its channel goes.
 
 A worker that was only quiet, as in a broadcaster outage or with its event loop
-held up, gets its clients listed again without any of them connecting again.
-A worker that hears again a worker it dropped sends the records of its own
-clients again, as the other most likely dropped them too; so does a worker
-whose keepalives were the timeout or more apart. The records go out spread
-out, each as the worker holds it then, and once however many workers it hears
-again at once.
+held up, gets its clients listed again without any of them connecting again
+when it dropped the worker that dropped it, or when its own keepalives were
+three quarters of the timeout or more apart. A worker that hears again a worker
+it dropped sends the records of its own clients again, as the other often
+dropped them too; so does a worker whose keepalives were that far apart. A
+worker counts the time since it heard another only up to a quarter of the
+timeout after its keepalive before, so that one held up drops no worker whose
+keepalives waited for it. The records go out spread out, each as the worker
+holds it then, and once however many workers it hears again at once.
 """
 
 import asyncio
@@ -170,8 +173,10 @@ class _Worker:
     async def keepalive_round(self) -> None:
         """Drop the workers not heard from by now, and send this worker's keepalive.
 
-        The keepalive task's round (``OpalStatistics._keepalive_round``) as it runs on
-        time, without its checks for a round that runs late.
+        That is the keepalive round of a worker of 0.10.0. The keepalive task's round
+        (``OpalStatistics._keepalive_round``) counts the time only up to a quarter of
+        the timeout after the round before, and sends the records again after
+        keepalives far apart.
         """
         await self.stats._expire_old_servers()
         keepalive = ServerKeepalive(worker_id=self.stats._worker_id)
@@ -366,16 +371,20 @@ async def test_after_an_outage_past_the_timeout_each_worker_lists_every_client_a
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_statistics")
-async def test_a_worker_whose_keepalives_were_the_timeout_apart_sends_its_records_again(
+async def test_a_worker_whose_keepalives_were_far_apart_sends_its_records_again(
     clock: type[_Clock],
 ) -> None:
-    """As when one worker's event loop is held up for 25 seconds, and the other's is not.
+    """As when one worker's keepalive is lost, and its event loop is then held up for 6 seconds.
 
-    The other worker dropped kit-one. Its keepalives waited for the held-up
-    worker until the late round had run, which dropped no one.
+    Its keepalives went out 16 seconds apart, more than three quarters of the
+    timeout. The other worker counts the time to when its round runs, as a
+    worker of 0.10.0 does: it had not heard the held-up one for the timeout,
+    and dropped kit-one. Its keepalive waited for the held-up worker until the
+    late round had run, which dropped no one.
 
     Mutation: without the records sent again after keepalives that far apart,
-    the other worker did not list kit-one.
+    or sending them only after keepalives the timeout apart, the other worker
+    did not list kit-one.
     """
     backbone = _Backbone()
     held_up, other = await _started(backbone), await _started(backbone)
@@ -384,14 +393,18 @@ async def test_a_worker_whose_keepalives_were_the_timeout_apart_sends_its_record
         await held_up.stats._keepalive_round()
         await other.keepalive_round()
         await backbone.settled()
+        clock.seconds += 4
+        backbone.down = True
+        await held_up.stats._keepalive_round()
+        await backbone.settled()
+        backbone.down = False
+
         held_up.endpoint.held = True
-        for _ in range(2):
-            clock.seconds += TIMEOUT_S / 2 + 1
-            await other.keepalive_round()
+        clock.seconds += 16
+        await other.keepalive_round()
         await backbone.settled()
         assert other.listed() == {}
 
-        clock.seconds += 3
         await held_up.stats._keepalive_round()
         await held_up.endpoint.release()
         await held_up.records_sent_again()
@@ -407,15 +420,16 @@ async def test_a_worker_whose_keepalives_were_the_timeout_apart_sends_its_record
 async def test_a_held_up_worker_drops_no_worker_whose_keepalives_waited_for_it(
     clock: type[_Clock],
 ) -> None:
-    """As when a worker's event loop is held up for 15 seconds right after a keepalive round.
+    """As when a worker's event loop is held up for 12 seconds, 10 ms after a keepalive round.
 
-    The other worker's keepalives wait for the held-up worker until its late
-    round has run. The other worker heard the held-up one within the timeout
-    each time: it dropped no one, so it sends no records again.
+    The other worker's keepalive before that round reached the held-up worker
+    10 seconds before it; the next ones, 10 ms and 10 seconds after it, wait
+    until the late round has run. The other worker heard the held-up one within
+    the timeout each time: it dropped no one, so it sends no records again.
 
     Mutation: counting the time since the other worker was heard up to when the
-    late round ran, not when it was due, the held-up worker dropped kit-two and
-    did not list it again.
+    late round ran, or up to half the timeout after the round before, the
+    held-up worker dropped kit-two and did not list it again.
     """
     backbone = _Backbone()
     held_up, other = await _started(backbone), await _started(backbone)
@@ -424,16 +438,16 @@ async def test_a_held_up_worker_drops_no_worker_whose_keepalives_waited_for_it(
         await held_up.connect("kit-one")
         await other.connect("kit-two")
         await other.keepalive_round()
-        clock.seconds += 6
+        clock.seconds += 10
         await held_up.stats._keepalive_round()
         await backbone.settled()
 
         held_up.endpoint.held = True
-        for seconds in (4, 10):
+        for seconds in (0.01, 10):
             clock.seconds += seconds
             await other.keepalive_round()
         await backbone.settled()
-        clock.seconds += 1
+        clock.seconds += 2
         await held_up.stats._keepalive_round()
         await held_up.endpoint.release()
         await held_up.records_sent_again()
@@ -650,6 +664,56 @@ async def test_a_worker_stopped_before_its_records_start_to_go_out_again_stops(
 
     assert stats._resend_task is None
     assert endpoint.published == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_a_stopped_worker_that_hears_a_worker_it_dropped_sends_no_records(
+    clock: type[_Clock],
+) -> None:
+    """As while the server shuts down: the broadcaster still delivers after the worker stopped.
+
+    Mutation: without the worker kept stopped, it sent its record after it stopped.
+    """
+    endpoint = TopicListPubSub()
+    stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
+    await stats._add_client(ADDED, _own_record(stats).model_dump())
+    await _keepalives(stats, "quiet")
+    clock.seconds += TIMEOUT_S
+    await stats._expire_old_servers()
+    await stats.stop()
+
+    await _keepalives(stats, "quiet")
+    await _records_sent_again(stats)
+
+    assert endpoint.published == []
+
+
+class _Subscribing(TopicListPubSub):
+    """Records each publish, and takes each subscription without delivering anything."""
+
+    async def subscribe(self, _topics: list[str], _callback: _Callback) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_a_worker_stopped_while_it_waits_to_start_sends_nothing() -> None:
+    """As when the server shuts down while run() waits for the broadcaster reader to start.
+
+    Mutation: without the worker kept stopped, it sent its wakeup and started
+    its keepalives after it stopped.
+    """
+    endpoint = _Subscribing()
+    stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
+    running = asyncio.create_task(stats.run())
+    await stats.stop()
+
+    await running
+    await stats._publish_tasks.shutdown()
+
+    assert endpoint.published == []
+    assert stats._periodic_keepalive_task is None
 
 
 @pytest.mark.asyncio
