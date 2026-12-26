@@ -13,8 +13,9 @@
 #                                   and its releases (security.yml passes the job's
 #                                   GITHUB_TOKEN: vulnerability-alerts: read allows it the alerts,
 #                                   and contents: read the releases); without it the alerts
-#                                   source is skipped, and the message says so, and the images
-#                                   are scanned at latest only
+#                                   source is skipped, and the message says so, the images are
+#                                   scanned at latest only, and the cedar-agent lock is the one
+#                                   this checkout's docker/cedar-agent/source.toml names
 #   GITLEAKS_HISTORY_ACCEPT_SHA256  the sha256 digests of the accepted history findings' gitleaks
 #                                   fingerprints, one per line
 #   RESULTS_DIR                     the directory for the results, which it creates; without it
@@ -43,11 +44,14 @@
 #   image-opal-client-standalone  the same on permitio/opal-client-standalone
 #   image-opal-client-cedar       the same on permitio/opal-client-cedar
 #   cedar-agent-crates trivy.sh report on the Cargo.lock that the cedar-agent binary of
-#                      permitio/opal-client-cedar was built from, which had no crate list inside
-#                      it before 0.3.0: docker/cedar-agent/source.toml names its tag and commit,
-#                      git ls-remote checks that the tag points to that commit, and the lock is
-#                      fetched at that commit from raw.githubusercontent.com, as image_gate.py
-#                      fetches it
+#                      permitio/opal-client-cedar:latest was built from, which had no crate list
+#                      inside it before 0.3.0. The docker/cedar-agent/source.toml of the latest
+#                      GA release, whose images latest names, read at that release's tag in the
+#                      clone, names the binary's tag and commit; git ls-remote checks that the tag
+#                      points to that commit, and the lock is fetched at that commit from
+#                      raw.githubusercontent.com, as image_gate.py fetches it. A pre-release's
+#                      binary, cedar-agent 0.3.0 or later, carries its crate list, which the image
+#                      scan reads
 #   dependabot-alerts  the open Dependabot alerts, read with gh api and DEPENDABOT_ALERTS_TOKEN;
 #                      the log prints their count only, and the Slack message lists them
 #   history-secrets    gitleaks over the full history of a bare mirror of the repository
@@ -241,6 +245,12 @@ newest_prerelease() {
     --jq '[.[] | select(.draft | not)][0] | select(.prerelease == true) | .tag_name'
 }
 
+# latest_release prints the tag of the repository's latest GA release, whose images latest names,
+# as rebuild_images.yml reads it. gh reads it with DEPENDABOT_ALERTS_TOKEN.
+latest_release() {
+  GH_TOKEN=$alerts_token gh api "repos/$repo/releases/latest" --jq .tag_name
+}
+
 # on_docker_hub <repository> <tag> asks Docker Hub whether the repository, such as
 # permitio/opal-server, has the tag. It returns 0 when it has, 1 when Docker Hub answers 404, and
 # 2 when it gives no answer or another one.
@@ -303,11 +313,10 @@ scan_image() {
   [[ ! -s $results/$name.findings ]] || return 1
 }
 
-# cedar_value <key> prints the value of the key = "value" line of docker/cedar-agent/source.toml,
-# which image_gate.py reads with tomllib.
+# cedar_value <key> <file> prints the value of the key = "value" line of a
+# docker/cedar-agent/source.toml, which image_gate.py reads with tomllib.
 cedar_value() {
-  awk -v key="$1" -F '"' '$1 ~ "^" key "[[:space:]]*=[[:space:]]*$" { print $2; exit }' \
-    docker/cedar-agent/source.toml
+  awk -v key="$1" -F '"' '$1 ~ "^" key "[[:space:]]*=[[:space:]]*$" { print $2; exit }' "$2"
 }
 
 # tag_commit <tag> prints the commit that cedar-agent's tag points to on GitHub: for an annotated
@@ -320,12 +329,17 @@ tag_commit() {
     END { print (peeled != "" ? peeled : tagged) }' <<<"$listed"
 }
 
-# scan_cedar fetches the Cargo.lock of the cedar-agent release that docker/cedar-agent/source.toml
-# names, at its commit once git ls-remote shows it is the tag's, and scans it.
+# scan_cedar fetches the Cargo.lock of the cedar-agent release that cedar_file names (the latest
+# GA release's source.toml, or this checkout's without the token), at its commit once git
+# ls-remote shows it is the tag's, and scans it.
 scan_cedar() {
-  local name=cedar-agent-crates source=docker/cedar-agent/source.toml tag commit tagged url code=0
+  local name=cedar-agent-crates source=$cedar_source tag commit tagged url code=0
   local lock=$work/cedar-agent/Cargo.lock
-  if ! tag=$(cedar_value tag) || ! commit=$(cedar_value commit); then
+  if [[ -n $cedar_error ]]; then
+    echo "security-scan: $cedar_error"
+    return 2
+  fi
+  if ! tag=$(cedar_value tag "$cedar_file") || ! commit=$(cedar_value commit "$cedar_file"); then
     echo "security-scan: $source cannot be read"
     return 2
   fi
@@ -617,8 +631,9 @@ fi
 # these.
 prerelease='' prerelease_error=''
 if [[ -z $alerts_token ]]; then
-  echo "security-scan: DEPENDABOT_ALERTS_TOKEN is not set, so the releases were not read and" \
-    "the images are scanned at latest only"
+  echo "security-scan: DEPENDABOT_ALERTS_TOKEN is not set, so the releases were not read: the" \
+    "images are scanned at latest only, and the cedar-agent lock is the one this checkout's" \
+    "docker/cedar-agent/source.toml names"
 elif ! prerelease=$(newest_prerelease); then
   prerelease=''
   prerelease_error="gh api could not read the releases of $repo, so the images of a newer"
@@ -630,6 +645,31 @@ elif [[ -n $prerelease && ! $prerelease =~ ^[0-9][A-Za-z0-9._-]{0,127}$ ]]; then
 elif [[ -n $prerelease ]]; then
   echo "security-scan: the newest release, $prerelease, is a pre-release: its images are" \
     "scanned too"
+fi
+
+# The cedar-agent lock is the one of the binary in the Cedar image that latest names: the latest
+# GA release's docker/cedar-agent/source.toml, read from its tag in this clone. Without the token,
+# it is this checkout's.
+cedar_source=docker/cedar-agent/source.toml cedar_file=docker/cedar-agent/source.toml
+cedar_error='' latest=''
+if [[ -n $alerts_token ]]; then
+  if ! latest=$(latest_release); then
+    cedar_error="gh api could not read the latest release of $repo, so the cedar-agent lock of"
+    cedar_error+=" its Cedar image is not known"
+  elif [[ ! $latest =~ ^[0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+    cedar_error="the latest release's tag \"${latest:0:60}\" is not a release tag, so the"
+    cedar_error+=" cedar-agent lock of its Cedar image is not known"
+  else
+    cedar_source+=" at $latest"
+    cedar_file=$work/cedar-source.toml
+    if git cat-file blob "refs/tags/$latest:docker/cedar-agent/source.toml" \
+      >"$cedar_file" 2>/dev/null; then
+      echo "security-scan: the latest GA release is $latest: the cedar-agent lock is the one" \
+        "its docker/cedar-agent/source.toml names"
+    else
+      cedar_error="this clone has no $cedar_source; fetch the release tags"
+    fi
+  fi
 fi
 
 echo "security-scan: preparing uv, Trivy and the trees with vuln.sh"

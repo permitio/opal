@@ -17,6 +17,7 @@ import re
 import secrets
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -131,21 +132,31 @@ fi
 """
 
 # gh api: the releases come from releases.json through the --jq filter, as gh applies it, unless
-# releases.fail exists; the Dependabot alerts are an empty list. Each call is kept with its token.
+# releases.fail exists; the latest release is the first that is neither a draft nor a pre-release,
+# and without one GitHub answers 404. The Dependabot alerts are an empty list. Each call is kept
+# with its token.
 GH = """\
 set -euo pipefail
 printf '%s %s\\n' "$*" "${GH_TOKEN-unset}" >>"$STUB_FINDINGS/gh-calls"
-filter=. previous='' releases=false
+filter=. previous='' releases=false latest=false
 for argument in "$@"; do
   [[ $previous != --jq ]] || filter=$argument
   [[ $argument != repos/*/releases\\?* ]] || releases=true
+  [[ $argument != repos/*/releases/latest ]] || latest=true
   previous=$argument
 done
-if [[ $releases == false ]]; then
+if [[ $releases == false && $latest == false ]]; then
   echo '[]'
 elif [[ -f $STUB_FINDINGS/releases.fail ]]; then
   echo "gh: HTTP 502" >&2
   exit 1
+elif [[ $latest == true ]]; then
+  if ! jq -e '[.[] | select((.draft or .prerelease) | not)][0] // empty' \\
+    "$STUB_FINDINGS/releases.json" >"$STUB_FINDINGS/latest.json"; then
+    echo "gh: Not Found (HTTP 404)" >&2
+    exit 1
+  fi
+  jq -r "$filter" "$STUB_FINDINGS/latest.json"
 else
   jq -r "$filter" "$STUB_FINDINGS/releases.json"
 fi
@@ -305,9 +316,15 @@ class Scan:
         )
 
     def releases(self, *releases: tuple[str, bool]) -> None:
-        """The repository's releases, newest first, as (tag, whether it is a pre-release)."""
+        """The repository's releases, newest first, as (tag, whether it is a pre-release).
+
+        Each GA release's tag is made on HEAD, as a clone with the release tags has it.
+        """
         listed = [{"tag_name": tag, "prerelease": pre, "draft": False} for tag, pre in releases]
         (self.findings / "releases.json").write_text(json.dumps(listed))
+        for tag, pre in releases:
+            if not pre:
+                git(self.repo.root, "tag", tag)
 
     def scanned(self) -> list[str]:
         """The targets trivy.sh scanned, in order."""
@@ -716,6 +733,84 @@ def test_reads_the_cedar_agent_source_of_the_repository(scan: Scan) -> None:
     assert report["incomplete"] == []
 
 
+def test_scans_the_cargo_lock_of_the_cedar_image_that_latest_names(scan: Scan) -> None:
+    """The tag latest names the latest GA release's images: the lock is the one its source names.
+
+    The checkout may already name a newer cedar-agent, which no GA image ships yet.
+    """
+    scan.repo.write(CEDAR_SOURCE, f'tag = "8.8.8"\ncommit = "{OTHER_COMMIT}"\n')
+    git(scan.repo.root, "commit", "--quiet", "-am", "the release's cedar-agent")
+    scan.releases(("0.10.1-rc.1", True), ("0.10.0", False))
+    scan.repo.write(CEDAR_SOURCE, CEDAR_SOURCE_TOML)
+    git(scan.repo.root, "commit", "--quiet", "-am", "a newer cedar-agent")
+    (scan.findings / "cedar-agent-tag").write_text(OTHER_COMMIT)
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    report = scan.report("cedar-agent-crates")
+    assert report["scanned"] == "cedar-agent 8.8.8 crates"
+    assert report["incomplete"] == []
+    assert scan.listed() == [
+        (
+            "ls-remote -- https://github.com/permitio/cedar-agent refs/tags/8.8.8 "
+            "refs/tags/8.8.8^{} unset"
+        )
+    ]
+    (fetched,) = scan.fetched()
+    assert f"/permitio/cedar-agent/{OTHER_COMMIT}/Cargo.lock " in fetched
+    latest = [call for call in scan.gh_calls() if "/releases/latest" in call]
+    assert latest == ["api repos/permitio/opal/releases/latest --jq .tag_name a-token"]
+
+
+UNREAD_LATEST = (
+    "gh api could not read the latest release of permitio/opal, so the cedar-agent lock of its"
+    " Cedar image is not known"
+)
+
+
+def no_tag_in_the_clone(scan: Scan) -> None:
+    scan.releases(("0.10.0", False))
+    git(scan.repo.root, "tag", "--delete", "0.10.0")
+
+
+@pytest.mark.parametrize(
+    ("arrange", "message"),
+    [
+        pytest.param(
+            lambda scan: (scan.findings / "releases.fail").write_text(""),
+            UNREAD_LATEST,
+            id="the releases cannot be read",
+        ),
+        pytest.param(
+            lambda scan: scan.releases(("0.10.1-rc.1", True)), UNREAD_LATEST, id="no GA release"
+        ),
+        pytest.param(
+            no_tag_in_the_clone,
+            "this clone has no docker/cedar-agent/source.toml at 0.10.0; fetch the release tags",
+            id="the clone lacks the tag",
+        ),
+        pytest.param(
+            lambda scan: scan.releases(("v0.10.0", False)),
+            'the latest release\'s tag "v0.10.0" is not a release tag, so the cedar-agent lock of'
+            " its Cedar image is not known",
+            id="not a release tag",
+        ),
+    ],
+)
+def test_a_cedar_image_whose_lock_is_not_known_leaves_the_crates_incomplete(
+    scan: Scan, arrange: Callable[[Scan], object], message: str
+) -> None:
+    """No other lock stands in for it: this checkout's may not be the one latest ships."""
+    arrange(scan)
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "2"
+    assert scan.report("cedar-agent-crates")["incomplete"] == [message]
+    assert scan.listed() == []
+    assert scan.fetched() == []
+
+
 def test_everything_is_printed_with_workflow_commands_stopped(scan: Scan) -> None:
     scan.fail("floor", "::error::a workflow command of a scanner")
     result = scan.run(trufflehog="skip")
@@ -870,6 +965,7 @@ def test_without_a_token_the_releases_are_not_read_and_only_latest_is_scanned(
     assert result.returncode == 0, result.output
     assert scan.gh_calls() == []
     assert "the releases were not read" in result.stdout
+    assert "the cedar-agent lock is the one this checkout's" in result.stdout
     for source in IMAGES:
         assert scan.report(source)["incomplete"] == [], source
         assert ":latest for" in scan.report(source)["scanned"], source
