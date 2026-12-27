@@ -11,7 +11,8 @@ the validators, so the updater forgets them, or keeps none:
 - when it loads all data sources again, and when an engine restarts: the inline one, or an OPA
   the client refills (OPAL_POLICY_STORE_REHYDRATION_ENABLED);
 - when the store's instance id changed: those of every entry saved before;
-- after OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS, when that is set.
+- after OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS, when that is set;
+- when MAX_KEPT_FETCHES other entries were used since.
 
 Before it trusts a 304, it also asks the store whether it restarted since: see ``DataUpdater``.
 """

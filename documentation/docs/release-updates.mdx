@@ -382,12 +382,17 @@ time.
   the policy store and reports the entry saved, with `not_modified: true`. Each entry turns it on
   for itself. The client fetches in full again after a failed fetch or save, after another update
   writes over the entry's data, after it loads all data sources again or refills a store that
-  restarted, and when OPA's instance id changed, so a `304` does not leave old or missing data
-  where the client's data updates wrote. Data that they did not write, such as the data files of
-  the policy bundle, is not noticed when it lands on the entry's path. A `PUT` and a `PATCH` from
-  one url keep their own validators. The client keeps a `Last-Modified` only when the response's
-  `Date` is at least a second after it, so that a change made in the same second as a fetch is
-  not taken for no change, and it keeps no `ETag` or `Last-Modified` that is empty or not ASCII:
+  restarted, when OPA's instance id changed, and when the `304` names another `ETag` or
+  `Last-Modified` than the client sent, so a `304` does not leave old or missing data
+  where the client's data updates wrote, as long as the source's `ETag` changes, or its
+  `Last-Modified` moves forward, with every change of its data, deletions included. Data that
+  they did not write, such as the data files of the policy bundle, is not noticed when it lands
+  on the entry's path. For an entry that shares its path with such data, leave the setting off or
+  set `OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS`. A `PUT` and a `PATCH` from one url
+  keep their own validators, and after a redirect only the URL that gave them gets them. The
+  client keeps neither header of a response whose `Date` is less than a second after its
+  `Last-Modified`, so that a change made in the same second as a fetch is not taken for no
+  change, and it keeps no `ETag` or `Last-Modified` that is empty or not ASCII:
   a source without a validator to send back is fetched in full each time. Servers of any version
   pass the setting on, and with it off the requests, the writes and the update reports are as
   before.
