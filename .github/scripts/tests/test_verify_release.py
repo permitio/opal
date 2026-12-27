@@ -1094,6 +1094,34 @@ def test_an_answer_a_later_read_would_repeat_did_not_run_on_the_first_read(
     assert clock.slept == []
 
 
+@pytest.mark.parametrize(
+    ("status", "exit_code"),
+    [
+        pytest.param(404, 1, id="PyPI does not have it"),
+        pytest.param(503, 2, id="PyPI cannot answer"),
+    ],
+)
+def test_a_read_that_ends_after_the_wait_is_the_last_one(
+    verify: Verify, monkeypatch: pytest.MonkeyPatch, status: int, exit_code: int
+) -> None:
+    """The time a read takes counts toward the wait."""
+    verify.build("opal-common", "a.whl")
+    verify.answer(RELEASE_JSON, status, "no release")
+    run = verify_release.run
+
+    def slow_run(command: list[str], what: str) -> object:
+        verify_release.time.now += 31
+        return run(command, what)
+
+    monkeypatch.setattr(verify_release, "run", slow_run)
+
+    returncode, clock = run_packages_on_a_clock(verify, monkeypatch, "opal-common")
+
+    assert returncode == exit_code
+    assert verify.logged("curl.log") == [RELEASE_JSON]
+    assert clock.slept == []
+
+
 def test_the_wait_is_one_for_all_the_projects(
     verify: Verify, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

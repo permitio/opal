@@ -538,21 +538,21 @@ def check_packages(
     deadline = time.monotonic() + wait
     problems: list[str] = []
     for project in projects:
-        while (left := deadline - time.monotonic()) > 0:
+        while True:
             try:
                 found = check_package(project, version, built, publisher)
             except UnansweredError as e:
+                if (left := deadline - time.monotonic()) <= 0:
+                    raise
                 reason = str(e)
             else:
-                if found.final or not found.pending:
+                left = deadline - time.monotonic()
+                if found.final or not found.pending or left <= 0:
                     break
                 reason = (
                     f"PyPI does not have every file of {project} yet ({len(found.pending)} pending)"
                 )
             wait_to_read_again(f"version {version}", reason, min(interval, left))
-        else:
-            # The last read, or the only one without a wait: what it finds or raises stands.
-            found = check_package(project, version, built, publisher)
         problems += found.final + found.pending
     return problems
 
@@ -605,7 +605,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--wait",
         type=seconds,
         default=0.0,
-        help="seconds to wait in all for files PyPI does not have yet (default 0)",
+        help="seconds to wait in all for PyPI to have every file and to answer (default 0)",
     )
     packages.add_argument(
         "--interval",
