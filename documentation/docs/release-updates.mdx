@@ -32,8 +32,18 @@ Read more about **[OPAL+ here](/opal-plus/introduction)**.
 OPAL now runs on fastapi-websocket-pubsub 2.0, fastapi-websocket-rpc 0.2 and permit-broadcaster
 0.3, which reconnect to the backbone, hold broadcasts during an outage and back clients off
 after a refusal. OPAL's own code for these is gone. The wire format is unchanged: opal-client
-0.8, 0.9 and 0.10.0 work against a 0.10.1 server, and a 0.10.1 client against a 0.10.0 server. No
-setting must change at once.
+0.8, 0.9 and 0.10.0 work against a 0.10.1 server, and a 0.10.1 client against a 0.10.0 server.
+
+Most deployments need no settings change. Check two settings before you upgrade:
+
+- A `rediss://` `OPAL_BROADCAST_URI` with a TLS option other than `ssl_ca_certs`, `ssl_cert_reqs`,
+  `ssl_certfile`, `ssl_check_hostname` and `ssl_keyfile`. The server drops such an option, and
+  without `ssl_ca_path`, `ssl_ca_data` or `ssl_password` its workers may not reach Redis: see
+  **Redis URI** below for what to write instead.
+- A negative `OPAL_PUBSUB_CLIENT_*` limit, which now stops the server at start. Write `0` for no
+  limit.
+
+What changes:
 
 - **Broker outages.** A worker that loses the backbone, or cannot reach it when it starts,
   keeps its clients connected, holds its broadcasts (up to

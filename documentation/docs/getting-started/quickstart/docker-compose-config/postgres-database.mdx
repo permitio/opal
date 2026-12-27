@@ -31,7 +31,8 @@ These are the currently three supported [broadcast backends](https://github.com/
 3. Kafka
 
 The format of the broadcaster URI string `OPAL_BROADCAST_URI` is specified below for **Postgres**. A similar pattern will apply for
-**Redis** and **Kafka**.
+**Redis** and **Kafka**. A Redis password is written as Redis has it, not percent-encoded: see
+[`OPAL_BROADCAST_URI`](/getting-started/configuration#opal_broadcast_uri).
 
 ```yml
 environment:
