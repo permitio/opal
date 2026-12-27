@@ -1,10 +1,10 @@
 """The server's publishes freeze while the broadcaster is in a backbone gap.
 
 ``FreezingPubSubEndpoint`` reads the gap from the pub/sub library's broadcaster (``in_gap``,
-``gap_count``). A frozen publish reaches no client: the resync after the gap has every client
-fetch its policy and data again. The first publish a gap freezes is a WARNING, the next ones
-DEBUG, and the first publish after the gap says how many there were. Each counts
-``opal_server.broadcast.frozen_publishes``, tagged with what it carried.
+``gap_count``). A frozen publish reaches no client, during the gap or after it: the resync after
+the gap has the worker's clients fetch their policy and data again. The first publish a gap
+freezes is a WARNING, the next ones DEBUG, and the first publish after the gap says how many
+there were. Each counts ``opal_server.broadcast.frozen_publishes``, tagged with what it carried.
 """
 
 import re

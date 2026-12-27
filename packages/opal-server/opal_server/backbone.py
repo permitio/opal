@@ -101,10 +101,16 @@ class FreezingPubSubEndpoint(PubSubEndpoint):
     A publish of the server reaches this worker's clients at once, and the other workers'
     through the backbone. While the broadcaster is in a gap (``in_gap``), the other workers'
     clients would get it only after the gap, so a policy or data update would be served by one
-    worker alone for the whole outage. With the freeze, such a publish reaches no client: it is
-    logged and counted, and the resync after the gap (``BROADCAST_RESYNC_ON_RECONNECT``) has
-    every client fetch its policy and its data sources again. One-off updates outside them (an
-    inline data payload, a fetch URL that is no configured source) are dropped, not deferred.
+    worker alone for the whole outage. With the freeze, such a publish reaches no client, during
+    the gap or after it: it is logged and counted, and nothing holds it. The resync after the gap
+    (``BROADCAST_RESYNC_ON_RECONNECT``) has this worker's clients fetch their policy and their
+    data sources again. One-off updates outside them (an inline data payload, a fetch URL that is
+    no configured source) are dropped, and the data routes tell their caller (``would_freeze``),
+    who sends them again.
+
+    A worker freezes in every gap: before its first subscription too, and when the other workers
+    kept theirs. Those workers' clients are not resynced then, and get a frozen update only once
+    it is published again.
 
     Topics prefixed ``__`` and ``freeze_exempt_topics`` are never frozen: they carry the
     coordination of the servers (statistics, keepalive, the git webhook trigger, the scopes'
@@ -176,9 +182,10 @@ class FreezingPubSubEndpoint(PubSubEndpoint):
             metrics.increment(FROZEN_PUBLISHES_METRIC, tags={"kind": frozen_publish_kind(topics)})
             log = logger.warning if self._frozen_in_gap == 1 else logger.debug
             log(
-                "Broadcaster backbone gap; freezing publish to preserve fleet consistency "
-                "(not delivered to clients; reconciled via resync on reconnect). "
-                "topics={topics} (suppressed {count} so far this gap)",
+                "Broadcaster backbone gap; freezing publish to preserve fleet consistency: no "
+                "client gets it, during the gap or after it. After the gap this worker's clients "
+                "fetch their policy and data sources again; send a frozen data update again. "
+                "topics={topics} ({count} frozen so far in this gap)",
                 topics=topics_for_log([topics] if isinstance(topics, str) else topics),
                 count=self._frozen_in_gap,
             )
@@ -190,7 +197,7 @@ class FreezingPubSubEndpoint(PubSubEndpoint):
     def _log_gap_summary(self) -> None:
         count, self._frozen_in_gap = self._frozen_in_gap, 0
         logger.warning(
-            "Backbone recovered; froze {count} publish(es) during the gap — clients "
-            "reconcile via the reconnect resync",
+            "Backbone recovered; froze {count} publish(es) during the gap. This worker's clients "
+            "fetch their policy and data sources again; send a frozen data update again",
             count=count,
         )

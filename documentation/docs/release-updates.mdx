@@ -43,8 +43,10 @@ setting must change at once.
   as before. A broadcast that the backbone takes longer than 10 seconds to accept is held too.
   With [`OPAL_BROADCAST_FREEZE_ON_DISCONNECT`](/getting-started/configuration#opal_broadcast_freeze_on_disconnect)
   on, a worker that has not reached the backbone since it started now freezes its publishes as
-  well. Outside scopes mode, the policy watcher's leader now pulls the policy repository once
-  after each outage, for the webhooks it missed, whatever
+  well: it sends an update to no client and answers a data update with `"delivered": false`,
+  where 0.10.0 sent it to its own clients and held it for the other workers. Send such a data
+  update again. Outside scopes mode, the policy watcher's leader now pulls the policy repository
+  once after each outage, for the webhooks it missed, whatever
   [`OPAL_BROADCAST_RESYNC_ON_RECONNECT`](/getting-started/configuration#opal_broadcast_resync_on_reconnect)
   is set to. In scopes mode the leader runs one sync pass of every scope after an outage, as in
   0.10.0: only with `OPAL_BROADCAST_RESYNC_ON_RECONNECT` on, and a source in backoff waits for
@@ -138,6 +140,7 @@ setting must change at once.
   | `Replaying N buffered broadcast(s)`, `Replayed N of N buffered broadcasts` | `Sent N held broadcasts, dropped N` (INFO) |
   | `Dropped a broadcast on topic ...` and `Dropped a buffered broadcast on topic ...` (WARNING), and on Postgres `Dropped a broadcast on topic ... unsent: Postgres's NOTIFY takes less than 8000 bytes` (ERROR) | `The broker refused a broadcast on <topics> of <size> bytes (<error type>). Dropped` (WARNING) |
   | `Dropping malformed incoming broadcast: N validation error(s) at ...` (ERROR) | `Discarding an invalid broadcast notification on channel '<channel>'` (WARNING) |
+  | `Broadcaster backbone gap; freezing publish to preserve fleet consistency ...`, which ended with `(suppressed N so far this gap)`, and `Backbone recovered; froze N publish(es) during the gap ...` (WARNING) | The same starts. The first ends with `(N frozen so far in this gap)`, and both say to send a frozen data update again |
   | `Broadcaster recovered after a gap; resyncing this worker's clients ...` | `Broadcaster recovered after a gap; resyncing this worker's N clients ...` (WARNING) |
   | `Pub/sub subscriber <id> disconnected with messages ...` (WARNING) | `Pub/sub peer <id> left with N messages unacknowledged` (INFO) |
   | `A pub/sub peer has ... it has not acknowledged ...; closing its connection`, `A pub/sub peer did not acknowledge a message on topic <topic> within N seconds; closing its connection` | `Closing peer <id>: <reason> (N messages and N bytes pending, silent for N seconds)` (WARNING) |

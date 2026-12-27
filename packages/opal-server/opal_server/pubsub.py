@@ -1277,7 +1277,7 @@ class PubSub:
     async def _resync_clients(self) -> None:
         """Have this worker's clients fetch their policy and data again, after a backbone gap.
 
-        The broadcaster calls it once it sent what it held. Every worker had the same gap and
+        The broadcaster calls it once it sent what it held. Each worker that had the gap
         resyncs its own clients, after a random wait up to BROADCAST_RESYNC_SETTLE_SECONDS so
         that the workers do not all at once. Each client is closed with 1012, without a reason
         as before 0.10.1, and connects again; the closes are spaced out too. A close that a
