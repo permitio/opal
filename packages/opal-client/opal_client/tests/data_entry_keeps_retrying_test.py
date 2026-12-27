@@ -1090,6 +1090,36 @@ async def test_an_entry_that_fails_in_its_turn_keeps_the_later_data_saved_before
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_retries")
+async def test_a_later_update_that_failed_first_is_the_one_that_is_saved_in_the_end(
+    client: _Client,
+) -> None:
+    """Two updates name one source, which is down, and an update between them writes alice.
+
+    The later one fails while the earlier one still waits for its turn, and then that fails too.
+    What the source has once it is back is newer than the update between them.
+    """
+    client.sources.documents = {LOG: {}, USERS: {"alice": {"role": "viewer"}}}
+    client.sources.held[LOG].clear()
+    client.sources.failing[USERS] = OSError("down")
+    earlier = await client.send(_entry(LOG, "/log"), _entry(USERS, "/users"))
+    await _until(lambda: client.sources.asked[LOG] == 1)
+    assert _saved(await client.update(_put("/users/alice", {"role": "admin"}))) == [True]
+    later = await client.update(_entry(USERS, "/users"))
+    assert _saved(later) == [False]
+
+    client.sources.held[LOG].set()
+    assert _saved(await client.first_report(earlier)) == [True, False]
+    client.sources.failing.clear()
+    await _until(lambda: len(client.reports) == 4)
+
+    assert client.store.document == {"log": {}, "users": {"alice": {"role": "viewer"}}}
+    assert client.has_no_retry_left()
+    assert client.reports[3].update_id == later.update_id
+    assert _saved(client.reports[3]) == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
 async def test_an_entry_that_the_store_fails_in_its_turn_adds_the_later_item_once(
     client: _Client,
 ) -> None:

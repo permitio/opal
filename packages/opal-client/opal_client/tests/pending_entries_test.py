@@ -422,6 +422,28 @@ def test_an_entry_that_is_fetched_again_and_again_is_late_once() -> None:
     assert (second.retries, second.announced) == (3, True)
 
 
+def test_of_two_late_entries_that_make_one_fetch_the_newer_one_stays() -> None:
+    """Also when it failed first: the older one waited for its turn meanwhile."""
+    entries = PendingEntries()
+    older = _queued(entries, "/users", url=URL)
+    between = _came(entries, "/users/alice")
+    _save(entries, between)
+    assert entries.newer_than(older) == [between.write]
+    newer = _failed(entries, "/users", url=URL)
+
+    assert entries.keep(older) is False
+
+    assert len(entries) == 1
+    assert newer in entries
+    assert not newer.gone.is_set()
+    # its source has the data that came between the two
+    assert entries.newer_than(newer) == []
+    assert older not in entries
+    assert older.gone.is_set()
+    assert older.passed.is_set()
+    assert older.turn_over.is_set()
+
+
 def test_a_new_configuration_drops_the_entries_of_the_one_before_that_were_never_saved() -> None:
     entries = PendingEntries()
     load = entries.start_config_load()

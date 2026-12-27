@@ -436,15 +436,25 @@ class PendingEntries:
         older = reversed(self.older_than(item))
         return next((late for late in older if _is_waited_for(late)), None)
 
-    def keep(self, item: PendingEntry) -> None:
-        """Makes ``item`` late, in place of an older one that makes the same fetch."""
+    def keep(self, item: PendingEntry) -> bool:
+        """Makes ``item`` late, unless a newer late entry makes the same fetch.
+
+        Of two that make the same fetch only the newer one stays, which may have failed first: an
+        entry of an earlier update can have its turn after one of a later update.
+
+        Returns:
+            Whether ``item`` is late. If not, it is forgotten.
+        """
+        same = next((late for late in self._late if item.is_same_fetch_as(late)), None)
+        if same is not None and same.write.order > item.write.order:
+            self.drop(item)
+            return False
         self._end_turn({item})
-        for older in self._late:
-            if item.is_same_fetch_as(older):
-                item.retries, item.announced = older.retries, older.announced
-                self.drop(older)
-                break
+        if same is not None:
+            item.retries, item.announced = same.retries, same.announced
+            self.drop(same)
         insort(self._late, item, key=_order)
+        return True
 
     def prepare(self, item: PendingEntry, data: object) -> None:
         """Keeps the data that is about to be saved, if an older entry could undo it."""

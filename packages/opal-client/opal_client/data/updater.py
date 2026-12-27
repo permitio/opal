@@ -1350,12 +1350,17 @@ class DataUpdater:
         self._keep_late(item)
 
     def _keep_late(self, item: PendingEntry) -> None:
-        """Has an entry that was not saved tried again, unless its task does that already."""
+        """Has an entry that was not saved tried again, unless its task does that already.
+
+        Nor is it when a newer entry that makes the same fetch is tried again: that one brings all
+        that this one would.
+        """
         if self._stopping or self._is_replaced(item.config_load) or item.task is not None:
             return
         if item.entry.data is not None:
             item.write.hold(item.entry.data)
-        self._pending.keep(item)
+        if not self._pending.keep(item):
+            return
         if not item.announced:
             item.announced = True
             older = self._pending.patch_before(item)
