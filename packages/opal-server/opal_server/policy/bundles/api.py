@@ -283,7 +283,7 @@ async def get_input_paths_or_throw(
 
 
 def _require_paths(repo: Repo, input_paths: list[Path]) -> None:
-    """Refuse paths the clone's head does not have; blocking, it walks the head's whole tree.
+    """Refuse paths the clone's head does not have; blocking, it reads the folders above each.
 
     Raises:
         HTTPException: as get_input_paths_or_throw.
