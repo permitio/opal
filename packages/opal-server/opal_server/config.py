@@ -58,7 +58,10 @@ class OpalServerConfig(Confi):
     )
     # The URL for the backbone pub/sub server (e.g. Postgres, Kfaka, Redis) @see
     BROADCAST_URI: str | None = confi.str(
-        "BROADCAST_URI", None, description="The URL for the backbone pub/sub server"
+        "BROADCAST_URI",
+        None,
+        description="The URL for the backbone pub/sub server. Unset or empty, the server has "
+        "no broadcaster, which suits one server with one worker.",
     )
     # The name to be used for segmentation in the backbone pub/sub (e.g. the Kafka topic)
     BROADCAST_CHANNEL_NAME = confi.str(

@@ -15,6 +15,9 @@ With ``OPAL_ENABLE_DATADOG_APM`` on, ``start.sh`` runs gunicorn under
 the image traces exactly when opal-server's own APM setting is on, and it
 refuses to start on a value OPAL refuses. A stand-in for ``ddtrace-run``
 records that it ran and starts its command.
+
+Several workers need a broadcast URI, or they would not share their updates.
+A blank one is none, as in opal-server.
 """
 
 import json
@@ -184,6 +187,27 @@ def test_the_other_gunicorn_settings_are_kept(tmp_path: Path) -> None:
     assert cfg.timeout == 45
     assert cfg.keepalive == 9
     assert cfg.worker_class_str == "uvicorn_worker.UvicornWorker"
+
+
+@pytest.mark.parametrize("uri", ["", "  "], ids=["empty", "spaces"])
+def test_several_workers_do_not_start_with_a_blank_broadcast_uri(tmp_path: Path, uri: str) -> None:
+    process = _start(tmp_path, wait=False, OPAL_BROADCAST_URI=uri, UVICORN_NUM_WORKERS="2")
+    stdout, stderr = process.communicate(timeout=60)
+
+    assert process.returncode == 1, stderr
+    assert "OPAL_BROADCAST_URI must be set when having multiple workers" in stdout
+    assert not (tmp_path / "args.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("uri", "workers"),
+    [("", "1"), ("  ", "1"), ("postgres://db/opal", "2")],
+    ids=["empty", "spaces", "set"],
+)
+def test_one_worker_or_a_broadcast_uri_starts(tmp_path: Path, uri: str, workers: str) -> None:
+    cfg = _gunicorn_config(tmp_path, OPAL_BROADCAST_URI=uri, UVICORN_NUM_WORKERS=workers)
+
+    assert cfg.workers == int(workers)
 
 
 def _opal_reads(value: str) -> bool:

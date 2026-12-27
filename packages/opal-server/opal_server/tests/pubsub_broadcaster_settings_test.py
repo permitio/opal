@@ -5,7 +5,7 @@ settle time counts as 0, and ``OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES=0`` bounds
 by its size only, where the library's own 0 turns it off (pubsub_resync_test.py shows a
 publish held through an outage with it). A URI that the broadcaster refuses stops the server
 at start, as in 0.10.0: one ERROR that names ``OPAL_BROADCAST_URI`` and never the password,
-and exit code 3.
+and exit code 3. With a blank URI there is no broadcaster, as with none.
 """
 
 import sys
@@ -13,12 +13,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from opal_common.config import opal_common_config
 from opal_common.http_utils import redact_sensitive_text
 from opal_common.tests.keyless_start import error_lines, free_port, keyless_env, run
 from opal_common.tests.log_capture import capture_records
 from opal_server import pubsub as pubsub_module
 from opal_server.config import opal_server_config
-from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
+from opal_server.server import OpalServer
+from opal_server.tests.scoped_topic_subscriptions_test import _peer, _publish, _pubsub, _serving
 from opal_server.tests.webhook_secret_required_test import key_files
 
 _PASSWORD = "pass-word-41"
@@ -89,6 +91,49 @@ def test_a_setting_the_library_reads_otherwise_is_translated(
 
     [kwargs] = built
     assert kwargs[argument] == given
+
+
+def _server(monkeypatch: pytest.MonkeyPatch, uri: str | None) -> OpalServer:
+    """A server without authentication whose ``OPAL_BROADCAST_URI`` is ``uri``."""
+    monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", None)
+    monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", True)
+    monkeypatch.setattr(opal_server_config, "BROADCAST_URI", uri)
+    return OpalServer(
+        init_policy_watcher=False,
+        init_publisher=True,
+        enable_jwks_endpoint=False,
+        master_token="master",
+    )
+
+
+@pytest.mark.usefixtures("keep_log_sinks")
+@pytest.mark.parametrize(
+    ("uri", "broadcasts"),
+    [(None, False), ("", False), ("  ", False), ("memory://", True)],
+    ids=["unset", "empty", "spaces", "set"],
+)
+def test_a_server_with_a_blank_uri_has_no_broadcaster(
+    monkeypatch: pytest.MonkeyPatch, *, uri: str | None, broadcasts: bool
+) -> None:
+    """Nor a keepalive for one. A compose file's ``${BROADCAST_URI:-}`` leaves it empty."""
+    server = _server(monkeypatch, uri)
+
+    assert (server.pubsub.broadcaster is not None) is broadcasts
+    assert (server.broadcast_keepalive is not None) is broadcasts
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("keep_log_sinks")
+async def test_a_server_with_an_empty_uri_delivers_an_update_to_its_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _server(monkeypatch, "")
+    async with (
+        _serving(server.app) as host,
+        _peer(host, "not-checked", ["policy_data"]) as peer,
+    ):
+        await _publish(server.pubsub, "policy_data")
+        assert await peer.topics_up_to("policy_data") == ["policy_data"]
 
 
 @pytest.mark.parametrize(

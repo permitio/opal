@@ -16,7 +16,8 @@ export GUNICORN_KEEP_ALIVE_TIMEOUT=${GUNICORN_KEEP_ALIVE_TIMEOUT:-5}
 # Kubernetes' default 30-second grace period, so gunicorn exits before it is killed.
 export GUNICORN_GRACEFUL_TIMEOUT=${GUNICORN_GRACEFUL_TIMEOUT:-20}
 
-if [[ -z "${OPAL_BROADCAST_URI:-}" && "${UVICORN_NUM_WORKERS:-}" != "1" ]]; then
+# A blank URI counts as unset, as in opal-server, which has no broadcaster then.
+if [[ "${OPAL_BROADCAST_URI:-}" =~ ^[[:space:]]*$ && "${UVICORN_NUM_WORKERS:-}" != "1" ]]; then
   echo "OPAL_BROADCAST_URI must be set when having multiple workers"
   exit 1
 fi

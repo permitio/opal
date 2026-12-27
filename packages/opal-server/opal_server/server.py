@@ -176,7 +176,8 @@ class OpalServer:
             data_sources_config (ServerDataSourceConfig, optional): base data configuration,
                 that opal clients should get the data from. Defaults to DATA_CONFIG_SOURCES.
             broadcaster_uri (str, optional): Which server/medium should the PubSub use for
-                broadcasting. Defaults to BROADCAST_URI.
+                broadcasting. Defaults to BROADCAST_URI. With neither, or a blank one, there
+                is no broadcasting.
             signer (JWTSigner, optional): signs and verifies the tokens. Defaults to one
                 the AUTH_* settings give.
             enable_jwks_endpoint (bool): whether the app serves the signer's JWKS.
@@ -270,7 +271,7 @@ class OpalServer:
 
             if (
                 opal_server_config.BROADCAST_KEEPALIVE_INTERVAL > 0
-                and self.broadcaster_uri is not None
+                and self.pubsub.broadcaster is not None
             ):
                 self.broadcast_keepalive = setup_broadcaster_keepalive_task(
                     self.publisher,

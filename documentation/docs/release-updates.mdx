@@ -130,7 +130,8 @@ setting must change at once.
   remove it. `OPAL_BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS` is the longest first wait, which
   doubles up to `OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS` with half of each wait random.
   `OPAL_BROADCAST_RESYNC_SETTLE_SECONDS` is the shortest wait after a reconnect before the held
-  broadcasts are sent. The other broadcaster settings keep their meaning.
+  broadcasts are sent. The other broadcaster settings keep their meaning. An empty
+  `OPAL_BROADCAST_URI` counts as not set: the server has no broadcaster.
 - **Log lines.** The libraries log the backbone and the client connections, so these lines
   change. Update log monitors and searches built on the old ones.
 

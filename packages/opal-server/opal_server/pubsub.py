@@ -1091,8 +1091,8 @@ class PubSub:
             signer: Verifies the tokens of ``/ws`` peers and of the client info
                 route's callers.
             broadcaster_uri (str, optional): Which server/medium should the
-                PubSub use for broadcasting. Defaults to BROADCAST_URI. None
-                means no broadcasting.
+                PubSub use for broadcasting. Defaults to BROADCAST_URI. With
+                neither, or a blank one, there is no broadcasting.
             client_reply_timeout (float, optional): Seconds a /ws peer with
                 messages pending may go without acknowledging any before its
                 connection is closed; 0 waits without a limit. Defaults to
@@ -1111,8 +1111,6 @@ class PubSub:
             ImportError: the driver of the broadcaster's backend is not installed.
         """
         broadcaster_uri = load_conf_if_none(broadcaster_uri, opal_server_config.BROADCAST_URI)
-        if broadcaster_uri is not None:
-            warn_on_unescaped_percent_in_uri(broadcaster_uri)
         client_reply_timeout = load_conf_if_none(
             client_reply_timeout, opal_server_config.PUBSUB_CLIENT_REPLY_TIMEOUT
         )
@@ -1218,16 +1216,20 @@ class PubSub:
         self._add_routes(signer, authenticator)
 
     def _new_broadcaster(self, broadcaster_uri: str | None) -> EventBroadcaster | None:
-        """The broadcaster for ``broadcaster_uri``; None without one.
+        """The broadcaster for ``broadcaster_uri``; None without one, or with a blank one.
+
+        A variable that is present and empty, as a compose file's ``${BROADCAST_URI:-}`` leaves
+        it, counts as unset: ``scripts/start.sh`` starts one worker with it too.
 
         Raises:
             ValueError: no backend takes the URI, or its backend refuses it. The message
                 names OPAL_BROADCAST_URI, and never holds the URI's password.
             ImportError: the driver of the URI's backend is not installed.
         """
-        if broadcaster_uri is None:
+        if broadcaster_uri is None or not broadcaster_uri.strip():
             logger.info("Pub/Sub broadcaster is off")
             return None
+        warn_on_unescaped_percent_in_uri(broadcaster_uri)
         if not opal_server_config.BROADCAST_RECONNECT_ENABLED:
             logger.warning(
                 "OPAL_BROADCAST_RECONNECT_ENABLED=false has no effect since OPAL 0.10.1: the "

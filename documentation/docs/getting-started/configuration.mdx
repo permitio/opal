@@ -924,7 +924,7 @@ With `OPAL_STATISTICS_ENABLED`, how many seconds the statistics keep counting a 
 
 Default: `None`
 
-URI for the broadcast backend (Redis, PostgreSQL, etc.).
+URI for the broadcast backend (Redis, PostgreSQL, etc.). Unset or empty, the server has no broadcaster, which suits one server with one worker.
 
 **A `%` in the password:** the password of a Postgres URI is percent-decoded, so write a `%` in it as `%25` (`urllib.parse.quote` does it): the password `p%07ss` goes into the URI as `p%2507ss`. Written raw, `%07` reaches the backbone as a control character and authentication fails; the server logs a warning at startup when a Postgres password, percent-decoded, holds a control character. The password of a Redis URI is sent to Redis as written, not percent-decoded, as by every earlier release: write it before the host exactly as Redis has it. A Redis password that holds a `/`, `?`, `#`, `[` or `]`, which a URI cannot hold there, goes in the URI's query instead, percent-encoded: `redis://host:6379/0?password=p%2Fw` for the password `p/w`, or `redis://user@host:6379/0?password=p%2Fw` with an ACL user. The server refuses such a password before the host at startup. The server logs a warning at startup when a Redis password holds a `%`.
 
