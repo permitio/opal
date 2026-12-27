@@ -8,8 +8,8 @@ client that stopped reading, whose close cannot be written, is given up after a 
 other clients and the broadcaster's later reconnect hooks do not wait for it. A publish made
 during the gap reaches the other workers once the backbone is back, as the
 broadcaster held it; with ``OPAL_BROADCAST_FREEZE_ON_DISCONNECT`` on, the server's publishes
-freeze instead, but only with the resync on. A peer that leaves with messages it did not
-acknowledge is counted.
+freeze instead, and reach no client after the gap either, but only with the resync on. A peer
+that leaves with messages it did not acknowledge is counted.
 """
 
 import asyncio
@@ -82,6 +82,17 @@ async def _gap(pubsub: PubSub, backbone: SharedBackbone) -> None:
     backbone.fault()
     await _wait_for(lambda: broadcaster.in_gap)
     backbone.recover()
+
+
+async def _received_by_the_clients_of(pubsub: PubSub) -> list[object]:
+    """What a subscriber on ``A_DATA`` gets from this worker, in order, as it arrives."""
+    received: list[object] = []
+
+    async def record(_subscription: object, data: object) -> None:
+        received.append(data)
+
+    await pubsub.notifier.subscribe("clients", [A_DATA], record)
+    return received
 
 
 class _LaterHook:
@@ -264,12 +275,7 @@ async def test_a_publish_in_an_outage_reaches_the_other_worker_once_the_backbone
     sender, receiver = publisher.broadcaster, other.broadcaster
     assert sender is not None
     assert receiver is not None
-    received: list[object] = []
-
-    async def record(_subscription: object, data: object) -> None:
-        received.append(data)
-
-    await other.notifier.subscribe("other-worker-clients", [A_DATA], record)
+    received = await _received_by_the_clients_of(other)
     async with sender.get_listening_context(), receiver.get_listening_context():
         await _wait_for(lambda: backbone.subscriber_count() == 2)
         await publisher.endpoint.publish([A_DATA], {"update": 1})
@@ -280,6 +286,46 @@ async def test_a_publish_in_an_outage_reaches_the_other_worker_once_the_backbone
         backbone.recover()
         await _wait_for(lambda: len(received) == 2)
     assert received == [{"update": 1}, {"update": 2}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alone", [False, True], ids=["whole fleet", "publisher alone"])
+async def test_a_publish_frozen_in_an_outage_reaches_no_worker_after_it_either(
+    *, alone: bool
+) -> None:
+    """Its caller was told so and sends it again: a late copy could undo a newer update.
+
+    That holds for every worker's clients, also when only the publisher lost the backbone and
+    the other worker had no gap.
+    """
+    backbone = SharedBackbone()
+    # The publisher's way to the backbone: its own when it alone loses it.
+    lost = SharedBackbone() if alone else backbone
+    publisher, other = _worker(lost), _worker(backbone)
+    sender, receiver = publisher.broadcaster, other.broadcaster
+    assert sender is not None
+    assert receiver is not None
+    own_clients = await _received_by_the_clients_of(publisher)
+    others_clients = await _received_by_the_clients_of(other)
+    async with sender.get_listening_context(), receiver.get_listening_context():
+        await _wait_for(lambda: sender.is_connected and receiver.is_connected)
+        lost.fault()
+        await _wait_for(lambda: sender.in_gap and (alone or receiver.in_gap))
+        await publisher.endpoint.publish([A_DATA], {"update": 1})
+        sender._broadcast_type = backbone.factory
+        backbone.recover()
+        # Both are subscribed again, and have sent what they held.
+        await _wait_for(
+            lambda: all(
+                broadcaster.is_connected and broadcaster._recovery is None
+                for broadcaster in (sender, receiver)
+            )
+        )
+        await publisher.endpoint.publish([A_DATA], {"update": 2})
+        await _wait_for(lambda: {"update": 2} in own_clients and {"update": 2} in others_clients)
+    assert own_clients == [{"update": 2}]
+    assert others_clients == [{"update": 2}]
+    assert receiver.gap_count == (0 if alone else 1)
 
 
 @pytest.mark.asyncio
