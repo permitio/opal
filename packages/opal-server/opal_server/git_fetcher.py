@@ -4491,6 +4491,23 @@ def diff_base_commit(repo: Repo, base_hash: str | None, head: GitCommit) -> GitC
     return base_commit if in_history else None
 
 
+def _diff_base_hash(repo: Repository, base_hash: str | None, head: pygit2.Oid) -> str | None:
+    """Return ``base_hash`` when a bundle of ``head`` may be diffed from it, else None.
+
+    The rule of diff_base_commit, read with pygit2 for the key of a bundle.
+    """
+    if base_hash is None or not _COMMIT_HASH_RE.match(base_hash):
+        return None
+    try:
+        base = repo.get(base_hash)
+        if not isinstance(base, pygit2.Commit):
+            return None
+        in_history = base.id == head or repo.descendant_of(head, base.id)
+    except KeyError, ValueError, pygit2.GitError:
+        return None
+    return base_hash if in_history else None
+
+
 # How long a server worker counts a commit its clone has not reached as held since a request first
 # sent it as base_hash: a fetch since then that did not bring the commit shows that the branch does
 # not hold it. It is five times opal-client's longest wait between two retries, as a retry can
@@ -7945,11 +7962,13 @@ class GitPolicyFetcher(PolicyFetcher):
         """Return what make_bundle would make the scope's bundle of now.
 
         What make_bundle would make the scope's bundle of now: the clone, the
-        head of the scope's branch in it, ``base_hash``, and the source's
-        settings but its URL and credentials. Calls with equal keys get the
-        same bundle. The URL is in the clone's path, and so are the
-        credentials wherever they make a clone of their own; they change
-        nothing else in the bundle, and the key holds no secret of theirs.
+        head of the scope's branch in it, the commit the bundle is diffed from
+        (``base_hash``, or None for the full bundle, which every base_hash
+        that cannot be diffed from gets), and the source's settings but its
+        URL and credentials. Calls with equal keys get the same bundle. The
+        URL is in the clone's path, and so are the credentials wherever they
+        make a clone of their own; they change nothing else in the bundle,
+        and the key holds no secret of theirs.
 
         None when the clone or the head of the branch in it cannot be read,
         which make_bundle tells apart.
@@ -7963,13 +7982,14 @@ class GitPolicyFetcher(PolicyFetcher):
         except pygit2.GitError:
             return None
         try:
-            head = str(remote_branch_commit(repo, self._remote, self._source.branch).id)
+            head = remote_branch_commit(repo, self._remote, self._source.branch).id
+            base = _diff_base_hash(repo, base_hash, head)
         except KeyError, ValueError, pygit2.GitError:
             return None
         finally:
             repo.free()
         settings = self._source.model_dump_json(exclude={"url", "auth"})
-        return (str(self._repo_path), self._remote, head, base_hash, settings)
+        return (str(self._repo_path), self._remote, str(head), base, settings)
 
     @tracer.wrap("git_policy_fetcher.make_bundle")
     def make_bundle(self, base_hash: str | None = None, *, head: str | None = None) -> PolicyBundle:

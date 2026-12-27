@@ -1,13 +1,14 @@
 """GET /scopes/{scope_id}/policy builds a bundle once for all the requests that want it at once.
 
 Requests for the same bundle at the same time share one build: the same
-clone, the same head of the same branch in it, the same base_hash and the
-same source settings (GitPolicyFetcher.bundle_key), whichever scope they are
-for. Requests for different bundles get each its own, a worker builds a few
-at a time, and a build that fails fails every request that waited for it,
-each with its own answer, and no later one. A request that hangs up does not
-stop the build for the others. A build serves the head its requests read,
-even when a fetch moves the branch while it waits.
+clone, the same head of the same branch in it, the same commit to diff from
+(none for the full bundle, whatever base_hash got it) and the same source
+settings (GitPolicyFetcher.bundle_key), whichever scope they are for. Requests
+for different bundles get each its own, a worker builds a few at a time, and a
+build that fails fails every request that waited for it, each with its own
+answer, and no later one. A request that hangs up does not stop the build for
+the others. A build serves the head its requests read, even when a fetch moves
+the branch while it waits.
 """
 
 import asyncio
@@ -196,6 +197,11 @@ def builds(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Builds]:
     held.go.set()
 
 
+def _different_bundles(url: str, count: int) -> list[Scope]:
+    """``count`` scopes, each on other directories, so that each has a bundle of its own."""
+    return [_scope(f"live-{n}", url, directories=["team", f"other-{n}"]) for n in range(count)]
+
+
 def _rego(response: httpx.Response) -> dict[str, str]:
     assert response.status_code == 200, response.text
     return {m["path"]: m["rego"] for m in response.json()["policy_modules"]}
@@ -223,16 +229,53 @@ async def test_requests_for_one_bundle_at_once_share_one_build(bed: _Bed, builds
 
 
 @pytest.mark.asyncio
+async def test_requests_whose_base_hash_gets_the_full_bundle_share_its_build(
+    bed: _Bed, builds: _Builds
+) -> None:
+    """One build for every base_hash that cannot be diffed from, and for no base_hash.
+
+    So clients that hold different commits the branch does not have, as after
+    a force push, take one of the worker's turns between them.
+
+    Mutation: a key with the base_hash as the client sent it builds the same
+    full bundle once for each of them.
+    """
+    asked = [None, "", "not-a-commit", bed.main[:12], "0" * 40, "f" * 40, bed.dev]
+    live = _scope("live", bed.url)
+    async with bed.client(live) as client:
+        requests = [
+            asyncio.ensure_future(
+                client.get(
+                    "/scopes/live/policy",
+                    params={} if base_hash is None else {"base_hash": base_hash},
+                )
+            )
+            for base_hash in asked
+        ]
+        await builds.all_waiting(len(asked))
+        builds.go.set()
+        responses = await asyncio.gather(*requests)
+
+    assert builds.scopes == ["live"]
+    assert {response.content for response in responses} == {responses[0].content}
+    assert responses[0].json()["old_hash"] is None
+    assert _rego(responses[0]) == {
+        "root.rego": "package main\n",
+        "team/team.rego": "package team\n",
+    }
+
+
+@pytest.mark.asyncio
 async def test_requests_for_different_bundles_at_once_get_each_its_own(
     bed: _Bed, builds: _Builds
 ) -> None:
     """Scopes on one clone share a build only for the same branch and settings.
 
-    Another branch, other directories, or another base_hash is another
-    bundle; two scopes with the same source share one.
+    Another branch, other directories, or another commit to diff from is
+    another bundle; two scopes with the same source share one.
 
-    Mutation: leaving the branch's head, the source's settings or base_hash
-    out of the key serves one scope another's bundle.
+    Mutation: leaving the branch's head, the source's settings or the commit
+    to diff from out of the key serves one scope another's bundle.
     """
     scopes = [
         _scope("main", bed.url),
@@ -313,14 +356,11 @@ async def test_a_worker_builds_a_few_bundles_at_once(bed: _Bed, builds: _Builds)
 
     Mutation: building without a turn builds them all at once.
     """
-    live = _scope("live", bed.url)
     most = scopes_api._MAX_BUNDLE_BUILDS
-    # Each base_hash another bundle (not a commit's hash: the full one).
-    asked = [f"not-a-commit-{n}" for n in range(most + 2)]
-    async with bed.client(live) as client:
+    asked = _different_bundles(bed.url, most + 2)
+    async with bed.client(*asked) as client:
         requests = [
-            asyncio.ensure_future(client.get("/scopes/live/policy", params={"base_hash": b}))
-            for b in asked
+            asyncio.ensure_future(client.get(f"/scopes/{scope.scope_id}/policy")) for scope in asked
         ]
         await builds.all_waiting(len(asked))
         await until(lambda: builds.running == most)
@@ -344,16 +384,13 @@ async def test_a_request_without_a_key_does_not_wait_for_a_turn(bed: _Bed, build
     Mutation: building it in a turn (_build_bundle) holds it until a turn
     is free, past the wait below.
     """
-    live = _scope("live", bed.url)
     elsewhere = _scope("elsewhere", str(bed.base_dir / "other-origin"))
     builds.free = {"elsewhere"}
     most = scopes_api._MAX_BUNDLE_BUILDS
-    async with bed.client(live, elsewhere) as client:
+    live = _different_bundles(bed.url, most)
+    async with bed.client(*live, elsewhere) as client:
         requests = [
-            asyncio.ensure_future(
-                client.get("/scopes/live/policy", params={"base_hash": f"not-a-commit-{n}"})
-            )
-            for n in range(most)
+            asyncio.ensure_future(client.get(f"/scopes/{scope.scope_id}/policy")) for scope in live
         ]
         await until(lambda: builds.running == most)
         unkeyed = await asyncio.wait_for(client.get("/scopes/elsewhere/policy"), _GIVE_UP_SECONDS)
@@ -437,6 +474,24 @@ def test_the_key_is_what_the_bundle_is_made_of(tmp_path: Path) -> None:
     ]
     assert None not in others
     assert len({main, *others}) == 4
+
+
+def test_the_key_holds_a_base_hash_only_when_the_bundle_is_diffed_from_it(
+    tmp_path: Path,
+) -> None:
+    """Each commit of the branch, its head included, has a key; any other base_hash, that of None.
+
+    Mutation: leaving out the check that the commit is in the branch's
+    history gives the other branch's commit a key of its own.
+    """
+    bed = _Bed(tmp_path)
+    main = bed.fetcher(_scope("main", bed.url))
+    dev = bed.fetcher(_scope("dev", bed.url, branch="dev"))
+
+    for not_diffed_from in ("", "not-a-commit", bed.main[:12], "0" * 40, bed.dev):
+        assert main.bundle_key(not_diffed_from) == main.bundle_key(None)
+    assert None not in {dev.bundle_key(None), main.bundle_key(None)}
+    assert len({dev.bundle_key(base) for base in (None, bed.main, bed.dev)}) == 3
 
 
 def test_the_key_changes_with_the_head_of_the_branch(tmp_path: Path) -> None:

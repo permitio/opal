@@ -1014,9 +1014,10 @@ async def _shared_bundle(
 
     Requests whose bundle is made of the same things at the same time
     (GitPolicyFetcher.bundle_key: the clone, the head of the branch in it,
-    ``base_hash`` and the source's settings) share one build, which takes one
-    of the worker's _MAX_BUNDLE_BUILDS turns (_build_bundle). Each gets the
-    build's error as its own copy, for its handler to shape.
+    the commit the bundle is diffed from, none for the full bundle, and the
+    source's settings) share one build, which takes one of the worker's
+    _MAX_BUNDLE_BUILDS turns (_build_bundle). Each gets the build's error as
+    its own copy, for its handler to shape.
 
     The build makes the bundle of the head in its key, the head the request
     that started it read, even when a fetch moves the branch while it waits
@@ -1035,8 +1036,8 @@ async def _shared_bundle(
     if key is None:
         bundle = await run_sync(_make_bundle, fetcher, base_hash)
     else:
-        _clone, _remote, head, _base_hash, _settings = key
-        bundle = await _bundle_builds.run(key, partial(_build_bundle, fetcher, base_hash, head))
+        _clone, _remote, head, diff_base, _settings = key
+        bundle = await _bundle_builds.run(key, partial(_build_bundle, fetcher, diff_base, head))
     if base_hash is not None and base_hash != "" and bundle.old_hash is None:
         logger.info(
             "Scope {scope_id}: base_hash is not the full hash of a commit in the history "
