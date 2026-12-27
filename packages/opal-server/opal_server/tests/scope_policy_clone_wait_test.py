@@ -27,6 +27,7 @@ import contextlib
 import contextvars
 import errno
 import json
+import math
 import re
 import selectors
 import time
@@ -188,7 +189,10 @@ class IdleClock:
                 return select(None)  # until a thread is done
             events = select(0)
             if not events:
-                self.now += timeout
+                # A little past the timer's time, as a real clock is. Rounding could leave it a
+                # hair short, and the loop ends a wait of a hair without any time passing: a hold
+                # would poll on until every thread happened to be idle at once.
+                self.now = math.nextafter(self.now + timeout, math.inf, steps=2)
                 self._jobs_since_it_moved = 0
             return events
 
