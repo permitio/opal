@@ -62,14 +62,16 @@ async def _notify(changed: asyncio.Condition) -> None:
 class Source:
     """Serves ``body`` with an ETag of it, and answers 304 to a request with that ETag.
 
-    It also serves other data at ``slow_url``, once ``slow_release`` is set. ``changed`` is
-    notified at each request for it.
+    With ``last_modified``, both name it too. It also serves other data at ``slow_url``, once
+    ``slow_release`` is set. ``changed`` is notified at each request for it.
     """
 
     def __init__(self) -> None:
         self.body: object = {"alice": {"role": "admin"}}
         self.status = 200
+        self.last_modified: str | None = None
         self.requests: list[str | None] = []
+        self.modified_since: list[str | None] = []
         self.slow_requests = 0
         self.slow_release = asyncio.Event()
         self.slow_release.set()
@@ -97,15 +99,19 @@ class Source:
         return '"' + hashlib.sha256(json.dumps(self.body).encode()).hexdigest() + '"'
 
     async def _data(self, request: web.Request) -> web.Response:
-        """Records the If-None-Match of each request."""
+        """Records the If-None-Match and the If-Modified-Since of each request."""
         self.requests.append(request.headers.get("If-None-Match"))
+        self.modified_since.append(request.headers.get("If-Modified-Since"))
         if self.status != 200:
             return web.json_response({"error": "none"}, status=self.status)
+        validators = {"ETag": self.etag}
+        if self.last_modified is not None:
+            validators["Last-Modified"] = self.last_modified
         if request.headers.get("If-None-Match") == self.etag:
-            return web.Response(status=304, headers={"ETag": self.etag})
+            return web.Response(status=304, headers=validators)
         if self.body is None:
             return web.Response(body=b"", content_type="application/json")
-        return web.json_response(self.body, headers={"ETag": self.etag})
+        return web.json_response(self.body, headers=validators)
 
     @property
     def url(self) -> str:
@@ -176,6 +182,18 @@ class Store(MockPolicyStoreClient):
         self.instance_id = instance_id
 
 
+class _RestartsAfterItsFirstWrite(Store):
+    """Restarts right after it took its first write, before anything else is asked of it."""
+
+    @override
+    async def set_policy_data(
+        self, policy_data: JsonableValue, path: str = "", transaction_id: str | None = None
+    ) -> None:
+        await super().set_policy_data(policy_data, path, transaction_id)
+        if len(self.writes) == 1:
+            self.restart("opa-2")
+
+
 class _Updater(DataUpdater):
     """Keeps the reports it would send."""
 
@@ -216,8 +234,14 @@ class _Clock:
 
 @pytest.fixture(autouse=True)
 def one_attempt_on_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The test sources listen on 127.0.0.1, and a failed fetch is not tried again at once."""
+    """The test sources listen on 127.0.0.1, and a failed fetch is not tried again at once.
+
+    The timeouts of a fetch (5 and 10 s by default) are an hour, so that one a test holds ends
+    only when the test releases it, also on a slow machine.
+    """
     monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True)
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_TIMEOUT", 3600.0)
+    monkeypatch.setattr(opal_common_config, "FETCHING_CALLBACK_TIMEOUT", 3600)
     monkeypatch.setattr(
         opal_client_config, "DATA_UPDATER_CONN_RETRY", ConnRetryOptions(attempts=1, wait_time=0)
     )
@@ -292,6 +316,19 @@ async def test_a_not_modified_answer_writes_nothing(
     assert second.hash == first.hash
     assert "not_modified" not in first.model_dump()
     assert updater.store.transactions == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_the_validators_a_304_brings_are_sent_next(source: Source, updater: _Updater) -> None:
+    await updater.update(_entry(source.url))
+    source.last_modified = "Wed, 01 Jan 2020 10:00:00 GMT"
+    await updater.update(_entry(source.url))
+
+    report = await updater.update(_entry(source.url))
+
+    assert source.requests == [None, source.etag, source.etag]
+    assert source.modified_since == [None, None, source.last_modified]
+    assert report.not_modified
 
 
 @pytest.mark.asyncio
@@ -373,6 +410,21 @@ async def test_a_restart_is_noticed_when_other_data_refilled_the_store(
     assert source.requests == [None, source.etag, None]
     assert not report.not_modified
     assert await updater.store.get_data("/alice") == {"role": "admin"}
+
+
+@pytest.mark.asyncio
+async def test_a_restart_right_after_the_write_is_noticed(source: Source) -> None:
+    """The instance id kept with the data is the one read before the write, not the new one."""
+    updater = await _started(_RestartsAfterItsFirstWrite(instance_id="opa-1"))
+    try:
+        await updater.update(_entry(source.url))
+        report = await updater.update(_entry(source.url))
+    finally:
+        await updater.stop()
+
+    assert source.requests == [None, source.etag, None]
+    assert not report.not_modified
+    assert await updater.store.get_data("/users") == source.body
 
 
 @pytest.mark.asyncio
