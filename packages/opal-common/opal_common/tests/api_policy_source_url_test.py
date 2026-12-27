@@ -3,9 +3,10 @@
 The bundle is requested from ``OPAL_POLICY_BUNDLE_URL`` followed by ``/bundle.tar.gz``. A URL with
 a query string whose path names the bundle already, as a signed URL of a storage service does
 (Azure Blob Storage SAS, Amazon S3 or Google Cloud Storage pre-signed), is requested as written,
-its query string at its end. Every other URL is requested as before, a query string included. The
-signature in such a query never reaches the logs, and an AWS S3 server's signature covers the path
-and the query string requested. A request with a token carries its own Authorization header
+its query string at its end and its percent-encoding unchanged. Every other URL is requested as
+before, a query string included. No request has a Content-Type header, which a signature may cover.
+The signature in such a query never reaches the logs, and an AWS S3 server's signature covers the
+path and the query string requested. A request with a token carries its own Authorization header
 whatever ``~/.netrc`` holds for the server's host; one without carries the netrc file's
 credentials, as before. Each URL requested, a redirect's too, goes through the proxy that the
 environment gives it, with that proxy's credentials, as before.
@@ -98,6 +99,8 @@ class _Request:
     raw: str
     #: The Authorization header, None when absent.
     authorization: str | None = None
+    #: The Content-Type header, None when absent.
+    content_type: str | None = None
 
 
 @dataclass
@@ -119,6 +122,7 @@ class _BundleServer:
                 dict(request.query),
                 request.raw_path,
                 request.headers.get("Authorization"),
+                request.headers.get("Content-Type"),
             )
         )
         if self.redirect_to is not None:
@@ -153,14 +157,14 @@ def _source(url: str, tmp_path: Path, token: str | None = None) -> ApiPolicySour
     )
 
 
-async def _requested(suffix: str, tmp_path: Path) -> _Request:
+async def _requested(suffix: str, tmp_path: Path, token: str | None = None) -> _Request:
     """The request a fetch sends for the bundle URL that is the server's address and ``suffix``."""
     server = _BundleServer()
     async with server.serving() as test_server:
         base = str(test_server.make_url("")).rstrip("/")
-        source = _source(base + suffix, tmp_path)
+        source = _source(base + suffix, tmp_path, token)
         downloaded, _previous, _current = await source.fetch_policy_bundle_from_api_source(
-            source.remote_source_url, None
+            source.remote_source_url, token
         )
     assert downloaded, "the bundle was not downloaded"
     [request] = server.requests
@@ -178,8 +182,44 @@ async def test_a_url_with_a_query_that_names_the_bundle_is_requested_as_written(
 ) -> None:
     request = await _requested(f"/container/policies/bundle.tar.gz?{query}", tmp_path)
 
+    assert request.raw == f"/container/policies/bundle.tar.gz?{query}"
     assert request.path == "/container/policies/bundle.tar.gz"
     assert request.query == params
+
+
+@pytest.mark.asyncio
+async def test_a_signed_url_with_a_character_to_encode_is_encoded_by_the_http_client(
+    tmp_path: Path,
+) -> None:
+    """Mutation: sent as written, the space ended the URL in the request line."""
+    request = await _requested("/my policies/bundle.tar.gz?sig=FAKE SIG", tmp_path)
+
+    assert request.raw == "/my%20policies/bundle.tar.gz?sig=FAKE+SIG"
+
+
+@pytest.mark.asyncio
+async def test_a_signed_url_with_a_port_out_of_range_is_refused_by_the_http_client(
+    tmp_path: Path,
+) -> None:
+    """Mutation: marked as encoded without a check, the URL raised a bare ValueError."""
+    source = _source("http://127.0.0.1:99999/bundle.tar.gz?sig=FAKE", tmp_path)
+
+    with pytest.raises(aiohttp.InvalidURL):
+        await source.fetch_policy_bundle_from_api_source(source.remote_source_url, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "suffix", ["/policies", "/policies/bundle.tar.gz?sig=FAKE"], ids=["folder", "signed-url"]
+)
+async def test_the_bundle_request_has_no_content_type(tmp_path: Path, suffix: str) -> None:
+    """A Version 2 signature of S3 or Google Cloud Storage covers it, as empty for a plain GET.
+
+    Mutation: with the header, the service refused the signed URL.
+    """
+    request = await _requested(suffix, tmp_path)
+
+    assert request.content_type is None
 
 
 @pytest.mark.asyncio
@@ -455,6 +495,29 @@ BUNDLE_TOKEN = "FAKE-BUNDLE-TOKEN-000"
 WITH_AND_WITHOUT_A_TOKEN = pytest.mark.parametrize(
     "token", [None, BUNDLE_TOKEN], ids=["without-a-token", "with-a-token"]
 )
+
+
+@pytest.mark.asyncio
+@WITH_AND_WITHOUT_A_TOKEN
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/bucket/env%3Dprod/bundle.tar.gz?Expires=1&Signature=a%2Fb%2Bc%3D",
+        "/cdn/%7Ebob/bundle.tar.gz?acl=%2f*~x%7Ey&sig=1",
+    ],
+    ids=["path-and-slash", "tilde-and-lower-hex"],
+)
+async def test_the_percent_encoding_of_a_signed_url_is_requested_unchanged(
+    tmp_path: Path, target: str, token: str | None
+) -> None:
+    """A service that signs the text of a URL checks the text of the request.
+
+    Mutation: given to aiohttp as a string, ``%3D`` in the path was sent as ``=``, and ``%2F`` in
+    the query as ``/``.
+    """
+    request = await _requested(target, tmp_path, token)
+
+    assert request.raw == target
 
 
 @pytest.mark.asyncio

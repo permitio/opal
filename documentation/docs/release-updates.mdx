@@ -368,7 +368,9 @@ time.
   the end of [`OPAL_POLICY_BUNDLE_URL`](/getting-started/configuration#opal_policy_bundle_url),
   which put it inside the query string of an Azure Blob Storage SAS URL or an S3 or Google Cloud
   Storage pre-signed URL, and the download failed. A URL with a query string whose path ends in
-  `/bundle.tar.gz` is now requested as written; every other URL is requested as before. See
+  `/bundle.tar.gz` is now requested as written, its percent-encoding included; every other URL
+  is requested as before. The bundle request no longer has a `Content-Type` header, which a
+  signature of S3's or Google Cloud Storage's Version 2 covers. See
   [signed URLs](/tutorials/track_an_api_bundle_server#signed-urls). With
   `OPAL_POLICY_BUNDLE_SERVER_TYPE=AWS-S3`, the signature now covers the path and the query
   string of the URL requested; it covered no query string, and took a `;` parameter off the

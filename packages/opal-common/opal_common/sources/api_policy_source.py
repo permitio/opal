@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import gzip
+import re
 import tarfile
 import zlib
 from collections.abc import Callable  # noqa: TC003  # module_annotations_test evaluates annotations
@@ -37,6 +38,7 @@ from opal_common.utils import (
     tuple_to_dict,
 )
 from opal_server.config import PolicyBundleServerType
+from yarl import URL
 
 BundleHash = str
 #: The bundle a fetch downloaded (False when there is no new one), the hash or
@@ -47,6 +49,9 @@ FetchResult = tuple[Path | Literal[False], BundleHash | None, BundleHash | None]
 DEFAULT_MAX_BUNDLE_BYTES = 1024**3
 #: The name of the bundle's file on the bundle server.
 _BUNDLE_FILE_NAME = "bundle.tar.gz"
+#: A URL with nothing left to percent-encode: only the characters RFC 3986 allows in one, and
+#: two hexadecimal digits after each ``%``.
+_ENCODED_URL = re.compile(r"(?:[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=]|%[0-9A-Fa-f]{2})+")
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
 #: Seconds the initial load waits after a failure, and after the first refusal
 #: of a bundle over a limit.
@@ -337,7 +342,8 @@ class ApiPolicySource(BasePolicySource):
 
         The bundle is requested from ``url/bundle.tar.gz``. A ``url`` with a query string
         whose path ends in ``/bundle.tar.gz`` already, such as a signed URL of a storage
-        service, is requested as written, its query string kept at its end.
+        service, is requested as written, its query string kept at its end. The request has no
+        Content-Type, which a signature may cover.
 
         Read more on Etag here:
         https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/ETag
@@ -370,11 +376,12 @@ class ApiPolicySource(BasePolicySource):
         )
 
         full_url = _bundle_url(url, path)
-        headers = {"content-type": "application/gzip", **auth_headers, **etag_headers}
+        requested_url = _as_written(full_url) if full_url == url else full_url
+        headers = {**auth_headers, **etag_headers}
 
         async with (
             aiohttp.ClientSession(trust_env="Authorization" not in auth_headers) as session,
-            await get_through_env_proxy(session, full_url, headers) as response,
+            await get_through_env_proxy(session, requested_url, headers) as response,
         ):
             _raise_if_not_found(response, full_url)
             if response.status == status.HTTP_304_NOT_MODIFIED:
@@ -504,6 +511,23 @@ def _bundle_url(url: str | None, file_name: str) -> str:
         if parts.query and parts.path.endswith(f"/{file_name}"):
             return url
     return f"{url}/{file_name}"
+
+
+def _as_written(url: str) -> URL | str:
+    """``url`` in the form that the HTTP client requests without changing its percent-encoding.
+
+    In a string, the client changes some of it, such as ``%2F`` in a query to ``/``, and a
+    service that signs a URL's text then refuses the request. A ``url`` that holds a character
+    to encode, or that the client cannot read, stays a string: the client encodes the first, and
+    refuses the second with its own error.
+    """
+    if _ENCODED_URL.fullmatch(url) is None:
+        return url
+    try:
+        URL(url)
+    except ValueError:
+        return url
+    return URL(url, encoded=True)
 
 
 def _raise_if_not_found(response: aiohttp.ClientResponse, full_url: str) -> None:
