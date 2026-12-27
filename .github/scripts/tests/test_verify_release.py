@@ -874,6 +874,9 @@ def test_an_answer_that_passes_after_curl_retried_an_error_passes(
 
 RELEASE_JSON = "https://pypi.org/pypi/opal-common/0.10.0/json"
 WAIT = ("--wait", "5", "--interval", "0.05")
+# A wait that runs out. It must still be longer than one read: the deadline starts before the
+# first read, and a read starts fake curl processes, which can take over 0.2 s on a busy runner.
+WAIT_THAT_RUNS_OUT = ("--wait", "1.5", "--interval", "0.05")
 
 
 def provenance_url(name: str) -> str:
@@ -930,7 +933,7 @@ def test_a_file_pypi_still_does_not_have_when_the_wait_is_over_fails(verify: Ver
     verify.published("opal-common", "0.10.0", ["a.whl"])
     verify.build("opal-common", "a.tar.gz")
 
-    result = verify.run_packages("opal-common", wait=("--wait", "0.3", "--interval", "0.05"))
+    result = verify.run_packages("opal-common", wait=WAIT_THAT_RUNS_OUT)
 
     assert result.returncode == 1
     assert "verify-release: version 0.10.0: a.tar.gz: built by this run, not on PyPI" in (
@@ -945,9 +948,7 @@ def test_the_wait_is_one_for_all_the_projects(verify: Verify) -> None:
     verify.build("opal-common", "a.whl")
     verify.build("opal-server", "b.whl")
 
-    result = verify.run_packages(
-        "opal-common", "opal-server", wait=("--wait", "0.2", "--interval", "0.05")
-    )
+    result = verify.run_packages("opal-common", "opal-server", wait=WAIT_THAT_RUNS_OUT)
 
     assert result.returncode == 1
     assert "opal-server 0.10.0: not on PyPI (HTTP 404)" in result.stdout
