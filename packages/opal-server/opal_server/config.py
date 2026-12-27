@@ -1590,10 +1590,12 @@ class OpalServerConfig(Confi):
     STATISTICS_SERVER_KEEPALIVE_TIMEOUT = confi.float(
         "STATISTICS_SERVER_KEEPALIVE_TIMEOUT",
         20.0,
-        description="With STATISTICS_ENABLED, how many seconds the statistics keep "
-        "counting a server worker after its last keepalive. Each worker sends one "
-        "every half of this, and after a keepalive that fails it waits as long "
-        "before the next. With statistics on or off, a value that is not a number, "
+        description="With STATISTICS_ENABLED, after how many seconds without a "
+        "keepalive the statistics drop a server worker and its clients. Each worker "
+        "sends a keepalive and checks the others every half of this, and after a "
+        "keepalive that fails it waits as long before the next. A worker that was "
+        "killed goes, with its clients, between 1.25 and 1.75 times this long after "
+        "its last keepalive. With statistics on or off, a value that is not a number, "
         "0 or less, inf or nan stops the server, and every opal-server command, at "
         "start with a one-line error.",
         finite=True,
