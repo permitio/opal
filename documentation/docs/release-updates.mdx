@@ -34,14 +34,20 @@ OPAL now runs on fastapi-websocket-pubsub 2.0, fastapi-websocket-rpc 0.2 and per
 after a refusal. OPAL's own code for these is gone. The wire format is unchanged: opal-client
 0.8, 0.9 and 0.10.0 work against a 0.10.1 server, and a 0.10.1 client against a 0.10.0 server.
 
-Most deployments need no settings change. Check two settings before you upgrade:
+Most deployments need no settings change for this. Check two things before you upgrade,
+`OPAL_BROADCAST_URI` and the `/ws` limits:
 
 - A `rediss://` `OPAL_BROADCAST_URI` with a TLS option other than `ssl_ca_certs`, `ssl_cert_reqs`,
-  `ssl_certfile`, `ssl_check_hostname` and `ssl_keyfile`. The server drops such an option, and
-  without `ssl_ca_path`, `ssl_ca_data` or `ssl_password` its workers may not reach Redis: see
-  **Redis URI** below for what to write instead.
-- A negative `OPAL_PUBSUB_CLIENT_*` limit, which now stops the server at start. Write `0` for no
-  limit.
+  `ssl_certfile`, `ssl_check_hostname` and `ssl_keyfile`. The server drops such an option. Without
+  `ssl_ca_path` or `ssl_ca_data` its workers may not reach Redis, and with a client key that
+  needs its `ssl_password` the server does not start: see **Redis URI** below for what to write
+  instead.
+- An `OPAL_BROADCAST_URI` that never worked, such as `none`, or `pulsar://` without its driver.
+  0.10.0 started with it, served its own clients and logged an ERROR at each attempt to
+  connect. 0.10.1 does not start with it. For one server with one worker, unset it or leave
+  it empty.
+- A negative `OPAL_PUBSUB_CLIENT_*` limit, which now stops the server at start (the settings are
+  listed below). Write `0` for no limit.
 
 What changes:
 
@@ -93,21 +99,24 @@ What changes:
   the server refuses it before the host. Of the other query
   parameters, only the TLS options `ssl_ca_certs`, `ssl_cert_reqs`, `ssl_certfile`,
   `ssl_check_hostname` and `ssl_keyfile` of a `rediss://` URI have an effect. The server drops
-  the rest, with a warning that names them, and still starts: options such as `socket_timeout`
+  the rest, with a warning that names them (a name redis-py does not know is not shown, as it
+  can be a part of a password), and still starts: options such as `socket_timeout`
   or `max_connections`, an option without a value (such as `ssl_cert_reqs=`), which 0.10.0
   ignored, the values after the first of a TLS option given more than once, which 0.10.0
   ignored too, and the other TLS options that 0.10.0 handed to redis-py (`ssl_ca_path`,
   `ssl_ca_data`, `ssl_password`, `ssl_min_version`, `ssl_ciphers`). Give a private CA in
-  `ssl_ca_certs`, as a file, and a client key that needs no password, or TLS with Redis fails;
+  `ssl_ca_certs`, as a file, or TLS with Redis fails, and a client key that needs no password;
   the TLS versions and ciphers are Python's defaults. The `ssl_*` options take fewer spellings:
   `ssl_cert_reqs` is `none`, `optional` or `required`, and `ssl_check_hostname` is `true`,
   `false`, `yes`, `no`, `1` or `0`. 0.10.0 took any value of `ssl_check_hostname`: `off`, `f`
   and `n` meant false too, in any case, any other value true, and with `ssl_cert_reqs=none` it
   checked no host name. The server replaces a value the backend does not take, or `true` beside
   `ssl_cert_reqs=none`, by `true` or `false` as 0.10.0 read it, with a warning at startup that
-  names the value it uses. `ssl_keyfile` without `ssl_certfile` is refused, as in 0.10.0. A URI
-  the broadcaster refuses stops the server at start with exit code 3, as in 0.10.0, after one
-  ERROR without the password: `Cannot start: OPAL_BROADCAST_URI cannot be used: <why>`.
+  names the value it uses. `ssl_keyfile` without `ssl_certfile` is refused, as in 0.10.0.
+- **A URI the broadcaster refuses stops the server at start** with exit code 3, after one ERROR
+  without the password: `Cannot start: OPAL_BROADCAST_URI cannot be used: <why>`. 0.10.0
+  stopped only for a Redis URI, or one that is not a valid URL. With any other that it could
+  not use, it started without a backbone and logged an ERROR at each attempt to connect.
 - **Close codes.** The server closes a `/ws` peer with 1008 and a reason when it refuses the
   peer (a topic it may not use, too many topics, too much data in a publish), with 1013 when the
   peer falls behind or the broadcaster gave up, and with 1012 for the resync after a backbone
