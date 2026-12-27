@@ -40,11 +40,23 @@ To use Apache Pulsar as the backbone, set the `OPAL_BROADCAST_URI` environment v
 OPAL_BROADCAST_URI=pulsar://pulsar-host-name:6650
 ```
 
-The "pulsar://" prefix tells OPAL-server to use Apache Pulsar.
+The "pulsar://" prefix tells OPAL-server to use Apache Pulsar. The URI takes only a host and a port. Since 0.10.1 the server does not start with one that has credentials, a query or a fragment, which earlier versions ignored.
 
 ### Pulsar Topic
 
-OPAL-server uses a single Pulsar topic for all communication, named by `OPAL_BROADCAST_CHANNEL_NAME` (`EventNotifier` by default). This topic is automatically created when the producer and consumer are initialized.
+OPAL-server uses a single Pulsar topic for all communication, named by `OPAL_BROADCAST_CHANNEL_NAME` (`EventNotifier` by default). This topic is automatically created when a worker first reads it or publishes to it. Each worker reads the topic with a Pulsar reader of its own, so it gets every broadcast, and leaves no subscription on the broker.
+
+### Upgrading to 0.10.1
+
+Up to 0.10.0, all the workers shared one Pulsar subscription, `broadcast_subscription_` followed by the topic's name, and each broadcast reached only one of them. Since 0.10.1 every worker gets every broadcast. While workers of both versions run, those of 0.10.0 go on sharing the subscription.
+
+The subscription stays on the broker after the upgrade. Nothing reads it any more, so Pulsar keeps every new broadcast for it, until the topic reaches the broker's backlog quota and the broker refuses new broadcasts, or, without a quota, until the disk is full. Delete it as soon as the last worker of 0.10.0 has stopped:
+
+```bash
+bin/pulsar-admin topics unsubscribe --subscription broadcast_subscription_EventNotifier EventNotifier
+```
+
+If you set `OPAL_BROADCAST_CHANNEL_NAME`, write its value in both places instead of `EventNotifier`. If you go back to 0.10.0 and the subscription is still there, delete it before the workers of 0.10.0 start: they would receive every broadcast that it kept. They make a new one. See [Pulsar subscriptions](https://github.com/permitio/broadcaster/blob/0.3.0/MIGRATION.md#m06--pulsar-subscriptions) in the broadcaster's upgrade guide.
 
 ## Docker Compose Example
 
@@ -99,7 +111,7 @@ opal-client publish-data-update --src-url https://api.country.is/23.54.6.78 -t p
 ```
 
 You should see the effect in:
-- OPAL-server logs: "Broadcasting incoming event"
+- OPAL-server logs: the request, `"POST /data/config HTTP/1.1" 200`. Each worker logs `Broadcast reader subscribed` when it starts to read the Pulsar topic, and a worker that cannot send a broadcast to Pulsar logs `Broadcasting failed`. A broadcast that is sent logs nothing.
 - OPAL-client: Receiving and acting on the event
 - Pulsar: Event data in the `EventNotifier` topic
 

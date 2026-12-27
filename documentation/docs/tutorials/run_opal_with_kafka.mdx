@@ -26,7 +26,7 @@ notice the "kafka://" prefix, that's how we tell OPAL-server to use Kafka.
 #### Running Kafka with Advanced config
 
 To run Kafka with SASL and/or other advanced configuration checkout the docs for the broadcaster here:
-https://github.com/permitio/broadcaster#kafka-environment-variables
+https://github.com/permitio/broadcaster#kafka
 
 #### Setting a Kafka topic (aka Backbone channel)
 
@@ -57,7 +57,7 @@ opal-client publish-data-update --src-url https://api.country.is/23.54.6.78 -t p
 
 You should see the effect in:
 
-- OPAL-server - you should see "Broadcasting incoming event" in the logs
+- OPAL-server - you should see the request in the logs: `"POST /data/config HTTP/1.1" 200`. Each worker logs `Broadcast reader subscribed` when it starts to read the Kafka topic, and a worker that cannot send a broadcast to Kafka logs `Broadcasting failed`. A broadcast that is sent logs nothing.
 - OPAL-client - should receive and act on the event
 - Kafka - should see the event and it's data in the topic
   something like:
