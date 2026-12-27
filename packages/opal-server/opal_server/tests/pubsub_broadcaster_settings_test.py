@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from opal_common.http_utils import redact_sensitive_text
 from opal_common.tests.keyless_start import error_lines, free_port, keyless_env, run
+from opal_common.tests.log_capture import capture_records
 from opal_server import pubsub as pubsub_module
 from opal_server.config import opal_server_config
 from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
@@ -98,8 +100,20 @@ def test_a_setting_the_library_reads_otherwise_is_translated(
             "ssl_keyfile in the Redis URL needs ssl_certfile",
         ),
         (f"nats://user:{_PASSWORD}@localhost:4222", "Unsupported backend: 'nats'"),
+        (f"redis://:{_PASSWORD}@redis?port=redis", "The port in the Redis URL is not a number"),
+        (f"redis://:{_PASSWORD}[@redis:6379", "The broadcast URL is not valid"),
+        (f"redis://:{_PASSWORD}\u2100@redis:6379", "The broadcast URL is not valid"),
+        (f"postgres://opal:{_PASSWORD}[@db/opal", "The broadcast URL is not valid"),
     ],
-    ids=["ssl_cert_reqs", "ssl_keyfile", "scheme"],
+    ids=[
+        "ssl_cert_reqs",
+        "ssl_keyfile",
+        "scheme",
+        "query port",
+        "redis bracket",
+        "redis character urlsplit refuses",
+        "postgres bracket",
+    ],
 )
 def test_a_uri_the_broadcaster_refuses_is_named_by_its_setting(uri: str, refusal: str) -> None:
     """Not by "the Redis URL" alone, which is all the broadcaster's message says."""
@@ -108,6 +122,31 @@ def test_a_uri_the_broadcaster_refuses_is_named_by_its_setting(uri: str, refusal
 
     assert refusal in str(refused.value)
     assert _PASSWORD not in str(refused.value)
+
+
+@pytest.mark.parametrize("delimiter", ["/", "?", "#"])
+@pytest.mark.parametrize("start", ["first-41", "1234"], ids=["text", "digits"])
+def test_a_redis_password_that_ends_the_host_early_is_refused_with_where_to_write_it(
+    start: str, delimiter: str
+) -> None:
+    """Such a character ends the host: digits before it read as the port, on localhost.
+
+    Percent-encoding it before the host does not help, as Redis gets that password as written, so
+    the refusal names the query's ``password``. No line shows a part of the password, and the
+    log's redaction leaves the refusal whole.
+    """
+    uri = f"redis://:{start}{delimiter}second-41@redis:6379/0"
+    with (
+        capture_records() as logs,
+        pytest.raises(ValueError, match=r"^OPAL_BROADCAST_URI cannot be used: ") as refused,
+    ):
+        _pubsub(broadcaster_uri=uri)
+
+    refusal = str(refused.value)
+    assert "in the query of the URI instead, as its option 'password', percent-encoded" in refusal
+    assert redact_sensitive_text(refusal) == refusal
+    said = [refusal, *(record["message"] for record in logs.emitted)]
+    assert not [line for line in said if start in line or "second-41" in line]
 
 
 def test_under_uvicorn_the_refused_uri_is_one_error_line_and_exit_code_3(tmp_path: Path) -> None:

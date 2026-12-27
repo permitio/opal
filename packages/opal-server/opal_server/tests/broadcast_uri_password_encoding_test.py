@@ -13,6 +13,9 @@ is tell an operator at startup when the password decodes to something no
 password holds, a control character, without warning about a correctly
 escaped one. A Redis password is sent to Redis as written, as by every
 release before 0.10.1, although the broadcaster's Redis backend decodes it.
+
+The rest of a Redis URI means what it did in 0.10.0 too, whose redis-py read
+its host, port and path more loosely than the backend does.
 """
 
 from collections.abc import Iterator
@@ -247,6 +250,17 @@ def test_the_broadcaster_the_server_builds_sends_a_redis_password_as_written(
         ),
         ("rediss://redis:6380?ssl_password=", "rediss://redis:6380", "ssl_password"),
         ("redis://redis:6379?password=", "redis://redis:6379", "password"),
+        (
+            "redis://redis:6379/0?port=7000&host=other",
+            "redis://redis:6379/0",
+            "host, port",
+        ),
+        ("redis://redis:6379/0?client_name=opal@prod", "redis://redis:6379/0", "client_name"),
+        (
+            "rediss://redis:6380?ssl_ca_certs=/etc/opal@prod/ca.pem",
+            "rediss://redis:6380?ssl_ca_certs=%2Fetc%2Fopal%40prod%2Fca.pem",
+            None,
+        ),
     ],
     ids=[
         "no-options",
@@ -263,6 +277,9 @@ def test_the_broadcaster_the_server_builds_sends_a_redis_password_as_written(
         "tls-option-without-a-value-beside-one-with",
         "tls-option-without-a-counterpart-or-a-value",
         "query-password-without-a-value",
+        "query-address-beside-the-one-of-the-uri",
+        "at-in-an-option",
+        "at-in-a-tls-option",
     ],
 )
 def test_redis_options_the_broadcaster_does_not_take_are_dropped_with_a_warning(
@@ -274,7 +291,8 @@ def test_redis_options_the_broadcaster_does_not_take_are_dropped_with_a_warning(
     authenticates, or what a pub/sub channel delivers. TLS options mean nothing without
     ``rediss://``, where the backend refuses them too. A user name or password in the query is
     used when the URI has none before its host, as redis-py did; beside one, it had no effect.
-    The backend refuses an option without a value, which redis-py's ``parse_qs`` left out.
+    So is a host or port, when the URI has none in its place. The backend refuses an option
+    without a value, which redis-py's ``parse_qs`` left out, and a raw ``@`` in a value.
     """
     assert redis_uri_for_the_broadcaster(uri) == expected
     warnings = [str(r["message"]) for r in captured_warnings if r["level"].name == "WARNING"]
@@ -284,6 +302,94 @@ def test_redis_options_the_broadcaster_does_not_take_are_dropped_with_a_warning(
         [warning] = warnings
         assert f"the server ignores them: {dropped}." in warning
         assert "have no effect" in warning
+
+
+def test_text_in_the_query_that_is_no_redis_option_is_not_shown(
+    captured_warnings: list[Record],
+) -> None:
+    """An ``&`` that is not percent-encoded ends the password: what follows is a part of it."""
+    uri = redis_uri_for_the_broadcaster("redis://redis:6379/0?password=first-41&second-41")
+
+    assert connection_options(uri)["password"] == "first-41"
+    [warning] = [str(r["message"]) for r in captured_warnings if r["level"].name == "WARNING"]
+    assert "holds text that is no Redis option" in warning
+    assert not [r for r in captured_warnings if "-41" in str(r["message"])]
+
+
+@pytest.mark.parametrize(
+    ("uri", "host", "port"),
+    [
+        ("redis://redis?port=6380", "redis", 6380),
+        ("redis://redis:?port=6380", "redis", 6380),
+        ("redis://?host=other&port=6380", "other", 6380),
+        ("redis:///0?host=other", "other", 6379),
+        ("redis://:6381?host=other", "other", 6381),
+        ("redis://opal:pw@?host=other", "other", 6379),
+        ("redis://?host=%3A%3A1&port=6380", "::1", 6380),
+        ("rediss://[::1]?port=6380", "::1", 6380),
+        ("redis://redis?port=6380&port=6381", "redis", 6380),
+        ("redis://[fe80::1%25eth0]:6380", "fe80::1%eth0", 6380),
+    ],
+    ids=[
+        "port",
+        "port-beside-an-empty-one",
+        "both",
+        "host",
+        "host-beside-a-port",
+        "host-beside-credentials",
+        "ipv6-host",
+        "port-beside-an-ipv6-host",
+        "first-of-two-ports",
+        "ipv6-zone",
+    ],
+)
+def test_the_redis_client_connects_to_the_address_that_redis_py_read(
+    captured_warnings: list[Record], *, uri: str, host: str, port: int
+) -> None:
+    """0.10.0's redis-py took the host and the port from the query when the URI had none.
+
+    Without them the server would connect to localhost, or to port 6379. redis-py also
+    percent-decoded the host, which the backend does not.
+    """
+    options = connection_options(redis_uri_for_the_broadcaster(uri))
+
+    assert (options["host"], options["port"]) == (host, port)
+    assert not [r for r in captured_warnings if r["level"].name == "WARNING"]
+
+
+@pytest.mark.parametrize(
+    ("end", "database", "ignored"),
+    [
+        ("/", 0, None),
+        ("/3", 3, None),
+        ("/3/", 3, None),
+        ("//3", 3, None),
+        ("/%33", 3, None),
+        ("/3 ", 3, None),
+        ("/my-db", 0, "The path"),
+        ("/-1", 0, "The path"),
+        ("/3#my-db", 3, "a fragment"),
+    ],
+)
+def test_a_redis_uri_may_end_as_redis_py_let_it(
+    captured_warnings: list[Record], *, end: str, database: int, ignored: str | None
+) -> None:
+    """The backend takes only ``/`` and digits, and refuses a fragment; the server starts.
+
+    0.10.0's redis-py read the database from the path without its slashes, and ignored one that
+    is no number, and a fragment. A warning says so, without the text it ignores.
+    """
+    options = connection_options(redis_uri_for_the_broadcaster(f"redis://redis:6379{end}"))
+
+    assert (options["host"], options["port"], options["db"]) == ("redis", 6379, database)
+    warnings = [str(r["message"]) for r in captured_warnings if r["level"].name == "WARNING"]
+    if ignored is None:
+        assert warnings == []
+    else:
+        [warning] = warnings
+        assert ignored in warning
+        assert "the server ignores it" in warning
+        assert "my-db" not in warning
 
 
 @pytest.mark.parametrize(
@@ -422,6 +528,9 @@ def test_an_ssl_check_hostname_the_backend_takes_is_given_as_written(
         "redis://redis:6379/0?username=opal&password=s3cret",
         "rediss://redis:6380?ssl_check_hostname=off",
         "rediss://redis:6380?ssl_cert_reqs=none&ssl_check_hostname=true",
+        "redis://redis:6379/0/",
+        "redis://redis:6379/opal#main",
+        "redis://?host=redis&port=6380",
     ],
     ids=[
         "redis-py-option",
@@ -431,6 +540,9 @@ def test_an_ssl_check_hostname_the_backend_takes_is_given_as_written(
         "query-credentials",
         "check-hostname-off",
         "check-hostname-beside-no-verification",
+        "slash-after-the-database",
+        "path-and-fragment",
+        "query-address",
     ],
 )
 def test_pubsub_starts_with_a_redis_uri_that_worked_with_0_10_0(uri: str) -> None:
@@ -455,6 +567,8 @@ def test_pubsub_starts_with_a_redis_uri_that_worked_with_0_10_0(uri: str) -> Non
         ("redis://us%40er@redis:6379?username=other&password=pw", "us@er", "pw"),
         ("redis://:netloc@redis:6379?username=opal&password=query", "opal", "netloc"),
         ("redis://redis:6379/0?username=op%40al", "op@al", None),
+        ("redis://redis:6379/0?username=opal&password=p@ss", "opal", "p@ss"),
+        ("redis://opal@redis:6379/0?password=p%2Fw%3Fx%23y%5Bz%5D%26", "opal", "p/w?x#y[z]&"),
     ],
     ids=[
         "both",
@@ -466,6 +580,8 @@ def test_pubsub_starts_with_a_redis_uri_that_worked_with_0_10_0(uri: str) -> Non
         "user-before-the-host",
         "password-before-the-host",
         "user-alone",
+        "raw-at",
+        "characters-no-password-before-the-host-can-hold",
     ],
 )
 def test_the_redis_client_gets_the_credentials_of_the_query_as_redis_py_did(

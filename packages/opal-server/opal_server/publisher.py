@@ -1,6 +1,15 @@
+import re
 import unicodedata
 from typing import TYPE_CHECKING
-from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import (
+    SplitResult,
+    parse_qsl,
+    quote,
+    unquote,
+    urlencode,
+    urlsplit,
+    urlunsplit,
+)
 
 from opal_common.logger import logger
 from opal_common.topics.publisher import PeriodicPublisher, ServerSideTopicPublisher
@@ -12,12 +21,47 @@ if TYPE_CHECKING:
 _REDIS_URI_OPTIONS = frozenset(
     {"ssl_ca_certs", "ssl_cert_reqs", "ssl_certfile", "ssl_check_hostname", "ssl_keyfile"}
 )
+# The query options that redis-py took from a URI in OPAL 0.10.0. A warning names only these: any
+# other name can be a part of a password that was not percent-encoded.
+_REDIS_PY_OPTIONS = _REDIS_URI_OPTIONS | {
+    "client_name",
+    "db",
+    "decode_responses",
+    "encoding",
+    "encoding_errors",
+    "health_check_interval",
+    "host",
+    "legacy_responses",
+    "lib_name",
+    "lib_version",
+    "max_connections",
+    "password",
+    "port",
+    "protocol",
+    "retry_on_error",
+    "retry_on_timeout",
+    "socket_connect_timeout",
+    "socket_keepalive",
+    "socket_read_size",
+    "socket_timeout",
+    "ssl_ca_data",
+    "ssl_ca_path",
+    "ssl_ciphers",
+    "ssl_exclude_verify_flags",
+    "ssl_include_verify_flags",
+    "ssl_min_version",
+    "ssl_password",
+    "timeout",
+    "username",
+}
 _FALSE = frozenset({"false", "no", "0"})
 # The values of ssl_check_hostname that the backend takes, in any case, and what they mean.
 _BACKEND_BOOLEANS = {"true": True, "yes": True, "1": True, "false": False, "no": False, "0": False}
 # The values that redis-py's to_bool, which read ssl_check_hostname in OPAL 0.10.0, took for false
 # once upper-cased. It took any other value for true.
 _REDIS_PY_FALSE = frozenset({"0", "F", "FALSE", "N", "NO", "OFF"})
+# The port at the end of an address, whose host can be an IPv6 one in brackets.
+_PORT = re.compile(r":[^:\]]+$")
 
 
 def password_decodes_to_control_characters(uri: str) -> bool:
@@ -49,12 +93,12 @@ def warn_on_unescaped_percent_in_uri(uri: str) -> None:
     Args:
         uri: The broadcast URI to check.
     """
-    if urlsplit(uri).scheme in ("redis", "rediss"):
-        try:
-            password = urlsplit(uri).password
-        except ValueError:  # a malformed URI, such as one with unmatched brackets
-            return
-        if password is not None and "%" in password:
+    try:
+        parts = urlsplit(uri)
+    except ValueError:  # a malformed URI, such as one with unmatched brackets
+        return
+    if parts.scheme in ("redis", "rediss"):
+        if parts.password is not None and "%" in parts.password:
             logger.warning(
                 "The Redis password in OPAL_BROADCAST_URI holds a %: it is sent to Redis as "
                 "written, not percent-decoded (as by every release before), so a %25 in it "
@@ -79,31 +123,46 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
 
     OPAL 0.10.0 handed every redis-py option of a Redis URI's query to redis-py. A ``username``
     or ``password`` there, which redis-py used when the URI has none before its host, moves
-    before the host, as redis-py read it. The Redis backend of permit-broadcaster takes no
-    other option but its TLS ones, on a ``rediss://`` URI, and refuses any other, or one without
-    a value (which redis-py ignored), which would stop the server at start. Those others are
-    dropped, with a warning that names them: none changes which Redis the server reaches, how
-    it authenticates, or what a pub/sub channel delivers. The TLS options of redis-py that the
-    backend does not take (``ssl_ca_path``, ``ssl_password`` and others) are dropped with a
+    before the host, as redis-py read it. A ``host`` or ``port`` there, which redis-py used when
+    the URI has none before its path, moves to its place too. The Redis backend of
+    permit-broadcaster takes no other option but its TLS ones, on a ``rediss://`` URI, and refuses
+    any other, or one without a value (which redis-py ignored), which would stop the server at
+    start. Those others are dropped, with a warning that names them: none changes which Redis the
+    server reaches, how it authenticates, or what a pub/sub channel delivers. A name that redis-py
+    did not know is not shown, as it can be a part of a password. The TLS options of redis-py that
+    the backend does not take (``ssl_ca_path``, ``ssl_password`` and others) are dropped with a
     warning of their own, which names the options the backend takes: without them TLS can fail.
     A TLS option given more than once keeps its first value that is not blank, which redis-py
     used (the backend would take the last), and the warning of options without effect names the
     option. An ``ssl_check_hostname`` that the backend refuses, or reads otherwise than redis-py
     did, is written as ``true`` or ``false``, as redis-py read it, with a warning that names the
     value used. A ``rediss://`` URI whose first values turn TLS verification off gets a warning
-    too. Other URIs are returned as they are.
+    too.
+
+    The path is written as redis-py read it, which took ``/0/`` for database 0. One that is no
+    database number is dropped with a warning (pub/sub is the same in every database), and so is
+    a fragment, which redis-py ignored. Other URIs, and one that is not a valid URL, which the
+    broadcaster refuses, are returned as they are.
 
     Args:
         uri: The broadcast URI.
 
     Returns:
         The URI to give the broadcaster.
+
+    Raises:
+        ValueError: an ``@`` follows the host of a Redis URI, as when a ``/``, ``?`` or ``#`` in
+            its password ends the host early. The message holds no part of the URI.
     """
-    parts = urlsplit(uri)
+    try:
+        parts = urlsplit(uri)
+    except ValueError:
+        return uri
     if parts.scheme not in ("redis", "rediss"):
         return uri
     options = parse_qsl(parts.query, keep_blank_values=True)
-    netloc, moved = _redis_netloc_for_the_broadcaster(parts.netloc, options)
+    _refuse_an_at_after_the_host(parts, options)
+    netloc, moved = _redis_netloc_for_the_broadcaster(parts, options)
     taken = _REDIS_URI_OPTIONS if parts.scheme == "rediss" else frozenset()
     kept, repeated = _first_values(options, taken)
     kept = _check_hostname_as_redis_py_read_it(kept)
@@ -118,34 +177,85 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
             "Redis the URI names"
         )
     _warn_on_dropped_redis_options(parts.scheme, options, kept, moved, repeated)
-    query = parts.query if kept == options else urlencode(kept)
-    if (netloc, query) == (parts.netloc, parts.query):
-        return uri
-    return urlunsplit(parts._replace(netloc=netloc, query=query))
+    if parts.fragment:
+        logger.warning(
+            "OPAL_BROADCAST_URI has a fragment (a # and what follows it), and the server ignores "
+            "it. Remove it from the URI, or write the # as %23 when it belongs to a password in "
+            "the query."
+        )
+    path = _redis_path_for_the_broadcaster(parts.path)
+    return urlunsplit((parts.scheme, netloc, path, urlencode(kept), ""))
+
+
+def _refuse_an_at_after_the_host(parts: SplitResult, options: list[tuple[str, str]]) -> None:
+    """Refuse a Redis URI with an ``@`` after its host, but for one in the value of an option.
+
+    The text before that ``@`` can be the rest of a password, whose start was then read as the
+    port, up to a ``/``, ``?`` or ``#`` in it.
+
+    Raises:
+        ValueError: there is one. The message holds no part of the URI.
+    """
+    if "@" in parts.path + parts.fragment or any(
+        "@" in name or ("@" in value and name not in _REDIS_PY_OPTIONS) for name, value in options
+    ):
+        msg = (
+            "an '@' follows the host of the Redis URI, as when a '/', '?' or '#' in the password "
+            "ends the host early. A password before the host is sent to Redis as written: give "
+            "one that holds such a character in the query of the URI instead, as its option "
+            "'password', percent-encoded. In a user name, percent-encode these characters"
+        )
+        raise ValueError(msg)
+
+
+def _redis_path_for_the_broadcaster(path: str) -> str:
+    """``path`` as redis-py read it: a ``/`` and a database number, or nothing.
+
+    redis-py left the slashes out of the percent-decoded path and ignored one that ``int`` does
+    not read. A path that is dropped gets a warning.
+    """
+    digits = unquote(path).replace("/", "")
+    try:
+        database = int(digits or 0)
+    except ValueError:
+        database = -1
+    if database < 0:
+        logger.warning(
+            "The path of OPAL_BROADCAST_URI is not a Redis database number, and the server "
+            "ignores it. Remove it from the URI: the broadcaster works the same in every database."
+        )
+    return f"/{database}" if digits and database >= 0 else ""
 
 
 def _redis_netloc_for_the_broadcaster(
-    netloc: str, options: list[tuple[str, str]]
+    parts: SplitResult, options: list[tuple[str, str]]
 ) -> tuple[str, set[str]]:
-    """``netloc`` for the Redis backend, and the names of the query options moved into it.
+    """The netloc for the Redis backend, and the names of the query options moved into it.
 
     The backend percent-decodes the user name and the password. The password is percent-encoded
-    once more, so that it reaches Redis as written. The first ``username`` and ``password`` of
-    the query that have a value, as redis-py read them, move in when ``netloc`` has none.
+    once more, so that it reaches Redis as written. The first ``username``, ``password``, ``host``
+    and ``port`` of the query that have a value, as redis-py read them, move in when the netloc
+    of ``parts`` has none. The backend does not percent-decode the host, which redis-py did: the
+    ``%25`` before the zone of an IPv6 address is written as ``%``.
     """
-    userinfo, _, host = netloc.rpartition("@")
+    userinfo, _, address = parts.netloc.rpartition("@")
     username, _, password = userinfo.partition(":")
     moved: set[str] = set()
+    address = address.replace("%25", "%")
+    if parts.hostname is None and (value := _first_value(options, "host")):
+        address = (f"[{value}]" if ":" in value else value) + address
+        moved.add("host")
+    if not _PORT.search(address) and (value := _first_value(options, "port")):
+        address = f"{address.removesuffix(':')}:{value}"
+        moved.add("port")
     if not username and (value := _first_value(options, "username")):
         username = quote(value, safe="")
         moved.add("username")
     if not password and (value := _first_value(options, "password")):
         password = value
         moved.add("password")
-    if not password and not moved:
-        return netloc, moved
     credentials = username + (f":{quote(password, safe='')}" if password else "")
-    return f"{credentials}@{host}", moved
+    return f"{credentials}@{address}" if credentials else address, moved
 
 
 def _first_value(options: list[tuple[str, str]], name: str) -> str:
@@ -218,9 +328,17 @@ def _warn_on_dropped_redis_options(
 
     A TLS option of a ``rediss://`` URI that had a value, which redis-py used, gets a warning of
     its own, which names the TLS options the backend takes. The options ``repeated`` are named
-    with the options without effect: their values after the first one are dropped.
+    with the options without effect: their values after the first one are dropped. A name that
+    redis-py did not know gets a warning that does not show it.
     """
     dropped = {name for name, _ in options} - {name for name, _ in kept} - moved
+    if dropped - _REDIS_PY_OPTIONS:
+        logger.warning(
+            "The query of OPAL_BROADCAST_URI holds text that is no Redis option, and the server "
+            "ignores it. It is not shown here, as it can be a part of a password: percent-encode "
+            "a password in the query. Otherwise remove the text from the URI."
+        )
+    dropped &= _REDIS_PY_OPTIONS
     tls = sorted(
         name
         for name in dropped

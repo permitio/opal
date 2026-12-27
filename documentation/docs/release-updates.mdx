@@ -76,7 +76,11 @@ setting must change at once.
   [`OPAL_BROADCAST_URI`](/getting-started/configuration#opal_broadcast_uri) is sent to Redis as
   written, as by every earlier release, and the server warns at startup when it has a `%`. A
   `username` or `password` in the URI's query, which 0.10.0 handed to redis-py, is still used
-  when the URI has none before its host, percent-decoded as in 0.10.0. Of the other query
+  when the URI has none before its host, percent-decoded as in 0.10.0, and so is a `host` or
+  `port` when the URI has none in its place. A path that is not a database number, and a
+  fragment, are ignored as in 0.10.0, with a warning. A password that holds a `/`, `?`, `#`,
+  `[` or `]` goes in the query, percent-encoded (`redis://host:6379/0?password=p%2Fw` for `p/w`):
+  the server refuses it before the host. Of the other query
   parameters, only the TLS options `ssl_ca_certs`, `ssl_cert_reqs`, `ssl_certfile`,
   `ssl_check_hostname` and `ssl_keyfile` of a `rediss://` URI have an effect. The server drops
   the rest, with a warning that names them, and still starts: options such as `socket_timeout`
@@ -91,9 +95,9 @@ setting must change at once.
   and `n` meant false too, in any case, any other value true, and with `ssl_cert_reqs=none` it
   checked no host name. The server replaces a value the backend does not take, or `true` beside
   `ssl_cert_reqs=none`, by `true` or `false` as 0.10.0 read it, with a warning at startup that
-  names the value it uses. `ssl_keyfile` without `ssl_certfile` is refused. A URI the broadcaster
-  refuses stops the server at start with exit code 3, as in 0.10.0, after one ERROR without the
-  password: `Cannot start: OPAL_BROADCAST_URI cannot be used: <why>`.
+  names the value it uses. `ssl_keyfile` without `ssl_certfile` is refused, as in 0.10.0. A URI
+  the broadcaster refuses stops the server at start with exit code 3, as in 0.10.0, after one
+  ERROR without the password: `Cannot start: OPAL_BROADCAST_URI cannot be used: <why>`.
 - **Close codes.** The server closes a `/ws` peer with 1008 and a reason when it refuses the
   peer (a topic it may not use, too many topics, too much data in a publish), with 1013 when the
   peer falls behind or the broadcaster gave up, and with 1012 for the resync after a backbone
