@@ -51,7 +51,7 @@ async def test_the_worker_stays_healthy_through_a_backbone_that_comes_back() -> 
     backbone = SharedBackbone()
     broadcaster = _broadcaster(backbone, max_retries=0)
     async with broadcaster.get_listening_context():
-        await until(lambda: backbone.subscriber_count() >= 1)
+        await until(lambda: broadcaster.is_connected)
         assert _healthy(broadcaster)
 
         backbone.fault()
@@ -61,7 +61,7 @@ async def test_the_worker_stays_healthy_through_a_backbone_that_comes_back() -> 
         assert _healthy(broadcaster)
 
         backbone.recover()
-        await until(lambda: backbone.subscriber_count() >= 1)
+        await until(lambda: broadcaster.is_connected)
         assert not broadcaster.in_gap
         assert _healthy(broadcaster)
 
@@ -71,7 +71,7 @@ async def test_the_worker_is_unhealthy_once_the_reader_gives_up() -> None:
     backbone = SharedBackbone()
     broadcaster = _broadcaster(backbone, max_retries=3)
     async with broadcaster.get_listening_context():
-        await until(lambda: backbone.subscriber_count() >= 1)
+        await until(lambda: broadcaster.is_connected)
         assert _healthy(broadcaster)
 
         backbone.fault()
