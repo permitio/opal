@@ -111,7 +111,7 @@ opal-client publish-data-update --src-url https://api.country.is/23.54.6.78 -t p
 ```
 
 You should see the effect in:
-- OPAL-server logs: the request, `"POST /data/config HTTP/1.1" 200`. Each worker logs `Broadcast reader subscribed` when it starts to read the Pulsar topic, and a worker that cannot send a broadcast to Pulsar logs `Broadcasting failed`. A broadcast that is sent logs nothing.
+- OPAL-server logs: the request, `"POST /data/config HTTP/1.1" 200`. Each worker logs `Broadcast reader subscribed` when it starts to read the Pulsar topic, and a worker that cannot reach Pulsar logs `Broadcast connection failed` or `Broadcasting failed`. A broadcast that is sent logs nothing.
 - OPAL-client: Receiving and acting on the event
 - Pulsar: Event data in the `EventNotifier` topic
 

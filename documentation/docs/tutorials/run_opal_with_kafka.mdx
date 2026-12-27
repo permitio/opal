@@ -57,7 +57,7 @@ opal-client publish-data-update --src-url https://api.country.is/23.54.6.78 -t p
 
 You should see the effect in:
 
-- OPAL-server - you should see the request in the logs: `"POST /data/config HTTP/1.1" 200`. Each worker logs `Broadcast reader subscribed` when it starts to read the Kafka topic, and a worker that cannot send a broadcast to Kafka logs `Broadcasting failed`. A broadcast that is sent logs nothing.
+- OPAL-server - you should see the request in the logs: `"POST /data/config HTTP/1.1" 200`. Each worker logs `Broadcast reader subscribed` when it starts to read the Kafka topic, and a worker that cannot reach Kafka logs `Broadcast connection failed` or `Broadcasting failed`. A broadcast that is sent logs nothing.
 - OPAL-client - should receive and act on the event
 - Kafka - should see the event and it's data in the topic
   something like:
