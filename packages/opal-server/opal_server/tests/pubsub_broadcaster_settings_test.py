@@ -4,8 +4,8 @@ It gets the ``OPAL_BROADCAST_*`` reconnect, settle and replay buffer settings. A
 settle time counts as 0, and ``OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES=0`` bounds the buffer
 by its size only, where the library's own 0 turns it off (pubsub_resync_test.py shows a
 publish held through an outage with it). A URI that the broadcaster refuses stops the server
-at start, as in 0.10.0: one ERROR that names ``OPAL_BROADCAST_URI`` and never the password,
-and exit code 3. With a blank URI there is no broadcaster, as with none.
+at start: one ERROR that names ``OPAL_BROADCAST_URI`` and never the password, and exit code
+3. With a blank URI there is no broadcaster, as with none.
 """
 
 import sys
@@ -149,6 +149,9 @@ async def test_a_server_with_an_empty_uri_delivers_an_update_to_its_client(
         (f"redis://:{_PASSWORD}[@redis:6379", "The broadcast URL is not valid"),
         (f"redis://:{_PASSWORD}\u2100@redis:6379", "The broadcast URL is not valid"),
         (f"postgres://opal:{_PASSWORD}[@db/opal", "The broadcast URL is not valid"),
+        ("redis:6379", "the Redis URI has no '//' after its scheme"),
+        ("rediss:/redis:6380/0", "the Redis URI has no '//' after its scheme"),
+        (f"redis:{_PASSWORD}@redis:6379", "the Redis URI has no '//' after its scheme"),
     ],
     ids=[
         "ssl_cert_reqs",
@@ -158,6 +161,9 @@ async def test_a_server_with_an_empty_uri_delivers_an_update_to_its_client(
         "redis bracket",
         "redis character urlsplit refuses",
         "postgres bracket",
+        "redis without slashes",
+        "redis with one slash",
+        "redis password without slashes",
     ],
 )
 def test_a_uri_the_broadcaster_refuses_is_named_by_its_setting(uri: str, refusal: str) -> None:
@@ -167,6 +173,18 @@ def test_a_uri_the_broadcaster_refuses_is_named_by_its_setting(uri: str, refusal
 
     assert refusal in str(refused.value)
     assert _PASSWORD not in str(refused.value)
+
+
+def test_a_uri_whose_driver_is_not_installed_is_named_by_its_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """opal-server does not install the driver of Pulsar, so it can be missing."""
+    monkeypatch.setitem(sys.modules, "pulsar", None)
+    monkeypatch.delitem(sys.modules, "broadcaster._backends.pulsar", raising=False)
+    refusal = r"^OPAL_BROADCAST_URI cannot be used: The driver for pulsar:// URLs is not"
+
+    with pytest.raises(ValueError, match=refusal):
+        _pubsub(broadcaster_uri="pulsar://pulsar:6650")
 
 
 @pytest.mark.parametrize("delimiter", ["/", "?", "#"])

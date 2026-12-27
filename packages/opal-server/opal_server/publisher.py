@@ -151,8 +151,9 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
         The URI to give the broadcaster.
 
     Raises:
-        ValueError: an ``@`` follows the host of a Redis URI, as when a ``/``, ``?`` or ``#`` in
-            its password ends the host early. The message holds no part of the URI.
+        ValueError: a Redis URI has no ``//`` after its scheme, which redis-py refused too, or
+            an ``@`` follows its host, as when a ``/``, ``?`` or ``#`` in its password ends the
+            host early. The message holds no part of the URI.
     """
     try:
         parts = urlsplit(uri)
@@ -160,6 +161,12 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
         return uri
     if parts.scheme not in ("redis", "rediss"):
         return uri
+    if not uri.lstrip().lower().startswith(f"{parts.scheme}://"):
+        msg = (
+            "the Redis URI has no '//' after its scheme, so it names no host. Write it as "
+            "redis://host:6379, or rediss://host:6379 for TLS"
+        )
+        raise ValueError(msg)
     options = parse_qsl(parts.query, keep_blank_values=True)
     _refuse_an_at_after_the_host(parts, options)
     netloc, moved = _redis_netloc_for_the_broadcaster(parts, options)

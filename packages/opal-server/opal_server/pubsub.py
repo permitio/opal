@@ -1106,9 +1106,9 @@ class PubSub:
                 PUBSUB_CLIENT_MAX_PENDING_BYTES.
 
         Raises:
-            ValueError: no broadcaster backend takes ``broadcaster_uri``, or one of the
-                ``OPAL_PUBSUB_CLIENT_*`` limits is negative.
-            ImportError: the driver of the broadcaster's backend is not installed.
+            ValueError: no broadcaster backend takes ``broadcaster_uri``, the driver of its
+                backend is not installed, or one of the ``OPAL_PUBSUB_CLIENT_*`` limits is
+                negative.
         """
         broadcaster_uri = load_conf_if_none(broadcaster_uri, opal_server_config.BROADCAST_URI)
         client_reply_timeout = load_conf_if_none(
@@ -1222,9 +1222,9 @@ class PubSub:
         it, counts as unset: ``scripts/start.sh`` starts one worker with it too.
 
         Raises:
-            ValueError: no backend takes the URI, or its backend refuses it. The message
-                names OPAL_BROADCAST_URI, and never holds the URI's password.
-            ImportError: the driver of the URI's backend is not installed.
+            ValueError: no backend takes the URI, its backend refuses it, or the driver of
+                its backend is not installed. The message names OPAL_BROADCAST_URI, and
+                never holds the URI's password.
         """
         if broadcaster_uri is None or not broadcaster_uri.strip():
             logger.info("Pub/Sub broadcaster is off")
@@ -1250,7 +1250,7 @@ class PubSub:
                 # 0 bounds the buffer by its size only, where the library's 0 turns it off.
                 buffer_max_bytes=buffer_max_bytes if buffer_max_bytes > 0 else sys.maxsize,
             )
-        except ValueError as error:
+        except (ImportError, ValueError) as error:
             # The broadcaster's message names no setting ("the Redis URL"), and no password.
             msg = f"OPAL_BROADCAST_URI cannot be used: {error}"
             raise ValueError(msg) from error
