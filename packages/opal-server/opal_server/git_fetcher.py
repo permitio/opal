@@ -1007,6 +1007,16 @@ def _git_error_cause(err: BaseException) -> str:
     return "other"
 
 
+# The failures of a source whose log line keeps its level on every try, unlike a
+# timeout's and a git error's (GitPolicyFetcher._failure_log_level).
+_FAILURES_LOGGED_EVERY_TIME = (
+    CloneTooLargeError,
+    GitCliHostKeyError,
+    GitCliRefusedSourceError,
+    ScopeSourceRefusedError,
+)
+
+
 # --- hung scope git ops across a restart ----------------------------------------
 #
 # A fetch or clone that runs past SCOPES_GIT_FETCH_TIMEOUT keeps running on its
@@ -4743,12 +4753,13 @@ class GitPolicyFetcher(PolicyFetcher):
     # leader's opal_server.scopes.repo_fetch_failures; counted whatever the
     # backoff, and dropped by its next success.
     fetch_failures: ClassVar[dict[str, int]] = {}
-    # The ids of the sources whose failed clone or fetch was logged at ERROR
-    # since their last success: their next failures are logged at DEBUG
-    # (_failure_log_level), and their next success at INFO. Dropped by that
-    # success, with the source (forget_source_backoff), and before the fork
-    # (reset_caches).
-    failures_logged: ClassVar[set[str]] = set()
+    # source id -> why its clone or fetch failed ("timeout", or the cause of a
+    # git error), as last logged at ERROR since its last success: its next
+    # failures for the same reason are logged at DEBUG (_failure_log_level),
+    # and its next success at INFO. Dropped by that success, by a failure that
+    # is logged every time (_record_source_failure), with the source
+    # (forget_source_backoff), and before the fork (reset_caches).
+    failures_logged: ClassVar[dict[str, str]] = {}
     # source id -> the branches of it whose absence from the remote was logged
     # at ERROR (_report_missing_branch): logged at DEBUG while they stay
     # missing, and at INFO once a sync finds one there again. Dropped with the
@@ -4865,6 +4876,10 @@ class GitPolicyFetcher(PolicyFetcher):
             GitPolicyFetcher.private_sources.add(self._source_id)
         else:
             GitPolicyFetcher.private_sources.discard(self._source_id)
+        if isinstance(err, _FAILURES_LOGGED_EVERY_TIME):
+            # The source's last logged reason is now this one: a timeout or a
+            # git error after it is a change again.
+            GitPolicyFetcher.failures_logged.pop(self._source_id, None)
         if _backoff_base_seconds() <= 0:
             return  # kill switch: record nothing, so nothing is ever skipped
         previous = GitPolicyFetcher.source_backoff.get(self._source_id)
@@ -4911,24 +4926,27 @@ class GitPolicyFetcher(PolicyFetcher):
         """Whether readiness waits for this source's repository (SCOPES_READY_REQUIRED_REPOS)."""
         return self._source.url in opal_server_config.SCOPES_READY_REQUIRED_REPOS
 
-    def _failure_log_level(self) -> str:
-        """Return the level of the log line of a failed clone or fetch of this source.
+    def _failure_log_level(self, err: BaseException) -> str:
+        """Return the level of the log line of ``err``, a failed clone or fetch of this source.
 
         ERROR for the source's first failure since its last success or since
-        this worker was forked (reset_caches), and for every failure of a
+        this worker was forked (reset_caches), for one with another reason
+        than the last one logged at ERROR (a timeout, or another cause of a
+        git error, see _git_error_cause), and for every failure of a
         repository readiness waits for (SCOPES_READY_REQUIRED_REPOS); DEBUG
         for the others, which opal_server.scopes.git_op_failures counts all
-        the same. The failure line of a source that keeps failing is thus an
-        ERROR once, then DEBUG until its next success, which logs one INFO
-        line (_clear_source_backoff); the INFO lines of each clone attempt
-        stay INFO. For a timeout and a git error; the failures that need a
-        fix on this server's side or a change of the source's settings (a
-        refused host key, a clone too large, a refused source, a local
-        failure) log at their level every time.
+        the same. The failure line of a source that keeps failing for one
+        reason is thus an ERROR once, then DEBUG until its next success, which
+        logs one INFO line (_clear_source_backoff); the INFO lines of each
+        clone attempt stay INFO. For a timeout and a git error; the failures
+        that need a fix on this server's side or a change of the source's
+        settings (a refused host key, a clone too large, a refused source, a
+        local failure) log at their level every time.
         """
-        first = self._source_id not in GitPolicyFetcher.failures_logged
-        GitPolicyFetcher.failures_logged.add(self._source_id)
-        return "ERROR" if first or self._is_required_repo() else "DEBUG"
+        reason = "timeout" if isinstance(err, TimeoutError) else _git_error_cause(err)
+        changed = GitPolicyFetcher.failures_logged.get(self._source_id) != reason
+        GitPolicyFetcher.failures_logged[self._source_id] = reason
+        return "ERROR" if changed or self._is_required_repo() else "DEBUG"
 
     def repeats_logged_failure(self, error: BaseException) -> bool:
         """Return whether ``error`` repeats a failure of this source already logged at ERROR.
@@ -5090,7 +5108,7 @@ class GitPolicyFetcher(PolicyFetcher):
         """
         failures = GitPolicyFetcher.fetch_failures.pop(self._source_id, None)
         GitPolicyFetcher.private_sources.discard(self._source_id)
-        GitPolicyFetcher.failures_logged.discard(self._source_id)
+        GitPolicyFetcher.failures_logged.pop(self._source_id, None)
         previous = GitPolicyFetcher.source_backoff.pop(self._source_id, None)
         if previous is None and failures is None:
             return
@@ -5116,7 +5134,7 @@ class GitPolicyFetcher(PolicyFetcher):
         """
         GitPolicyFetcher.fetch_failures.pop(source_id, None)
         GitPolicyFetcher.private_sources.discard(source_id)
-        GitPolicyFetcher.failures_logged.discard(source_id)
+        GitPolicyFetcher.failures_logged.pop(source_id, None)
         GitPolicyFetcher.missing_branches.pop(source_id, None)
         if GitPolicyFetcher.source_backoff.pop(source_id, None) is not None:
             _emit_sources_in_backoff()
@@ -6032,7 +6050,7 @@ class GitPolicyFetcher(PolicyFetcher):
             # Re-raised, not swallowed: sync_scope's per-scope
             # handler logs it, at DEBUG when it repeats a
             # failure of the source already logged at ERROR.
-            repeated = self._failure_log_level() == "DEBUG"
+            repeated = self._failure_log_level(exc) == "DEBUG"
             self._repeated_failure = exc if repeated else None
             raise
         else:
@@ -6141,7 +6159,7 @@ class GitPolicyFetcher(PolicyFetcher):
         """Count, back off and log a sync's fetch that timed out.
 
         Logged at ERROR the first time, then at DEBUG until the source works
-        again (_failure_log_level).
+        again or fails for another reason (_failure_log_level).
         """
         # Expected when a repo is unreachable: log cleanly
         # (no traceback) and skip, matching the clone path.
@@ -6153,7 +6171,7 @@ class GitPolicyFetcher(PolicyFetcher):
         )
         self._record_source_failure(exc)
         logger.log(
-            self._failure_log_level(),
+            self._failure_log_level(exc),
             "Timed out fetching {url}, skipping: {err}",
             url=redact_url(self._source.url),
             err=repr(exc),
@@ -7244,10 +7262,11 @@ class GitPolicyFetcher(PolicyFetcher):
                     tags={"op": "clone", "reason": "git_error", "cause": _git_error_cause(exc)},
                 )
             self._record_source_failure(exc)
-            # ERROR the first time, then DEBUG until the source works again:
-            # retried every pass, and the metric counts each try.
+            # ERROR the first time, then DEBUG until the source works again or
+            # fails for another reason: retried every pass, and the metric
+            # counts each try.
             logger.log(
-                self._failure_log_level(),
+                self._failure_log_level(exc),
                 "Could not clone repo at {url}: {err}",
                 url=redact_url(self._source.url),
                 err=repr(exc),

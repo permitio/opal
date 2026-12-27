@@ -190,7 +190,7 @@ def no_source_failure_logged_yet(monkeypatch: pytest.MonkeyPatch) -> None:
     an earlier test used.
     """
     monkeypatch.setattr(git_fetcher.GitPolicyFetcher, "fetch_failures", {})
-    monkeypatch.setattr(git_fetcher.GitPolicyFetcher, "failures_logged", set())
+    monkeypatch.setattr(git_fetcher.GitPolicyFetcher, "failures_logged", {})
     monkeypatch.setattr(git_fetcher.GitPolicyFetcher, "missing_branches", {})
 
 

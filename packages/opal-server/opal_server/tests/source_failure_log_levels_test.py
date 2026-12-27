@@ -1,18 +1,19 @@
 """A policy source that keeps failing logs one ERROR, then its recovery; a metric counts each try.
 
 A scope's clone or fetch that fails at the remote (a git error or a timeout)
-logs at ERROR the first time since the source last worked, then at DEBUG, and
-the next success logs one INFO line. opal_server.scopes.git_op_failures counts
-every failure, a git error tagged with its ``cause``. A repository that
-readiness waits for (SCOPES_READY_REQUIRED_REPOS) logs every failure at
-ERROR. A branch the remote lacks is counted in
-opal_server.scopes.missing_branches, and logged the same way: an ERROR once,
-DEBUG while it stays missing, and INFO when a sync finds it again.
+logs at ERROR the first time since the source last worked, then at DEBUG until
+it fails for another reason, which logs at ERROR again, and the next success
+logs one INFO line. opal_server.scopes.git_op_failures counts every failure, a
+git error tagged with its ``cause``. A repository that readiness waits for
+(SCOPES_READY_REQUIRED_REPOS) logs every failure at ERROR. A branch the remote
+lacks is counted in opal_server.scopes.missing_branches, and logged the same
+way: an ERROR once, DEBUG while it stays missing, and INFO when a sync finds it
+again.
 """
 
 import datetime as dt
 import shutil
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -24,10 +25,19 @@ from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config
-from opal_server.git_cli import GitCliError, GitCliLocalError, GitCliTimeoutError, OnGone
+from opal_server.git_cli import (
+    CloneTooLargeError,
+    GitCliError,
+    GitCliHostKeyError,
+    GitCliLocalError,
+    GitCliRefusedSourceError,
+    GitCliTimeoutError,
+    OnGone,
+)
 from opal_server.git_fetcher import GitPolicyFetcher, _git_error_cause
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.scopes.source_url import ScopeSourceRefusedError
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import (
     RecordedUpdates,
@@ -47,6 +57,7 @@ _MISSING_LINE = "Did not find target branch on remote: "
 _MISSING_METRIC = "opal_server.scopes.missing_branches"
 # How a failed op ends, as its on_gone is told (git_cli.OnGone).
 _OP_FAILED = False
+_KEY_REJECTED = "git@git.example.com: Permission denied (publickey)."
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +85,17 @@ def _recovered(records: list[dict[str, Any]]) -> list[tuple[str, str]]:
         for r in records
         if r["message"].startswith("Source ") and " recovered after " in r["message"]
     ]
+
+
+def _failing_with(*errors: Exception) -> Callable[..., Awaitable[None]]:
+    """A cli_clone or cli_fetch that fails with each of ``errors`` in turn."""
+    left = iter(errors)
+
+    async def failed(*_args: object, on_gone: OnGone, **_kwargs: object) -> None:
+        on_gone(_OP_FAILED)
+        raise next(left)
+
+    return failed
 
 
 # --- the cause tag ------------------------------------------------------------
@@ -206,6 +228,64 @@ async def test_a_clone_that_keeps_failing_logs_one_error_then_its_recovery(
 
     assert not fetcher.repeats_logged_failure(first.value)
     assert fetcher.repeats_logged_failure(second.value)
+
+
+@pytest.mark.asyncio
+async def test_a_clone_that_fails_for_another_reason_logs_another_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last ERROR of a source that keeps failing says why it fails now.
+
+    A git host that timed out, then answers and rejects the key, then times
+    out again: an ERROR for each change, DEBUG for the repeat.
+
+    Mutation: keeping that the source failed, and not why, logs the first
+    timeout's ERROR alone.
+    """
+    timed_out = GitCliTimeoutError("git clone exceeded 60s")
+    rejected = GitCliError(128, _KEY_REJECTED)
+    monkeypatch.setattr(
+        git_fetcher, "cli_clone", _failing_with(timed_out, rejected, rejected, timed_out)
+    )
+    fetcher = _fetcher(tmp_path / "base", _source(f"file://{tmp_path / 'origin.git'}"))
+
+    with capture_records() as logs:
+        for _ in range(4):
+            await fetcher.fetch_and_notify_on_changes()
+
+    assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR", "ERROR", "DEBUG", "ERROR"]
+    shown = [r["message"] for r in starting_with(logs.deployed, _CLONE_LINE)]
+    assert [_KEY_REJECTED in message for message in shown] == [False, True, False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "between",
+    [
+        CloneTooLargeError("the clone takes 2 bytes"),
+        GitCliHostKeyError(128, "Host key verification failed."),
+        GitCliRefusedSourceError(128, "fatal: the host resolves to no address"),
+        ScopeSourceRefusedError("the settings refuse the source"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+async def test_a_failure_logged_every_time_is_a_change_of_reason_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, between: Exception
+) -> None:
+    """A timeout after one is news: the source's last line named another reason.
+
+    Mutation: keeping the first timeout's record past the failure between
+    them logs the second timeout at DEBUG.
+    """
+    timed_out = GitCliTimeoutError("git clone exceeded 60s")
+    monkeypatch.setattr(git_fetcher, "cli_clone", _failing_with(timed_out, between, timed_out))
+    fetcher = _fetcher(tmp_path / "base", _source(f"file://{tmp_path / 'origin.git'}"))
+
+    with capture_records() as logs:
+        for _ in range(3):
+            await fetcher.fetch_and_notify_on_changes()
+
+    assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR", "ERROR"]
 
 
 @pytest.mark.asyncio
@@ -366,6 +446,34 @@ async def test_sync_scope_logs_a_failing_fetch_at_error_once_per_source(
         git_op_failures(emitted)
         == [{"op": "fetch", "reason": "git_error", "cause": "repo_not_found"}] * 4
     )
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_that_fails_for_another_reason_logs_another_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_origin: GitOrigin
+) -> None:
+    """As for a clone: a timeout, then a rejected key, is an ERROR each; the key again is DEBUG.
+
+    Mutation: keeping that the source failed, and not why, logs both failures
+    of the rejected key at DEBUG.
+    """
+    scope = Scope(scope_id="s1", policy=_source(git_origin.url))
+    service = ScopesService(
+        base_dir=tmp_path / "opal",
+        scopes=cast(ScopeRepository, ReadOnlyScopeStore([scope])),
+        pubsub_endpoint=cast(PubSubEndpoint, RecordingPubSub()),
+    )
+    await service.sync_scope(scope_id="s1")  # clones
+    rejected = GitCliError(128, _KEY_REJECTED)
+    failed = _failing_with(GitCliTimeoutError("git fetch exceeded 60s"), rejected, rejected)
+    monkeypatch.setattr(git_fetcher, "cli_fetch", failed)
+
+    with capture_records() as logs:
+        for _ in range(3):
+            await service.sync_scope(scope_id="s1", force_fetch=True)
+
+    assert _levels(logs.emitted, _TIMEOUT_LINE) == ["ERROR"]
+    assert _levels(logs.emitted, _FETCH_LINE) == ["ERROR", "DEBUG"]
 
 
 @pytest.mark.asyncio
