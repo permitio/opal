@@ -687,7 +687,10 @@ class OpalStatistics:
         when clients connected to it first. It takes only the records of
         channels it has not heard of itself: a channel whose record it holds
         came with that record, and one that left while the data was on its way
-        is not brought back. A worker that a record names and that it has not
+        is not brought back. Nor is one that ``rpc_id_to_client_id`` does not
+        name, as it left before: a 0.9 worker keeps each record it gets again as
+        one more, and when the channel leaves it takes only one of them out, and
+        the channel's name. A worker that a record names and that it has not
         heard from counts as heard from when it started to listen: the record
         may be of a worker that is gone, whose keepalives this one never heard.
 
@@ -714,7 +717,8 @@ class OpalStatistics:
                 for records in response.clients.values():
                     for stats in records:
                         if (
-                            stats.rpc_id in self._rpc_id_to_client_id
+                            stats.rpc_id not in response.rpc_id_to_client_id
+                            or stats.rpc_id in self._rpc_id_to_client_id
                             or stats.rpc_id in self._left_before_list
                         ):
                             continue

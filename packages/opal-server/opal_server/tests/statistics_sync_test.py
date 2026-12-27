@@ -9,7 +9,9 @@ The worker that asked takes from the answer only the channels it has not heard
 of itself: not one whose record it holds, which came straight from that
 channel's worker, and not one that left while the answer was on its way. It
 remembers the channels that left until it takes the answer, or for the
-keepalive timeout when no answer comes.
+keepalive timeout when no answer comes. Nor does it take a record of a channel
+that the answer does not name in ``rpc_id_to_client_id``: a 0.9 worker can hold
+one after the channel left.
 """
 
 from datetime import timedelta
@@ -106,6 +108,33 @@ async def test_a_client_of_its_own_that_left_before_the_answer_arrived_is_not_li
     assert asking.state.clients == {}
     remove_client = opal_common_config.STATISTICS_REMOVE_CLIENT_CHANNEL
     assert endpoint.published == [([remove_client], own.rpc_id)]
+
+
+@pytest.mark.asyncio
+async def test_a_record_a_0_9_worker_kept_after_its_channel_left_is_not_listed() -> None:
+    """As in a rolling upgrade from 0.9, once a 0.10.1 worker sent its records again.
+
+    The 0.9 worker holds each of those records twice. When a channel leaves, it
+    takes out one of the two, and the channel from ``rpc_id_to_client_id``. Its
+    records name no worker, so none of them goes when the 0.9 worker stops.
+
+    Mutation: without the channels of the answer checked, client-1 was listed
+    until the worker restarted.
+    """
+    asking = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
+    left, stays = (
+        {"rpc_id": f"rpc-{number}", "client_id": f"client-{number}", "topics": ["policy_data"]}
+        for number in (1, 2)
+    )
+    answer = {
+        "requesting_worker_id": asking._worker_id,
+        "clients": {"client-1": [left], "client-2": [stays, stays]},
+        "rpc_id_to_client_id": {"rpc-2": "client-2"},
+    }
+
+    await asking._receive_other_worker_synced_state(STATISTICS, answer)
+
+    assert asking.state.clients == {"client-2": [ChannelStats.model_validate(stays)]}
 
 
 @pytest.mark.asyncio
