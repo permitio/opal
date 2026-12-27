@@ -313,6 +313,9 @@ time.
 
 #### Added
 
+- **The OPAL playground shows a refused request, and how to ask OPA why**
+  ([#242](https://github.com/permitio/opal/issues/242)). See
+  [Sending authorization queries to OPA](/getting-started/quickstart/opal-playground/send-queries-to-opa).
 - **opal-client warns of very large data from any fetch provider**
   ([#402](https://github.com/permitio/opal/issues/402),
   [#1029](https://github.com/permitio/opal/pull/1029)). An entry's data over 10 MiB logs a
@@ -323,8 +326,9 @@ time.
   can log this warning and the HTTP fetch provider's own. See
   [`OPAL_DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES`](/getting-started/configuration#opal_data_updater_large_payload_warning_bytes).
 
-- **opal-client can refill an OPA that it does not run after OPA restarts**, off by default. An
-  OPA in its own container starts again with an empty store, and opal-client did not notice:
+- **opal-client can refill an OPA that it does not run after OPA restarts**, off by default
+  ([#1032](https://github.com/permitio/opal/issues/1032)). An OPA in its own container starts
+  again with an empty store, and opal-client did not notice:
   decisions were made on an empty store until the next updates, while `/healthy` answered 200.
   With `OPAL_POLICY_STORE_REHYDRATION_ENABLED=true`, opal-client reads OPA's instance id every
   `OPAL_POLICY_STORE_REHYDRATION_INTERVAL_SECONDS` (10 by default), and when it changes, loads the
@@ -344,7 +348,8 @@ time.
   path. `opal_common.utils.build_aws_rest_auth_headers()` takes the query string as `query=`.
 
 - **opal-client can skip data that did not change**, off by default
-  ([#1001](https://github.com/permitio/opal/pull/1001)). A data source entry with
+  ([#990](https://github.com/permitio/opal/issues/990),
+  [#1001](https://github.com/permitio/opal/pull/1001)). A data source entry with
   `"conditional_requests": true` in its `config` is fetched with the `ETag` and `Last-Modified`
   of its last fetch, and when the source answers `304 Not Modified`, the client writes nothing to
   the policy store and reports the entry saved, with `not_modified: true`. Each entry turns it on
@@ -428,7 +433,8 @@ time.
   The signature was a pre-signed URL's own when the request differed from the URL that was
   signed. Every log record is masked the same way.
 - **Cedar: the log says why the data files of the policy repository are ignored, and why the
-  client is not ready without a data source.** A WARNING names the `data.json` files that
+  client is not ready without a data source**
+  ([#506](https://github.com/permitio/opal/issues/506)). A WARNING names the `data.json` files that
   cedar-agent does not take, once for each policy update that has any. Data that is not a list of
   entities, such as the empty JSON object that a server without `OPAL_DATA_CONFIG_SOURCES` sends,
   gets a WARNING that says the client is not ready until a data update is saved, and what to set.
@@ -503,6 +509,9 @@ time.
   large data from any fetch provider, and names its `dst_path`.
 - `@3kd1000` ([#1001](https://github.com/permitio/opal/pull/1001)): opal-client skips data that
   did not change, with conditional requests.
+- `@omribz156` ([#912](https://github.com/permitio/opal/pull/912)): the first OPA playground query
+  example for [#242](https://github.com/permitio/opal/issues/242), which the playground's new
+  section covers.
 
 ---
 
