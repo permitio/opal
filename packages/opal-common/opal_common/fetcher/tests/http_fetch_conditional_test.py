@@ -2,11 +2,15 @@
 
 With the setting on, a GET whose data is processed sends the validators on the event
 (If-None-Match, If-Modified-Since), returns the data with the response's validators as
-ValidatedData, and NotModified for a 304 to the validators it sent. With it off, the default,
-the provider sends and returns what it did before, whatever validators the event has.
+ValidatedData, and NotModified for a 304 to the validators it sent. A 304 that names other
+validators than those is for other data, and is followed by a full fetch, and a 304 to a request
+without validators is a failed fetch. After a redirect, only the URL that gave the validators gets
+them. With the setting off, the default, the provider sends and returns what it did before,
+whatever validators the event has.
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 
 import aiohttp
 import httpx
@@ -24,9 +28,12 @@ from opal_common.fetcher.providers.http_fetch_provider import (
 from tenacity import stop_after_attempt
 
 DATA = {"alice": {"role": "admin"}}
+OTHER_DATA = {"alice": {"role": "viewer"}}
 ETAG = '"v1"'
+OLDER = "Thu, 24 Dec 2026 09:00:00 GMT"
 LAST_MODIFIED = "Thu, 24 Dec 2026 10:00:00 GMT"
-# later than LAST_MODIFIED, so that the source's data cannot have changed in its second since
+LATER = "Thu, 24 Dec 2026 10:00:02 GMT"
+# later than all of them, so that the source's data cannot have changed in their second since
 DATE = "Thu, 24 Dec 2026 10:00:05 GMT"
 VALIDATORS = CacheValidators(etag=ETAG, last_modified=LAST_MODIFIED)
 CONDITIONAL_HEADERS = ("If-None-Match", "If-Modified-Since")
@@ -35,21 +42,27 @@ CONDITIONAL_HEADERS = ("If-None-Match", "If-Modified-Since")
 class Source:
     """Serves DATA with an ETag and a Last-Modified, and 304 to a request with its ETag.
 
-    /start redirects to /data.
+    /other serves OTHER_DATA with the same validators, and /start redirects to ``start_to``. With
+    ``goes_by_any_validator``, every request with a validator gets a 304, as a source that went
+    back to older data answers an If-Modified-Since.
     """
 
     def __init__(self) -> None:
         self.received: list[dict[str, str | None]] = []
-        self.etag = ETAG
+        self.etag: str | None = ETAG
+        self.last_modified: str | None = LAST_MODIFIED
         self.date = DATE
         self.validators_on_304 = True
+        self.goes_by_any_validator = False
         self.always_304 = False
         self.redirect_to: str | None = None
+        self.start_to = "/data"
         self.server = TestServer(self._app())
 
     def _app(self) -> web.Application:
         app = web.Application()
         app.router.add_route("*", "/data", self._data)
+        app.router.add_route("*", "/other", self._data)
         app.router.add_route("*", "/start", self._start)
         return app
 
@@ -59,39 +72,75 @@ class Source:
 
     async def _start(self, request: web.Request) -> web.StreamResponse:
         self._record(request)
-        return web.Response(status=307, headers={"Location": "/data"})
+        return web.Response(status=307, headers={"Location": self.start_to})
+
+    def _is_not_modified(self, request: web.Request) -> bool:
+        if self.goes_by_any_validator:
+            return any(name in request.headers for name in CONDITIONAL_HEADERS)
+        return self.etag is not None and request.headers.get("If-None-Match") == self.etag
 
     async def _data(self, request: web.Request) -> web.StreamResponse:
         self._record(request)
         if self.redirect_to is not None:
             return web.Response(status=307, headers={"Location": self.redirect_to})
         date = {"Date": self.date}
-        validators = {"ETag": self.etag, "Last-Modified": LAST_MODIFIED}
-        if self.always_304 or request.headers.get("If-None-Match") == self.etag:
+        named = {"ETag": self.etag, "Last-Modified": self.last_modified}
+        validators = {name: value for name, value in named.items() if value is not None}
+        if self.always_304 or self._is_not_modified(request):
             return web.Response(
                 status=304,
                 headers={**date, **validators} if self.validators_on_304 else date,
                 content_type="application/json",
             )
-        return web.json_response(DATA, headers={**date, **validators})
+        body = OTHER_DATA if request.path == "/other" else DATA
+        return web.json_response(body, headers={**date, **validators})
 
     @property
     def url(self) -> str:
         return str(self.server.make_url("/data"))
 
     @property
+    def other_url(self) -> str:
+        return str(self.server.make_url("/other"))
+
+    @property
     def start_url(self) -> str:
         return str(self.server.make_url("/start"))
 
 
-@pytest_asyncio.fixture
-async def source() -> AsyncIterator[Source]:
+@pytest.fixture(autouse=True)
+def _request_timeout_of_an_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The requests' own timeout (5 s by default) is then not reached on a slow machine."""
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_TIMEOUT", 3600.0)
+
+
+@asynccontextmanager
+async def _serving() -> AsyncGenerator[Source]:
     data_source = Source()
     await data_source.server.start_server()
     try:
         yield data_source
     finally:
         await data_source.server.close()
+
+
+@pytest_asyncio.fixture
+async def source() -> AsyncIterator[Source]:
+    async with _serving() as data_source:
+        yield data_source
+
+
+@pytest_asyncio.fixture
+async def other_origin() -> AsyncIterator[Source]:
+    """Another source: another port is another origin."""
+    async with _serving() as data_source:
+        yield data_source
+
+
+@pytest.fixture
+def follows_redirects(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The client that follows them: httpx does not."""
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
 
 
 async def _fetch(
@@ -141,6 +190,53 @@ async def test_a_304_without_validators_keeps_those_sent(source: Source) -> None
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("http_client")
+@pytest.mark.parametrize(
+    ("etag", "last_modified", "sent"),
+    [
+        (None, OLDER, CacheValidators(last_modified=LAST_MODIFIED)),
+        (None, OLDER, VALIDATORS),
+        ('"v0"', LAST_MODIFIED, VALIDATORS),
+        ('"v0"', None, CacheValidators(last_modified=LAST_MODIFIED)),
+    ],
+    ids=["older-date", "older-date-and-no-etag", "another-etag", "etag-the-data-came-without"],
+)
+async def test_a_304_that_names_other_validators_is_followed_by_a_full_fetch(
+    source: Source, etag: str | None, last_modified: str | None, sent: CacheValidators
+) -> None:
+    """The source has other data then, such as an older version that was put back."""
+    source.etag, source.last_modified = etag, last_modified
+    source.goes_by_any_validator = True
+
+    result = await _fetch(source.url, _conditional(), sent)
+
+    assert result == ValidatedData(
+        data=DATA, validators=CacheValidators(etag=etag, last_modified=last_modified)
+    )
+    assert [request["If-Modified-Since"] for request in source.received] == [LAST_MODIFIED, None]
+    assert source.received[1]["If-None-Match"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("http_client")
+@pytest.mark.parametrize(
+    ("etag", "last_modified"),
+    [(ETAG, LATER), (f"W/{ETAG}", LAST_MODIFIED)],
+    ids=["another-date", "weak-etag"],
+)
+async def test_a_304_with_an_equal_etag_is_not_modified_and_brings_its_validators(
+    source: Source, etag: str, last_modified: str
+) -> None:
+    source.etag, source.last_modified = etag, last_modified
+    source.goes_by_any_validator = True
+
+    result = await _fetch(source.url, _conditional(), VALIDATORS)
+
+    assert result == NotModified(validators=CacheValidators(etag=etag, last_modified=last_modified))
+    assert len(source.received) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("http_client")
 async def test_changed_data_comes_with_its_new_validators(source: Source) -> None:
     source.etag = '"v2"'
 
@@ -178,24 +274,25 @@ async def test_an_etag_that_cannot_be_sent_back_is_not_kept(source: Source, etag
 @pytest.mark.parametrize(
     ("date", "kept"),
     [
-        ("Thu, 24 Dec 2026 10:00:01 GMT", LAST_MODIFIED),
-        ("Thu, 24 Dec 2026 10:00:00 GMT", None),
-        ("Thu, 24 Dec 2026 09:59:59 GMT", None),
-        ("not a date", None),
+        ("Thu, 24 Dec 2026 10:00:01 GMT", VALIDATORS),
+        ("Thu, 24 Dec 2026 10:00:00 GMT", CacheValidators()),
+        ("Thu, 24 Dec 2026 09:59:59 GMT", CacheValidators()),
+        ("not a date", CacheValidators(etag=ETAG)),
     ],
     ids=["a-second-later", "same-second", "earlier", "unreadable"],
 )
-async def test_a_last_modified_is_kept_only_a_second_or_more_before_the_date(
-    source: Source, date: str, kept: str | None
+async def test_validators_are_kept_only_a_second_or_more_after_the_last_modified(
+    source: Source, date: str, kept: CacheValidators
 ) -> None:
-    """Data may change again in the second of its Last-Modified, which then stays the same."""
+    """Data may change again in the second of its Last-Modified, which then stays the same.
+
+    So does an ETag that the source makes of that second, as nginx does.
+    """
     source.date = date
 
     result = await _fetch(source.url, _conditional())
 
-    assert result == ValidatedData(
-        data=DATA, validators=CacheValidators(etag=ETAG, last_modified=kept)
-    )
+    assert result == ValidatedData(data=DATA, validators=kept)
 
 
 @pytest.mark.asyncio
@@ -276,54 +373,81 @@ async def test_a_raw_result_is_not_conditional(source: Source) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_304_to_aiohttp_without_validators_is_empty_data_as_before(
-    source: Source, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("http_client")
+@pytest.mark.parametrize("is_json", [True, False], ids=["json", "text"])
+async def test_a_304_to_a_request_without_validators_is_a_failed_fetch(
+    source: Source, *, is_json: bool
 ) -> None:
-    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
+    """It has no data, and empty text would be kept as the data by each 304 after it."""
     source.always_304 = True
 
-    result = await _fetch(source.url, _conditional())
-
-    assert result == ValidatedData(data=None, validators=VALIDATORS)
-
-
-@pytest.mark.asyncio
-async def test_a_304_to_httpx_without_validators_fails_as_before(
-    source: Source, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "httpx")
-    source.always_304 = True
-
-    with pytest.raises(httpx.HTTPStatusError):
-        await _fetch(source.url, _conditional())
+    with pytest.raises((aiohttp.ClientResponseError, httpx.HTTPStatusError), match="304"):
+        await _fetch(source.url, _conditional(is_json=is_json))
 
 
 @pytest.mark.asyncio
-async def test_a_304_after_a_redirect_on_the_same_origin_is_not_modified(
-    source: Source, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("follows_redirects")
+async def test_after_a_redirect_only_the_url_that_gave_the_validators_gets_them(
+    source: Source,
 ) -> None:
-    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
+    """Equal validators of another URL would say that its data is what was fetched before."""
+    first = await _fetch(source.start_url, _conditional())
+    assert isinstance(first, ValidatedData)
+    same_target = await _fetch(source.start_url, _conditional(), first.validators)
+    source.start_to = "/other"
+    new_target = await _fetch(source.start_url, _conditional(), first.validators)
 
-    result = await _fetch(source.start_url, _conditional(), VALIDATORS)
-
-    assert result == NotModified(validators=VALIDATORS)
-    assert [hop["If-None-Match"] for hop in source.received] == [ETAG, ETAG]
+    assert first.validators == VALIDATORS.model_copy(update={"url": source.url})
+    assert same_target == NotModified(validators=first.validators)
+    assert new_target == ValidatedData(
+        data=OTHER_DATA, validators=VALIDATORS.model_copy(update={"url": source.other_url})
+    )
+    sent = [request["If-None-Match"] for request in source.received]
+    assert sent == [None, None, None, ETAG, None, None]
 
 
 @pytest.mark.asyncio
-async def test_a_redirect_to_another_origin_drops_the_validators(
-    source: Source, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("follows_redirects")
+async def test_a_redirect_to_another_origin_gets_only_validators_of_its_own(
+    source: Source, other_origin: Source
 ) -> None:
-    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
-    other = Source()
-    await other.server.start_server()
-    try:
-        # another port is another origin
-        source.redirect_to = other.url
-        result = await _fetch(source.url, _conditional(), VALIDATORS)
-    finally:
-        await other.server.close()
+    config = _conditional(headers={"Authorization": "Bearer entry-token"})
+    source.redirect_to = other_origin.url
 
-    assert result == ValidatedData(data=DATA, validators=VALIDATORS)
+    first = await _fetch(source.url, config, VALIDATORS)
+    assert isinstance(first, ValidatedData)
+    second = await _fetch(source.url, config, first.validators)
+
+    assert first == ValidatedData(
+        data=DATA, validators=VALIDATORS.model_copy(update={"url": other_origin.url})
+    )
+    assert second == NotModified(validators=first.validators)
+    assert [request["If-None-Match"] for request in source.received] == [ETAG, None]
+    assert other_origin.received == [
+        {"If-None-Match": None, "If-Modified-Since": None, "Authorization": None},
+        {"If-None-Match": ETAG, "If-Modified-Since": LAST_MODIFIED, "Authorization": None},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("follows_redirects")
+async def test_a_304_from_a_redirect_target_that_got_no_validators_is_a_failed_fetch(
+    source: Source, other_origin: Source
+) -> None:
+    """The entry's URL got them, and it is not the one that answered 304."""
+    source.redirect_to = other_origin.url
+    other_origin.always_304 = True
+
+    with pytest.raises(aiohttp.ClientResponseError, match="304"):
+        await _fetch(source.url, _conditional(), VALIDATORS)
+
     assert source.received[0]["If-None-Match"] == ETAG
-    assert other.received[0]["If-None-Match"] is None
+    assert other_origin.received[0]["If-None-Match"] is None
+
+
+def test_the_url_of_validators_is_shown_without_its_credentials() -> None:
+    validators = CacheValidators(etag=ETAG, url="https://cdn.example/users?token=fake-secret")
+
+    assert "cdn.example/users" in repr(validators)
+    assert "fake-secret" not in repr(validators)
+    assert "fake-secret" not in str(NotModified(validators=validators))

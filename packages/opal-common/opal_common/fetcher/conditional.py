@@ -7,18 +7,24 @@ caller that does not ask is not affected.
 """
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, ClassVar
 
+from opal_common.logging_utils.redaction import RedactedReprMixin
 from pydantic import BaseModel, ConfigDict
 
 
-class CacheValidators(BaseModel):
+class CacheValidators(RedactedReprMixin, BaseModel):
     """The validators a source sent with its data: its ``ETag`` and ``Last-Modified`` headers."""
 
+    # a redirect may lead to a signed URL
+    _redacted_url_fields: ClassVar[set[str]] = {"url"}
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
     etag: str | None = None
     last_modified: str | None = None
+    #: The URL a redirect led to, whose data they describe: they say nothing about the data at
+    #: another one. None when the URL that was fetched answered itself.
+    url: str | None = None
 
     def is_empty(self) -> bool:
         """Whether the source sent neither header, so that no request can be conditional."""

@@ -16,6 +16,7 @@ import httpx
 from aiohttp import (
     ClientConnectorCertificateError,
     ClientResponse,
+    ClientResponseError,
     ClientSession,
     ClientTimeout,
     TCPConnector,
@@ -149,19 +150,52 @@ def _http_date(value: str | None) -> datetime | None:
     return when if when.tzinfo is not None else None
 
 
-def _received_validators(headers: Mapping[str, str]) -> CacheValidators:
+def _received_validators(headers: Mapping[str, str], url: str | None) -> CacheValidators:
     """The validators in a response's ``headers`` that a later request can send back.
 
-    A Last-Modified only when the response's Date is at least a second later: until then the
-    data may change again within that second, under the same Last-Modified, and a 304 to it
-    would keep the older data (RFC 9110, section 8.8.2.2).
+    None when the response's Date is less than a second after its Last-Modified: the data may
+    change again within that second, under the same Last-Modified, and a 304 to it would keep
+    the older data (RFC 9110, section 8.8.2.2). The ETag may stay the same too: nginx makes it
+    of that time, in seconds, and the length. No Last-Modified without a Date to compare it with.
+
+    Args:
+        headers: The response's headers.
+        url: The URL a redirect led to, if one did (see CacheValidators.url).
     """
+    etag = _sendable(headers.get("ETag"))
     last_modified = _sendable(headers.get("Last-Modified"))
     modified_at = _http_date(last_modified)
     date = _http_date(headers.get("Date"))
-    if modified_at is None or date is None or date - modified_at < timedelta(seconds=1):
+    if modified_at is None or date is None:
         last_modified = None
-    return CacheValidators(etag=_sendable(headers.get("ETag")), last_modified=last_modified)
+    elif date - modified_at < timedelta(seconds=1):
+        etag = last_modified = None
+    return CacheValidators(etag=etag, last_modified=last_modified, url=url)
+
+
+def _is_for(sent: CacheValidators, headers: Mapping[str, str]) -> bool:
+    """Whether a 304 with ``headers`` is for the data that came with the ``sent`` validators.
+
+    Not when it names others (RFC 9111, section 4.3.4). A source answers 304 to every
+    If-Modified-Since that is not before its Last-Modified, so also once it went back to older
+    data. Equal ETags settle it, whatever the dates. A 304 that names no validator cannot be
+    checked.
+    """
+    etag = _sendable(headers.get("ETag"))
+    last_modified = _sendable(headers.get("Last-Modified"))
+    if etag is not None and sent.etag is not None:
+        # as If-None-Match compares them: a proxy that compresses the data makes an ETag weak
+        return etag.removeprefix("W/") == sent.etag.removeprefix("W/")
+    if last_modified is not None and sent.last_modified is not None:
+        return last_modified == sent.last_modified
+    # an ETag that the data came without is one of other data
+    return etag is None
+
+
+def _is_not_modified(response: ClientResponse | httpx.Response) -> bool:
+    """Whether the source answered 304."""
+    status = response.status if isinstance(response, ClientResponse) else response.status_code
+    return status == HTTPStatus.NOT_MODIFIED
 
 
 class HttpMethods(Enum):
@@ -240,8 +274,10 @@ class HttpFetchProvider(BaseFetchProvider):
             if self._is_conditional and validators is not None and not validators.is_empty()
             else None
         )
-        # whether the last request had them: a redirect to another origin drops them
-        self._sent_validators = False
+        # those the last request had: only one to the URL they came from has them
+        self._sent_validators: CacheValidators | None = None
+        # the URL of the last request, when a redirect led to it
+        self._redirected_to: str | None = None
 
     @property
     def _http_config(self) -> HttpFetcherConfig:
@@ -258,12 +294,18 @@ class HttpFetchProvider(BaseFetchProvider):
             config.conditional_requests and config.process_data and config.method == HttpMethods.GET
         )
 
-    @property
-    def _conditional_headers(self) -> dict[str, str]:
-        """The headers of a conditional request, if the fetch makes one."""
-        if self._validators_to_send is None:
+    def _next_conditional_headers(self) -> dict[str, str]:
+        """The headers that make the next request conditional, if it is.
+
+        It is when it goes to the URL that the validators came from: an equal ETag, or a later
+        date, says nothing about the data at another URL.
+        """
+        validators = self._validators_to_send
+        if validators is None or validators.url != self._redirected_to:
+            self._sent_validators = None
             return {}
-        return self._validators_to_send.request_headers()
+        self._sent_validators = validators
+        return validators.request_headers()
 
     @property
     def _opened_session(self) -> httpx.AsyncClient | ClientSession:
@@ -369,14 +411,30 @@ class HttpFetchProvider(BaseFetchProvider):
             raise FetchTargetRefusedError(refusal)
 
     async def _send(self) -> ClientResponse | httpx.Response:
+        """Sends the request, and again in full when its 304 is for other data."""
         self._check_entry_target(self._url)
+        response = await self._send_once()
+        sent = self._sent_validators
+        if sent is None or not _is_not_modified(response) or _is_for(sent, response.headers):
+            return response
+        logger.info(
+            "%s answered 304 with an ETag or a Last-Modified of other data than was fetched "
+            "before: fetching it in full",
+            redact_url(self._url),
+        )
+        if isinstance(response, ClientResponse):
+            response.release()
+        self._validators_to_send = None
+        return await self._send_once()
+
+    async def _send_once(self) -> ClientResponse | httpx.Response:
         session = self._opened_session
         if isinstance(session, httpx.AsyncClient):
             data = self._http_config.data
             # httpx takes form fields as data= and a raw body (a callback's
             # report) as content=
             body = {"data": data} if isinstance(data, Mapping) else {"content": data}
-            conditional = self._conditional_headers
+            conditional = self._next_conditional_headers()
             if conditional:
                 # the client's own headers, the entry's, go too
                 body["headers"] = conditional
@@ -386,9 +444,8 @@ class HttpFetchProvider(BaseFetchProvider):
             )
             if self._entry_guard is not None:
                 request.extensions["trace"] = _connect_check(self._entry_guard, request)
-            self._sent_validators = bool(conditional)
             result = await session.send(request, stream=self._http_config.process_data)
-            if self._sent_validators and result.status_code == HTTPStatus.NOT_MODIFIED:
+            if self._sent_validators is not None and _is_not_modified(result):
                 # not an error, which httpx would raise for it as for any status that is not a
                 # success; there is no body to read
                 await result.aclose()
@@ -397,9 +454,19 @@ class HttpFetchProvider(BaseFetchProvider):
                 await result.aclose()
             result.raise_for_status()
             return result
-        self._aiohttp_response = await self._aiohttp_fetch()
-        self._aiohttp_response.raise_for_status()
-        return self._aiohttp_response
+        response = self._aiohttp_response = await self._aiohttp_fetch()
+        response.raise_for_status()
+        if self._is_conditional and self._sent_validators is None and _is_not_modified(response):
+            # it brings no data, and its validators would keep that for good
+            response.release()
+            raise ClientResponseError(
+                response.request_info,
+                response.history,
+                status=response.status,
+                message="Not Modified, to a request without validators",
+                headers=response.headers,
+            )
+        return response
 
     async def _aiohttp_fetch(self) -> ClientResponse:
         """Sends the request with aiohttp, following redirects as aiohttp does.
@@ -411,20 +478,19 @@ class HttpFetchProvider(BaseFetchProvider):
         IP address as written, a host name as it resolves.
 
         aiohttp would drop only Authorization and Cookie there. The headers of a conditional
-        request go with the entry's.
+        request go only to the URL that its validators came from.
         """
         method = self._http_config.method
         data = self._http_config.data
         headers = self._http_config.headers or {}
-        conditional = self._conditional_headers
-        if conditional:
-            headers = {**headers, **conditional}
-        self._sent_validators = bool(conditional)
         url = URL(self._url)
         origin = url.origin()
+        self._redirected_to = None
         for _ in range(_MAX_REDIRECTS + 1):
             http_method = self.match_http_method_from_type(self._opened_session, method)
-            proxy_options = await env_proxy_options(url, headers)
+            proxy_options = await env_proxy_options(
+                url, {**headers, **self._next_conditional_headers()}
+            )
             direct = proxy_options["proxy"] is None
             if self._resolver is not None:
                 self._resolver.checking = direct
@@ -457,9 +523,9 @@ class HttpFetchProvider(BaseFetchProvider):
             if refusal is not None:
                 msg = f"redirect to {redact_url(str(url))} not followed: {refusal}"
                 raise FetchTargetRefusedError(msg)
+            self._redirected_to = str(url)
             if url.origin() != origin:
                 headers = {}
-                self._sent_validators = False
         raise TooManyRedirects(
             response.request_info,
             response.history,
@@ -524,10 +590,9 @@ class HttpFetchProvider(BaseFetchProvider):
         self, response: ClientResponse | httpx.Response
     ) -> ValidatedData | NotModified:
         """The data of a conditional fetch with its validators, or NotModified for a 304."""
-        received = _received_validators(response.headers)
-        status = response.status if isinstance(response, ClientResponse) else response.status_code
-        sent = self._validators_to_send
-        if not self._sent_validators or sent is None or status != HTTPStatus.NOT_MODIFIED:
+        received = _received_validators(response.headers, self._redirected_to)
+        sent = self._sent_validators
+        if sent is None or not _is_not_modified(response):
             data = await self._response_to_data(response, is_json=self._http_config.is_json)
             return ValidatedData(data=data, validators=received)
         if isinstance(response, ClientResponse):
@@ -537,5 +602,6 @@ class HttpFetchProvider(BaseFetchProvider):
             validators=CacheValidators(
                 etag=received.etag or sent.etag,
                 last_modified=received.last_modified or sent.last_modified,
+                url=sent.url,
             )
         )
