@@ -16,40 +16,41 @@ from opal_common.git_utils.branch_tracker import (
     BranchTracker,
     last_fetch_time,
 )
+from opal_common.git_utils.exceptions import GitFailedError
+from opal_common.git_utils.repo_cloner import RepoCloner
 from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
 from opal_common.monitoring import metrics
 from opal_common.sources.git_policy_source import GitPolicySource
 from opal_common.tests.loop_clock import LoopClock
 from tenacity import stop_after_attempt
 
-INVALID_REPO_REMOTE_URL = "git@github.com:permitio/no_such_repo.git"
-
 
 @pytest.mark.asyncio
-async def test_repo_watcher_git_failed_callback(tmp_path: Path) -> None:
+async def test_repo_watcher_git_failed_callback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Checks that on failure to clone, the failure callback is called."""
-    got_error = asyncio.Event()
+    monkeypatch.setattr(RepoCloner, "DEFAULT_RETRY_CONFIG", {"stop": stop_after_attempt(1)})
+    errors: list[Exception] = []
 
-    async def failure_callback(_error: Exception) -> None:
-        got_error.set()
+    async def failure_callback(error: Exception) -> None:
+        errors.append(error)
 
-    target_path = tmp_path / "target"
-
-    # configure the watcher to watch an invalid repo
+    # configure the watcher to watch a repo that does not exist
     watcher = GitPolicySource(
-        remote_source_url=INVALID_REPO_REMOTE_URL,
-        local_clone_path=target_path,
-        request_timeout=3,
+        remote_source_url=str(tmp_path / "no_such_repo"),
+        local_clone_path=tmp_path / "target",
     )
     # configure the error callback
     watcher.add_on_failure_callback(failure_callback)
 
-    # run the watcher
+    # run the watcher, which tells the callback before it returns
     await watcher.run()
 
-    # assert the error callback is called
-    await asyncio.wait_for(got_error.wait(), 30)
-    assert got_error.is_set()
+    # assert the error callback is called, with git's error
+    [error] = errors
+    assert isinstance(error, GitFailedError)
+    assert "no_such_repo" in str(error)
 
 
 @pytest.mark.asyncio
