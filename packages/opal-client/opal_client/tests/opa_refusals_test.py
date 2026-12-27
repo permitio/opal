@@ -4,7 +4,8 @@ A call that OPA refuses (a 4xx status but 408, 425 and 429) is made once: OPA wo
 again, as it does bad data or a policy that does not compile. So is a 401, unless the client sends
 OPA an OAuth token: the next attempt takes a new one if the old one has expired meanwhile. A call
 that did not reach OPA, or that it could not serve then, is made again, as
-OPAL_POLICY_STORE_CONN_RETRY says.
+OPAL_POLICY_STORE_CONN_RETRY says. So is a patch of data that OPA answers with 404: the data that it
+changes may arrive a moment later.
 """
 
 import asyncio
@@ -17,6 +18,7 @@ from aiohttp.test_utils import TestServer
 from opal_client.config import opal_client_config
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
+from opal_client.update_retry import store_may_recover
 from opal_common.http_utils import UnexpectedStatusError
 from opal_common.schemas.policy import DataModule, PolicyBundle
 from tenacity import RetryError
@@ -26,13 +28,14 @@ TOKEN_PATH = "/token"
 
 
 class _Opa:
-    """Answers every request with ``status``, and records them.
+    """Answers every request with ``status``, once ``first_statuses`` are used up, and records them.
 
     It also stands in for the OAuth server, whose tokens are valid for an hour.
     """
 
     def __init__(self) -> None:
         self.status = 400
+        self.first_statuses: list[int] = []
         self.requests: list[str] = []
         app = web.Application()
         app.router.add_post(TOKEN_PATH, self._token)
@@ -47,8 +50,11 @@ class _Opa:
 
     async def _answer(self, request: web.Request) -> web.Response:
         self.requests.append(f"{request.method} {request.path}")
+        status = self.first_statuses.pop(0) if self.first_statuses else self.status
+        if status == 204:
+            return web.Response(status=status)
         return web.json_response(
-            {"code": "refused", "message": "OPA does not take this request"}, status=self.status
+            {"code": "refused", "message": "OPA does not take this request"}, status=status
         )
 
 
@@ -104,11 +110,17 @@ _ANSWERS = {
     ("delete_policy_data", 404),
 }
 
+#: The data that a patch changes may arrive a moment later.
+_MADE_AGAIN = {("patch_policy_data", 404)}
+
 #: 400 and 404, an answer to some calls, are refused by the others, and 422 by all of them. Which
 #: other statuses OPA refuses, and which may pass, is ``store_may_recover``'s, and
 #: update_retry_test.py tests it.
 REFUSALS = [
-    (call, status) for call in CALLS for status in (400, 404, 422) if (call, status) not in _ANSWERS
+    (call, status)
+    for call in CALLS
+    for status in (400, 404, 422)
+    if (call, status) not in _ANSWERS | _MADE_AGAIN
 ]
 
 
@@ -138,6 +150,32 @@ async def test_a_call_that_opa_cannot_serve_now_is_made_again(opa: _Opa, call: s
     assert isinstance(last, UnexpectedStatusError)
     assert last.status == 503
     assert len(opa.requests) == opal_client_config.POLICY_STORE_CONN_RETRY.attempts
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_waits")
+async def test_a_patch_of_data_that_opa_lacks_is_made_again(opa: _Opa) -> None:
+    opa.first_statuses = [404, 204]
+
+    await CALLS["patch_policy_data"](OpaClient(opa.url()))
+
+    assert opa.requests == ["PATCH /v1/data/users"] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_waits")
+async def test_a_patch_of_data_that_never_comes_is_refused_in_the_end(opa: _Opa) -> None:
+    """The data updater then gives it up, as it does any other write that OPA refuses."""
+    opa.status = 404
+
+    with pytest.raises(RetryError) as failed:
+        await CALLS["patch_policy_data"](OpaClient(opa.url()))
+
+    last = failed.value.last_attempt.exception()
+    assert isinstance(last, UnexpectedStatusError)
+    assert last.status == 404
+    assert len(opa.requests) == opal_client_config.POLICY_STORE_CONN_RETRY.attempts
+    assert not store_may_recover(failed.value)
 
 
 def _client_with_oauth(opa: _Opa) -> OpaClient:

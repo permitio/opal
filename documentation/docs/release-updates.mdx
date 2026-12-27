@@ -426,7 +426,9 @@ time.
   data that OPA does not take (HTTP 400) was sent again and refused again, and the failure came
   one wait later. A 4xx status other than 408, 425 and 429 is now reported at once. A 401 is
   too, unless `OPAL_POLICY_STORE_AUTH_TYPE=oauth`: with OAuth, a 401 is made again, with a new
-  token if the old one has expired meanwhile. A request that does not reach OPA, or that OPA
+  token if the old one has expired meanwhile. A 404 to a `PATCH` of data is also made again
+  as before: the data it changes may arrive a moment later, as the data files of the policy bundle
+  do when the client starts. A request that does not reach OPA, or that OPA
   cannot serve then (a 5xx status, 408, 425 or 429), is made again as before. With
   `OPAL_POLICY_STORE_AUTH_TYPE=oauth`, a token request that the OAuth server refuses (such as 400
   or 401 for client credentials it does not take) is made once too, and raises `OAuthTokenError`

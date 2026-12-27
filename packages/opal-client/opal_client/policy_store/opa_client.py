@@ -124,6 +124,21 @@ RETRY_CONFIG: _RetryConfig = {
 }
 
 
+def _is_patch_before_its_data(error: BaseException) -> bool:
+    """Whether OPA answered a patch of data that it lacks what the patch changes."""
+    return isinstance(error, UnexpectedStatusError) and error.status == status.HTTP_404_NOT_FOUND
+
+
+#: For a patch of data: as RETRY_CONFIG, and OPA's 404 too. The data that a patch changes may
+#: arrive a moment later, as the data files of the policy bundle do when the client starts, and OPA
+#: takes nothing of a patch that it answers 404.
+_PATCH_RETRY_CONFIG: _RetryConfig = {
+    "wait": _CONN_RETRY["wait"],
+    "stop": _CONN_RETRY["stop"],
+    "retry": RETRY_CONFIG["retry"] | retry_if_exception(_is_patch_before_its_data),
+}
+
+
 class _OAuthToken(TypedDict):
     """A cached OAuth access token and when to fetch a new one."""
 
@@ -1529,7 +1544,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 raise
 
     @affects_transaction
-    @retry(**RETRY_CONFIG)
+    @retry(**_PATCH_RETRY_CONFIG)
     async def patch_policy_data(
         self,
         policy_data: JsonableValue,
