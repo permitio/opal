@@ -1107,8 +1107,11 @@ async def test_a_later_update_that_failed_first_is_the_one_that_is_saved_in_the_
     later = await client.update(_entry(USERS, "/users"))
     assert _saved(later) == [False]
 
-    client.sources.held[LOG].set()
-    assert _saved(await client.first_report(earlier)) == [True, False]
+    with capture_logs() as logs:
+        client.sources.held[LOG].set()
+        assert _saved(await client.first_report(earlier)) == [True, False]
+    # only the later one is fetched again, which the log said when that failed
+    assert "fetching it again" not in logs.combined
     client.sources.failing.clear()
     await _until(lambda: len(client.reports) == 4)
 
