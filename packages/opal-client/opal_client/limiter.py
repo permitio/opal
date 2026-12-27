@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 from fastapi import HTTPException, status
 from opal_client.config import opal_client_config
-from opal_common.http_utils import env_proxy_options
+from opal_common.http_utils import get_through_env_proxy
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
 from opal_common.security.sslcontext import get_custom_ssl_context
@@ -41,18 +41,17 @@ class StartupLoadLimiter:
         """Waits, retrying with backoff, until the server's load-limit endpoint returns 200.
 
         The session has no ``trust_env``, which would also read ``~/.netrc`` for the server's host
-        and refuse the request when it has credentials there beside the Authorization header. The
-        proxy is taken from the environment, as ``trust_env`` would.
+        and refuse the request when it has credentials there beside the Authorization header. Each
+        URL requested takes the proxy that the environment gives it, as ``trust_env`` takes it
+        (see ``get_through_env_proxy``).
         """
         logger.info("Trying to get server's load limit pass")
-        proxy_options = await env_proxy_options(
-            self._loadlimit_endpoint_url, {"content-type": "text/plain", **self._auth_headers}
-        )
         async with aiohttp.ClientSession() as session:
             try:
-                async with session.get(
+                async with await get_through_env_proxy(
+                    session,
                     self._loadlimit_endpoint_url,
-                    **proxy_options,
+                    {"content-type": "text/plain", **self._auth_headers},
                     **self._ssl_context_kwargs,
                 ) as response:
                     if response.status != status.HTTP_200_OK:

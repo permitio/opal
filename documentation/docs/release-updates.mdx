@@ -458,11 +458,12 @@ time.
   [`OPAL_POLICY_BUNDLE_SERVER_TOKEN`](/getting-started/configuration#opal_policy_bundle_server_token).
   These requests now take no credentials from `~/.netrc` for the host they go to, and go
   through the proxy of `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` as before, with the proxy's
-  own credentials. Without a token, they still carry the `~/.netrc` credentials for that host,
-  and each redirect still takes the proxy that the environment gives its URL. With a token, the
-  server's request to an API bundle server does too. The other requests with a token send a
-  redirect through the proxy of the URL first requested, and an http request's proxy
-  credentials do not go with a redirect to another origin.
+  own credentials. Without a token, they still carry the `~/.netrc` credentials for that host.
+  With a token or without, each redirect of the client's requests to the server, and of the
+  server's to an API bundle server, still takes the proxy that the environment gives its URL.
+  The CLI's requests, and those to the policy store, send a redirect through the proxy of the
+  URL first requested when they have a token, and an http request's proxy credentials do not go
+  with a redirect to another origin.
 - **The log of a bundle server's error reply masks the signature and the access key ID that an
   Amazon S3 `SignatureDoesNotMatch` error echoes** (`<SignatureProvided>`, `<AWSAccessKeyId>`).
   The signature was a pre-signed URL's own when the request differed from the URL that was

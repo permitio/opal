@@ -432,6 +432,10 @@ def is_http_error_response(
 
 #: The schemes of the URLs whose requests aiohttp sends through a proxy's CONNECT tunnel.
 _TUNNELED_SCHEMES = frozenset({"https", "wss"})
+#: The statuses of a redirect, which aiohttp follows.
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+#: The most redirects one request follows.
+_MAX_REDIRECTS = 10
 
 
 class ProxyOptions(TypedDict):
@@ -462,9 +466,8 @@ async def env_proxy_options(url: str | URL, headers: Mapping[str, str]) -> Proxy
     The options are those of ``url`` only, unlike ``trust_env``, which looks the proxy up for
     each URL. aiohttp sends each redirect it follows through the proxy it was given, whatever
     the redirect's URL, and drops the Proxy-Authorization of an http request at a redirect to
-    another origin, so that a proxy that asks for credentials refuses that request. A request
-    that may be redirected to another host follows its redirects itself, with
-    ``allow_redirects=False``, and takes the options of each URL.
+    another origin, so that a proxy that asks for credentials refuses that request. A GET
+    that may be redirected to another origin is made with ``get_through_env_proxy``.
 
     Args:
         url: The URL requested.
@@ -490,6 +493,79 @@ async def env_proxy_options(url: str | URL, headers: Mapping[str, str]) -> Proxy
         return {"headers": dict(headers), "proxy": proxy, "proxy_headers": authorization}
     own = {name: value for name, value in headers.items() if name.lower() != "proxy-authorization"}
     return {"headers": own | authorization, "proxy": proxy, "proxy_headers": None}
+
+
+async def get_through_env_proxy(
+    session: aiohttp.ClientSession,
+    url: str | URL,
+    headers: Mapping[str, str],
+    *,
+    params: Mapping[str, str | list[str]] | None = None,
+    ssl: ssl.SSLContext | bool = True,
+) -> aiohttp.ClientResponse:
+    """GETs ``url``, and each URL it is redirected to, through the environment's proxy for it.
+
+    With the session's ``trust_env``, aiohttp follows the redirects, and looks the proxy up for
+    each URL itself. Without, they are followed here one at a time, with the proxy, and its
+    credentials, that the environment gives each URL (see ``env_proxy_options``): aiohttp would
+    send every redirect through the proxy given for ``url``, and drop that proxy's credentials
+    from a request to another origin. As aiohttp does, a redirect to another origin goes without
+    the Authorization header.
+
+    Args:
+        session: The session to send the requests with.
+        url: The URL requested.
+        headers: The request's own headers.
+        params: Query parameters to add to ``url``. A redirect goes without them.
+        ssl: How to check the certificate of each https URL, as aiohttp's ``ssl``.
+
+    Returns:
+        The first response that redirects nowhere, its body not yet read.
+
+    Raises:
+        aiohttp.TooManyRedirects: The server redirected more than ``_MAX_REDIRECTS`` times.
+        aiohttp.InvalidUrlRedirectClientError: The server redirected to something that is no URL.
+    """
+    if session.trust_env:
+        return await session.get(url, headers=headers, params=params, ssl=ssl)
+    other_origin_headers = {
+        name: value for name, value in headers.items() if name.lower() != "authorization"
+    }
+    for _ in range(_MAX_REDIRECTS + 1):
+        proxy_options = await env_proxy_options(url, headers)
+        response = await session.get(
+            url, params=params, allow_redirects=False, ssl=ssl, **proxy_options
+        )
+        location = response.headers.get("Location", "")
+        if response.status not in _REDIRECT_STATUSES or not location:
+            return response
+        response.release()
+        requested = URL(url)
+        url, params = _redirected_url(requested, location), None
+        if url.origin() != requested.origin():
+            headers = other_origin_headers
+    raise aiohttp.TooManyRedirects(
+        response.request_info, response.history, message=f"more than {_MAX_REDIRECTS} redirects"
+    )
+
+
+def _redirected_url(requested: URL, location: str) -> URL:
+    """The URL that a redirect of ``requested`` to ``location`` leads to.
+
+    As in aiohttp, the user and the password in ``requested`` go with a redirect within its
+    origin.
+
+    Raises:
+        aiohttp.InvalidUrlRedirectClientError: ``location`` is no URL, or one without a host.
+    """
+    try:
+        url = requested.join(URL(location))
+        within_origin = url.origin() == requested.origin()
+    except ValueError as error:
+        raise aiohttp.InvalidUrlRedirectClientError(location) from error
+    if within_origin and url.raw_user is None and url.raw_password is None:
+        return url.with_user(requested.user).with_password(requested.password)
+    return url
 
 
 # aiohttp's test for a JSON content type (ClientResponse.json)

@@ -8,13 +8,16 @@ client's token, are requested without ``trust_env``. They go through the proxy t
 the environment names (HTTP_PROXY, HTTPS_PROXY, NO_PROXY), with its credentials from its URL or
 from the netrc file, as ``trust_env`` would, read in a thread. The proxy's credentials go to the
 proxy only, in a Proxy-Authorization header (with the CONNECT of an https request), and into no
-error message or log line. Without a token, OPA, cedar-agent and the data sources config still
-get the netrc file's credentials for their host, and aiohttp looks the proxy up for each URL.
+error message or log line. A redirect of a request to the server, such as the one to an
+``external_source_url``, goes through the proxy that the environment gives its own URL. Without a
+token, OPA, cedar-agent and the data sources config still get the netrc file's credentials for
+their host, and aiohttp looks the proxy up for each URL.
 """
 
 import asyncio
 import contextlib
 import datetime as dt
+import json
 import ssl
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -63,17 +66,20 @@ BUNDLE = {"manifest": [], "hash": "abc", "data_modules": [], "policy_modules": [
 class _Peers:
     """OPA, cedar-agent, the OAuth server and the OPAL server in one, or a proxy that answers so.
 
-    Records the host and the credentials of each request by its path.
+    Records the host and the credentials of each request by its path. A path that ``redirects``
+    names is answered with a redirect to the URL given for it.
     """
 
     def __init__(self) -> None:
         self.requests: dict[str, dict[str, str | None]] = {}
+        self.redirects: dict[str, str] = {}
         app = web.Application()
         app.router.add_get("/opa/v1/policies", self._answer)
         app.router.add_get("/cedar/v1/policies", self._answer)
         app.router.add_get("/server/policy", self._answer)
         app.router.add_get("/server/loadlimit", self._answer)
         app.router.add_get("/server/data/config", self._answer)
+        app.router.add_get("/source/config", self._answer)
         app.router.add_post("/token", self._answer)
         self.server = TestServer(app)
 
@@ -83,12 +89,15 @@ class _Peers:
             "authorization": request.headers.get("Authorization"),
             "proxy-authorization": request.headers.get("Proxy-Authorization"),
         }
+        if request.path in self.redirects:
+            return web.Response(status=307, headers={"Location": self.redirects[request.path]})
         answers: dict[str, object] = {
             "/opa/v1/policies": {"result": []},
             "/cedar/v1/policies": [],
             "/server/policy": BUNDLE,
             "/server/loadlimit": {},
             "/server/data/config": {"entries": []},
+            "/source/config": {"entries": []},
             "/token": {"access_token": "oauth-token", "expires_in": 60},
         }
         return web.json_response(answers[request.path])
@@ -296,6 +305,83 @@ async def test_without_a_token_the_data_sources_config_follows_a_redirect_throug
     ]
 
 
+@pytest.mark.parametrize(
+    ("call", "answer"),
+    [
+        ("the policy bundle", BUNDLE),
+        ("the load limit pass", {}),
+        ("the data sources config", {"entries": []}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_redirect_of_a_request_to_the_server_carries_the_proxy_s_credentials(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, call: str, answer: object
+) -> None:
+    """The client's token goes to the server's origin only.
+
+    Mutation: with the proxy options of the server's URL kept for the redirect, aiohttp dropped
+    the proxy's credentials of the http request at the other origin, and the proxy answered 407.
+    """
+    clear_proxy_env(monkeypatch)
+    write_netrc(monkeypatch, tmp_path, "")
+    make_call, _path, authorization = CALLS[call]
+    redirects = {PEER_HOST: "http://other.example.invalid/moved"}
+    with redirecting_proxy(redirects, json.dumps(answer).encode(), "application/json") as proxy:
+        monkeypatch.setenv("HTTP_PROXY", str(proxy.url))
+        await make_call(f"http://{PEER_HOST}")
+
+    assert proxy.requests == [
+        ProxiedRequest("GET", PEER_HOST, authorization, PROXY_AUTHORIZATION),
+        ProxiedRequest("GET", "other.example.invalid", None, PROXY_AUTHORIZATION),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_from_a_server_no_proxy_names_goes_through_the_proxy(
+    monkeypatch: pytest.MonkeyPatch, peers: _Peers
+) -> None:
+    """A server on the client's own network, and an ``external_source_url`` outside it.
+
+    Mutation: with the proxy options of the server's URL, none, kept for the redirect, the second
+    request went directly to a host that does not resolve.
+    """
+    peers.redirects["/server/data/config"] = "http://other.example.invalid/config"
+    with redirecting_proxy({}, b'{"entries": []}', "application/json") as proxy:
+        monkeypatch.setenv("HTTP_PROXY", str(proxy.url))
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        await _data_sources_config(str(peers.server.make_url("")).rstrip("/"))
+
+    assert peers.requests["/server/data/config"]["authorization"] == "Bearer client-token"
+    assert proxy.requests == [
+        ProxiedRequest("GET", "other.example.invalid", None, PROXY_AUTHORIZATION)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_of_the_server_to_a_host_no_proxy_names_goes_to_it_directly(
+    monkeypatch: pytest.MonkeyPatch, peers: _Peers
+) -> None:
+    """A server outside the client's network, and an ``external_source_url`` on it.
+
+    Mutation: with the proxy of the server's URL kept for the redirect, the proxy got the second
+    request too.
+    """
+    source = str(peers.server.make_url("/source/config"))
+    with redirecting_proxy({PEER_HOST: source}, b"not the config") as proxy:
+        monkeypatch.setenv("HTTP_PROXY", str(proxy.url))
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        await _data_sources_config(f"http://{PEER_HOST}")
+
+    assert [request.host for request in proxy.requests] == [PEER_HOST]
+    assert peers.requests == {
+        "/source/config": {
+            "host": f"127.0.0.1:{peers.server.port}",
+            "authorization": None,
+            "proxy-authorization": None,
+        }
+    }
+
+
 @pytest.mark.parametrize("call", CALLS)
 @pytest.mark.asyncio
 async def test_the_proxy_and_the_netrc_file_are_read_off_the_event_loop(
@@ -463,6 +549,32 @@ async def test_an_https_request_s_connect_carries_the_proxy_s_credentials_and_no
     assert {(head["request"], head.get("proxy-authorization")) for head in proxy.heads} == {
         (f"CONNECT {PEER_HOST}:443 HTTP/1.1", encode_basic_auth(PROXY_USER, PROXY_PASSWORD))
     }
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_from_http_to_https_goes_through_the_https_proxy(
+    monkeypatch: pytest.MonkeyPatch, peers: _Peers, proxy: _Proxy
+) -> None:
+    """With HTTPS_PROXY only, an http server is reached directly, and an https source through it.
+
+    Mutation: with the proxy options of the server's URL, none, kept for the redirect, the second
+    request went directly to a host that does not resolve.
+    """
+    peers.redirects["/server/data/config"] = f"https://{PEER_HOST}/source/config"
+    proxy_url = proxy.url.with_user(PROXY_USER).with_password(PROXY_PASSWORD)
+    monkeypatch.setenv("HTTPS_PROXY", str(proxy_url))
+
+    await _data_sources_config(str(peers.server.make_url("")).rstrip("/"))
+
+    assert peers.requests["/server/data/config"]["authorization"] == "Bearer client-token"
+    assert peers.requests["/source/config"] == {
+        "host": PEER_HOST,
+        "authorization": None,
+        "proxy-authorization": None,
+    }
+    assert [(head["request"], head.get("proxy-authorization")) for head in proxy.heads] == [
+        (f"CONNECT {PEER_HOST}:443 HTTP/1.1", encode_basic_auth(PROXY_USER, PROXY_PASSWORD))
+    ]
 
 
 def _messages(error: BaseException) -> str:

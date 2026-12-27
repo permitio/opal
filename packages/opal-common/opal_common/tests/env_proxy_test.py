@@ -7,17 +7,23 @@ file for the proxy's host. Nothing the netrc file holds for the requested URL's 
 The credentials are not left in the proxy's URL, which aiohttp shows in the message of an error
 such as a CONNECT the proxy refuses. They go in a Proxy-Authorization header: with the CONNECT of
 an https request, and in the request itself for an http one, which goes to the proxy whole.
+
+``get_through_env_proxy`` takes those options for each URL that a request is redirected to, and
+follows the redirects as aiohttp does.
 """
 
 import asyncio
 import threading
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import aiohttp
 import pytest
-from aiohttp import encode_basic_auth
+import pytest_asyncio
+from aiohttp import encode_basic_auth, web
+from aiohttp.test_utils import TestServer
 from opal_common import http_utils
-from opal_common.http_utils import ProxyOptions, env_proxy_options
+from opal_common.http_utils import ProxyOptions, env_proxy_options, get_through_env_proxy
 from opal_common.tests.http_env_fixtures import clear_proxy_env, write_netrc
 from yarl import URL
 
@@ -233,3 +239,108 @@ async def test_the_error_of_a_connect_the_proxy_refuses_holds_no_password(
     assert (
         sent["proxy-authorization"] == _authorization("proxy-user", password)["Proxy-Authorization"]
     )
+
+
+class _RedirectingServer:
+    """Redirects a path that ``locations`` names to its location, and answers any other with 200.
+
+    It keeps the path and query string of each request, and its Authorization header.
+    """
+
+    def __init__(self) -> None:
+        self.locations: dict[str, str] = {}
+        self.requests: list[tuple[str, str | None]] = []
+        app = web.Application()
+        app.router.add_get("/{tail:.*}", self._answer)
+        self.server = TestServer(app)
+
+    async def _answer(self, request: web.Request) -> web.Response:
+        self.requests.append((request.path_qs, request.headers.get("Authorization")))
+        if request.path not in self.locations:
+            return web.Response()
+        return web.Response(status=307, headers={"Location": self.locations[request.path]})
+
+
+@pytest_asyncio.fixture
+async def redirecting() -> AsyncIterator[_RedirectingServer]:
+    stand_in = _RedirectingServer()
+    async with stand_in.server:
+        yield stand_in
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_goes_without_the_query_parameters_of_the_request(
+    redirecting: _RedirectingServer,
+) -> None:
+    """Mutation: with ``params`` kept, they were added to the redirect's URL too."""
+    redirecting.locations["/start"] = "/end?step=2"
+
+    async with aiohttp.ClientSession() as session:
+        response = await get_through_env_proxy(
+            session,
+            redirecting.server.make_url("/start"),
+            OWN_HEADERS,
+            params={"path": ["a", "b"]},
+        )
+
+    assert response.status == 200
+    assert redirecting.requests == [
+        ("/start?path=a&path=b", "Bearer data-token"),
+        ("/end?step=2", "Bearer data-token"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_credentials_in_a_redirect_s_url_go_on_within_its_origin(
+    redirecting: _RedirectingServer,
+) -> None:
+    """As for an ``external_source_url`` with a user and a password that redirects on its own host.
+
+    Mutation: without them, the last request had no Authorization header.
+    """
+    next_url = redirecting.server.make_url("/next").with_user("user").with_password("pw")
+    redirecting.locations["/start"] = str(next_url)
+    redirecting.locations["/next"] = str(redirecting.server.make_url("/end"))
+
+    async with aiohttp.ClientSession() as session:
+        response = await get_through_env_proxy(session, redirecting.server.make_url("/start"), {})
+
+    assert response.status == 200
+    credentials = encode_basic_auth("user", "pw")
+    assert redirecting.requests == [("/start", None), ("/next", credentials), ("/end", credentials)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "location",
+    ["http://[::1/end", "http://data.example.invalid:99999/end", "mailto:data@example.invalid"],
+    ids=["no-url", "port-out-of-range", "no-host"],
+)
+async def test_a_redirect_to_no_http_url_fails_as_an_invalid_url(
+    redirecting: _RedirectingServer, location: str
+) -> None:
+    """The error is aiohttp's own, for which the client does not make the request again.
+
+    Mutation: without the conversion, it was a bare ValueError.
+    """
+    redirecting.locations["/start"] = location
+
+    async with aiohttp.ClientSession() as session:
+        with pytest.raises(aiohttp.InvalidURL):
+            await get_through_env_proxy(session, redirecting.server.make_url("/start"), {})
+
+    assert redirecting.requests == [("/start", None)]
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_with_an_empty_location_is_the_response(
+    redirecting: _RedirectingServer,
+) -> None:
+    """Mutation: followed to the URL it came from, the request was made until the limit."""
+    redirecting.locations["/start"] = ""
+
+    async with aiohttp.ClientSession() as session:
+        response = await get_through_env_proxy(session, redirecting.server.make_url("/start"), {})
+
+    assert response.status == 307
+    assert redirecting.requests == [("/start", None)]
