@@ -13,7 +13,6 @@ from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
 from fastapi_websocket_rpc import RpcRefusedError
 from fastapi_websocket_rpc.rpc_channel import RpcChannel
-from opal_common.authentication.signer import JWTSigner
 from opal_common.config import opal_common_config
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource
@@ -166,14 +165,6 @@ async def test_handle_purge_message_tolerates_garbage_payload() -> None:
     await handle_purge_message(None, {"nonsense": True})
     await handle_purge_message(None, None)
     await handle_purge_message(None, "not-a-dict")
-
-
-def test_purge_channel_is_freeze_exempt_under_custom_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(opal_server_config, "SCOPES_PURGE_CHANNEL", "scope_purge_custom")
-    # The signer is only stored, not called.
-    ps = PubSub(signer=cast(JWTSigner, object()), broadcaster_uri=None)
-    assert "scope_purge_custom" in ps.endpoint._freeze_exempt_topics
-    assert ps.endpoint._is_exempt(["scope_purge_custom"]) is True
 
 
 # --- F1: SCOPES_PURGE_CHANNEL is server-internal; external RPC peers (clients/

@@ -32,6 +32,7 @@ from opal_common.schemas.policy_source import (
     NoAuthData,
 )
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import health
 from opal_server import server as server_module
@@ -297,17 +298,22 @@ def _swap_broadcaster(
     monkeypatch.setattr(server, "_backbone_reading_since", server._backbone_reading_since)
 
 
-def _giving_up_broadcaster(server: OpalServer, monkeypatch: pytest.MonkeyPatch) -> EventBroadcaster:
-    """A broadcaster that gives up on its second attempt, wired to restart ``server`` at once."""
-    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", 0.0)
-    backbone = SharedBackbone()
-    backbone.fault()
+def _restarting_broadcaster(
+    server: OpalServer,
+    backbone: SharedBackbone,
+    monkeypatch: pytest.MonkeyPatch,
+    max_retries: int,
+) -> EventBroadcaster:
+    """A broadcaster on ``backbone`` that gives up after ``max_retries`` failures in a row.
+
+    It is wired to restart ``server`` then.
+    """
     broadcaster = EventBroadcaster(
         "memory://",
         server.pubsub.notifier,
         channel=CHANNEL,
         broadcast_type=backbone.factory,
-        max_retries=2,
+        max_retries=max_retries,
         backoff_min=0.01,
         backoff_max=0.02,
         operation_timeout=1.0,
@@ -315,6 +321,14 @@ def _giving_up_broadcaster(server: OpalServer, monkeypatch: pytest.MonkeyPatch) 
     _swap_broadcaster(server, broadcaster, monkeypatch)
     server._wire_broadcaster_give_up()
     return broadcaster
+
+
+def _giving_up_broadcaster(server: OpalServer, monkeypatch: pytest.MonkeyPatch) -> EventBroadcaster:
+    """A broadcaster that gives up on its second attempt, wired to restart ``server`` at once."""
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", 0.0)
+    backbone = SharedBackbone()
+    backbone.fault()
+    return _restarting_broadcaster(server, backbone, monkeypatch, max_retries=2)
 
 
 def _reader_ended(broadcaster: EventBroadcaster) -> bool:
@@ -419,20 +433,9 @@ async def test_a_worker_that_gives_up_soon_after_it_started_waits_out_the_backof
     sink = logger.add(lambda m: lines.append(m.record["message"]), level="INFO")
     backbone = SharedBackbone()
     backbone.fault()
-    broadcaster = EventBroadcaster(
-        "memory://",
-        scopes_server.pubsub.notifier,
-        channel=CHANNEL,
-        broadcast_type=backbone.factory,
-        max_retries=1,
-        backoff_min=0.01,
-        backoff_max=0.02,
-        operation_timeout=1.0,
-    )
-    _swap_broadcaster(scopes_server, broadcaster, monkeypatch)
+    started = clock.time()
+    broadcaster = _restarting_broadcaster(scopes_server, backbone, monkeypatch, max_retries=1)
     try:
-        started = clock.time()
-        scopes_server._wire_broadcaster_give_up()
         async with broadcaster.get_listening_context():
             await until(lambda: any(x.startswith("Restarting the worker in") for x in lines))
             # A restart that did not wait for the clock would come within these turns.
@@ -448,6 +451,31 @@ async def test_a_worker_that_gives_up_soon_after_it_started_waits_out_the_backof
     assert (
         lines.count("Broadcaster gave up reconnecting to the backbone; restarting this worker") == 1
     )
+
+
+@pytest.mark.asyncio
+async def test_a_worker_up_longer_than_the_backoff_restarts_as_soon_as_it_gives_up(
+    scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The time it has read the backbone counts: it has waited out the maximum backoff already."""
+    interval = 3600.0
+    clock = LoopClock()
+    monkeypatch.setattr(server_module, "time", TimeWith(clock.time))
+    shutdowns: list[int] = []
+    monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1))
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", interval)
+    backbone = SharedBackbone()
+    broadcaster = _restarting_broadcaster(scopes_server, backbone, monkeypatch, max_retries=1)
+    with capture_records() as logs:
+        async with broadcaster.get_listening_context():
+            await until(lambda: broadcaster.is_connected)
+            clock.advance(interval)
+            backbone.fault()
+            await until(
+                lambda: shutdowns or starting_with(logs.emitted, "Restarting the worker in")
+            )
+    assert starting_with(logs.emitted, "Restarting the worker in") == []
+    assert shutdowns == [1]
 
 
 def test_live_names_every_failure(scopes: OpalServer) -> None:
