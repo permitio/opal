@@ -9,7 +9,7 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import quote, unquote, unquote_plus
+from urllib.parse import quote, unquote_plus, unquote_to_bytes
 
 from opal_common.config import opal_common_config
 from opal_common.http_utils import (
@@ -113,13 +113,13 @@ def get_authorization_header(token: str) -> tuple[str, str]:
     return "Authorization", f"Bearer {token}"
 
 
-def _aws_canonical_path(path: str) -> str:
+def aws_canonical_path(path: str) -> str:
     """``path`` as an AWS signature (version 4) of a request to S3 covers it.
 
     It is percent-decoded, then encoded again with only letters, digits, ``-_.~`` and ``/`` left
     as they are. See https://docs.aws.amazon.com/IAM/latest/UserGuide/create-signed-request.html.
     """
-    return quote(unquote(path), safe="/")
+    return quote(unquote_to_bytes(path), safe="/")
 
 
 def _aws_canonical_query(query: str) -> str:
@@ -150,7 +150,8 @@ def build_aws_rest_auth_headers(
         key_id (str): Access key (aka user ID) of an account in the S3 service.
         secret_key (str): Secret key (aka password) of an account in the S3 service.
         host (str): S3 storage host
-        path (str): path to bundle file in s3 storage (including bucket), as in the request's URL
+        path (str): path to bundle file in s3 storage (including bucket). The signature
+            covers its ``aws_canonical_path``, the path to request.
         region (str): region of the S3 storage
         query (str): the query string of the request's URL, without its ``?``, which the
             signature covers too. Defaults to none.
@@ -183,7 +184,7 @@ def build_aws_rest_auth_headers(
     canonical_request = (
         "GET"
         "\n"
-        + _aws_canonical_path(path)
+        + aws_canonical_path(path)
         + "\n"
         + _aws_canonical_query(query)
         + "\n"

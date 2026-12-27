@@ -6,10 +6,10 @@ a query string whose path names the bundle already, as a signed URL of a storage
 its query string at its end and its percent-encoding unchanged. Every other URL is requested as
 before, a query string included. No request has a Content-Type header, which a signature may cover.
 The signature in such a query never reaches the logs, and an AWS S3 server's signature covers the
-path and the query string requested. A request with a token carries its own Authorization header
-whatever ``~/.netrc`` holds for the server's host; one without carries the netrc file's
-credentials, as before. Each URL requested, a redirect's too, goes through the proxy that the
-environment gives it, with that proxy's credentials, as before.
+path, in the form it is requested in, and the query string. A request with a token carries its own
+Authorization header whatever ``~/.netrc`` holds for the server's host; one without carries the
+netrc file's credentials, as before. Each URL requested, a redirect's too, goes through the proxy
+that the environment gives it, with that proxy's credentials, as before.
 """
 
 import io
@@ -147,22 +147,34 @@ class _BundleServer:
             await server.close()
 
 
-def _source(url: str, tmp_path: Path, token: str | None = None) -> ApiPolicySource:
+def _source(
+    url: str,
+    tmp_path: Path,
+    token: str | None = None,
+    server_type: PolicyBundleServerType = PolicyBundleServerType.HTTP,
+) -> ApiPolicySource:
     return ApiPolicySource(
         url,
         str(tmp_path / "clone"),
         token=token,
-        bundle_server_type=PolicyBundleServerType.HTTP,
+        token_id=KEY_ID,
+        region=REGION,
+        bundle_server_type=server_type,
         policy_bundle_path=str(tmp_path / "bundle.tar.gz"),
     )
 
 
-async def _requested(suffix: str, tmp_path: Path, token: str | None = None) -> _Request:
+async def _requested(
+    suffix: str,
+    tmp_path: Path,
+    token: str | None = None,
+    server_type: PolicyBundleServerType = PolicyBundleServerType.HTTP,
+) -> _Request:
     """The request a fetch sends for the bundle URL that is the server's address and ``suffix``."""
     server = _BundleServer()
     async with server.serving() as test_server:
         base = str(test_server.make_url("")).rstrip("/")
-        source = _source(base + suffix, tmp_path, token)
+        source = _source(base + suffix, tmp_path, token, server_type)
         downloaded, _previous, _current = await source.fetch_policy_bundle_from_api_source(
             source.remote_source_url, token
         )
@@ -458,9 +470,10 @@ def test_the_query_an_s3_signature_covers_is_in_aws_canonical_form(
         ("/a+b/bundle.tar.gz", "/a%2Bb/bundle.tar.gz"),
         ("/team@x/v(1)/bundle.tar.gz", "/team%40x/v%281%29/bundle.tar.gz"),
         ("/%c3%a9/bundle.tar.gz", "/%C3%A9/bundle.tar.gz"),
+        ("/a%E9/bundle.tar.gz", "/a%E9/bundle.tar.gz"),
         ("/a-b_c.d~e/bundle.tar.gz", "/a-b_c.d~e/bundle.tar.gz"),
     ],
-    ids=["equals", "space", "plus", "at-and-parentheses", "upper-hex", "unreserved"],
+    ids=["equals", "space", "plus", "at-and-parentheses", "upper-hex", "not-utf-8", "unreserved"],
 )
 def test_the_path_an_s3_signature_covers_is_in_aws_canonical_form(
     path: str, canonical: str
@@ -469,8 +482,45 @@ def test_the_path_an_s3_signature_covers_is_in_aws_canonical_form(
 
     Mutation: with the path signed as the URL has it, S3 refused a folder such as ``/env=prod``.
     """
-    assert utils._aws_canonical_path(path) == canonical
+    assert utils.aws_canonical_path(path) == canonical
     assert _signed(path) == _signed(canonical)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("suffix", "target"),
+    [
+        ("/policies", "/policies/bundle.tar.gz"),
+        ("/env=prod", "/env%3Dprod/bundle.tar.gz"),
+        ("/env%3Dprod", "/env%3Dprod/bundle.tar.gz"),
+        ("/a+b", "/a%2Bb/bundle.tar.gz"),
+        ("/env=prod/bundle.tar.gz?versionId=a%2fb", "/env%3Dprod/bundle.tar.gz?versionId=a%2fb"),
+    ],
+    ids=["unreserved", "equals", "encoded-equals", "plus", "names-the-bundle"],
+)
+async def test_an_s3_request_has_the_path_that_its_signature_covers(
+    tmp_path: Path, suffix: str, target: str
+) -> None:
+    """A server with S3's API may check the signature against the path as it came.
+
+    Mutation: with the path requested as the URL has it, such a server refused ``/env=prod``.
+    """
+    request = await _requested(suffix, tmp_path, SECRET_KEY, PolicyBundleServerType.AWS_S3)
+
+    assert request.raw == target
+
+
+@pytest.mark.asyncio
+async def test_an_s3_request_to_a_port_out_of_range_is_refused_by_the_http_client(
+    tmp_path: Path,
+) -> None:
+    """Mutation: with the path put into the URL without a check, it raised a bare ValueError."""
+    source = _source(
+        "http://127.0.0.1:99999/env=prod", tmp_path, SECRET_KEY, PolicyBundleServerType.AWS_S3
+    )
+
+    with pytest.raises(aiohttp.InvalidURL):
+        await source.fetch_policy_bundle_from_api_source(source.remote_source_url, source.token)
 
 
 async def _fetched_by(make_source: Callable[[str], ApiPolicySource]) -> _Request:

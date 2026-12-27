@@ -31,6 +31,7 @@ from opal_common.security.bundle_limits import (
 from opal_common.security.tarsafe import TarSafeError
 from opal_common.sources.base_policy_source import BasePolicySource
 from opal_common.utils import (
+    aws_canonical_path,
     build_aws_rest_auth_headers,
     get_authorization_header,
     hash_file,
@@ -342,7 +343,8 @@ class ApiPolicySource(BasePolicySource):
 
         The bundle is requested from ``url/bundle.tar.gz``. A ``url`` with a query string
         whose path ends in ``/bundle.tar.gz`` already, such as a signed URL of a storage
-        service, is requested as written, its query string kept at its end. The request has no
+        service, is requested as written, its query string kept at its end. An AWS S3 server
+        gets the path in the form that OPAL's signature covers. The request has no
         Content-Type, which a signature may cover.
 
         Read more on Etag here:
@@ -377,6 +379,8 @@ class ApiPolicySource(BasePolicySource):
 
         full_url = _bundle_url(url, path)
         requested_url = _as_written(full_url) if full_url == url else full_url
+        if self.server_type == PolicyBundleServerType.AWS_S3 and auth_headers:
+            requested_url = _with_signed_path(requested_url)
         headers = {**auth_headers, **etag_headers}
 
         async with (
@@ -528,6 +532,20 @@ def _as_written(url: str) -> URL | str:
     except ValueError:
         return url
     return URL(url, encoded=True)
+
+
+def _with_signed_path(url: URL | str) -> URL | str:
+    """``url`` with its path in the form that OPAL's AWS S3 signature covers.
+
+    S3 brings the path of a request to that form before it checks the signature. A server with
+    S3's API that checks the path as it came needs it in the request too. A ``url`` that the
+    HTTP client cannot read is returned as it is, for the client to refuse with its own error.
+    """
+    path = aws_canonical_path(urlsplit(str(url)).path)
+    try:
+        return URL(url).with_path(path, encoded=True, keep_query=True)
+    except ValueError:
+        return url
 
 
 def _raise_if_not_found(response: aiohttp.ClientResponse, full_url: str) -> None:
