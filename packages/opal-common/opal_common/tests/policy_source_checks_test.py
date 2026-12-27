@@ -6,6 +6,7 @@ told until the callbacks have taken it, by this source or by the next one on the
 """
 
 import asyncio
+import math
 import re
 import resource
 import time
@@ -102,12 +103,13 @@ class _StillClock:
 
     Unlike LoopClock, no real time goes on underneath: a wait that the test
     moves to a second before its end never ends by itself, however slow the
-    machine.
+    machine. It starts at a whole second, so that steps of whole seconds add up
+    exactly: 600 seconds are never 599.9999999999998.
     """
 
     def __init__(self) -> None:
         loop = asyncio.get_running_loop()
-        self._now = loop.time()
+        self._now = float(math.ceil(loop.time()))
         loop.time = self.time
 
     def time(self) -> float:
