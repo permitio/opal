@@ -1640,7 +1640,7 @@ class DataUpdater:
         Args:
             entry (DataSourceEntry): The configuration specifying how and where to fetch data.
             fetcher (DataFetcher): What to fetch it with. One whose handle_url takes no
-                validators fetches in full (see _takes_validators).
+                validators is not asked for a conditional fetch (see _takes_validators).
             validators (CacheValidators, optional): Those of the data last fetched for the entry.
 
         Raises:
@@ -1651,17 +1651,23 @@ class DataUpdater:
             The fetched data, with the validators that came with it: none but from a fetch whose
             config asks for conditional requests. NotModified only for a fetch with validators.
         """
-        if validators is not None and not self._takes_validators(fetcher):
+        config = entry.config
+        conditional = validators is not None or bool((config or {}).get("conditional_requests"))
+        if conditional and not self._takes_validators(fetcher):
             validators = None
+            # with it, super().handle_url() would return a ValidatedData in place of the data
+            config = {
+                name: value
+                for name, value in (config or {}).items()
+                if name != "conditional_requests"
+            }
         try:
             if validators is None:
                 # a fetcher of the caller's may override handle_url without validators
-                result = await fetcher.handle_url(
-                    url=entry.url, config=entry.config, data=entry.data
-                )
+                result = await fetcher.handle_url(url=entry.url, config=config, data=entry.data)
             else:
                 result = await fetcher.handle_url(
-                    url=entry.url, config=entry.config, data=entry.data, validators=validators
+                    url=entry.url, config=config, data=entry.data, validators=validators
                 )
         except Exception as e:
             msg = (
@@ -1699,8 +1705,9 @@ class DataUpdater:
     def _takes_validators(self, fetcher: DataFetcher) -> bool:
         """Whether ``fetcher.handle_url`` takes validators, as checked once for each fetcher.
 
-        One that does not, as a caller's override written before validators, is given none: the
-        entries with conditional requests are fetched in full, and one warning names its class.
+        One that does not, as a caller's override written before validators, is given none, and
+        a config without conditional_requests: it gets the data as before, in full, and one
+        warning names its class.
         """
         takes = self._fetchers_taking_validators.get(fetcher)
         if takes is None:

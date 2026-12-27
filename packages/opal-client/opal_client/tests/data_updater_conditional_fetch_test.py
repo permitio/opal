@@ -717,8 +717,8 @@ async def test_an_override_of_handle_url_sees_the_conditional_fetch(source: Sour
     assert updater.store.writes == [("/users", source.body)]
 
 
-class _DelegatingFetcher(DataFetcher):
-    """A caller's own data fetcher, written before validators, that passes each fetch on."""
+class _AddingFetcher(DataFetcher):
+    """A caller's own data fetcher, written before validators, that adds to the fetched data."""
 
     @override
     async def handle_url(  # ty: ignore[incompatible-method-override]  # written before validators
@@ -726,8 +726,10 @@ class _DelegatingFetcher(DataFetcher):
         url: str | None,
         config: FetcherConfig | dict[str, Any] | None = None,
         data: JsonableValue | None = None,
-    ) -> JsonableValue | ValidatedData | NotModified | None:
-        return await super().handle_url(url, config, data)
+    ) -> JsonableValue:
+        fetched = await super().handle_url(url, config, data)
+        assert isinstance(fetched, dict)
+        return {**fetched, "tenant": "acme"}
 
 
 class _KeywordsFetcher(DataFetcher):
@@ -745,14 +747,14 @@ class _KeywordsFetcher(DataFetcher):
 
 
 @pytest.mark.asyncio
-async def test_an_override_without_validators_that_passes_each_fetch_on_fetches_in_full(
+async def test_an_override_without_validators_gets_the_data_as_before_in_full(
     source: Source,
 ) -> None:
-    """The fetch it passes on brings the source's ETag, but it cannot take validators.
+    """The fetch it passes on returns the data, and not a ValidatedData that it does not know.
 
     Every update is saved, and one warning names the fetcher and what it needs.
     """
-    fetcher = _DelegatingFetcher()
+    fetcher = _AddingFetcher()
     updater = _Updater(Store(instance_id="opa-1"), data_fetcher=fetcher)
     await fetcher.start()
     try:
@@ -763,10 +765,11 @@ async def test_an_override_without_validators_that_passes_each_fetch_on_fetches_
 
     assert source.requests == [None, None, None]
     assert all(report.saved and not report.not_modified for report in reports)
-    assert len(updater.store.writes) == 3
+    saved = {"alice": {"role": "admin"}, "tenant": "acme"}
+    assert updater.store.writes == [("/users", saved)] * 3
     assert not [line for line in logs.text if "| ERROR" in line]
     [warning] = [line for line in logs.text if "| WARNING" in line and "handle_url" in line]
-    assert "_DelegatingFetcher" in warning
+    assert "_AddingFetcher" in warning
     assert "pass it on to super().handle_url()" in warning
 
 
