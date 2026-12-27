@@ -5,10 +5,11 @@ Each image's provenance and SBOM, and each package file's bytes and PyPI attesta
 
 ``verify_release.py image <repository>@sha256:<digest> --target <target> --commit <sha>
 --repository <owner/name>`` reads the image index that was tested and pushed, by its digest,
-with one ``docker buildx imagetools inspect``. It passes when the index holds exactly the
-linux/amd64 and linux/arm64 images (besides their attestations), and each carries an SLSA
-provenance that names the repository as its source, exactly the commit as its revision, and
-exactly the Dockerfile target, and an SPDX SBOM that lists opal-common.
+with one ``docker buildx imagetools inspect``, made again a few seconds later, at most twice, when
+it fails. It passes when the index holds exactly the linux/amd64 and linux/arm64 images (besides
+their attestations), and each carries an SLSA provenance that names the repository as its source,
+exactly the commit as its revision, and exactly the Dockerfile target, and an SPDX SBOM that lists
+opal-common.
 
 ``verify_release.py packages <version> --project <name>... --built <folder> --repository
 <owner/name> --workflow <file> --environment <name> [--wait <seconds>] [--interval <seconds>]``
@@ -21,12 +22,14 @@ published by GitHub from that repository, workflow and environment, as trusted p
 PyPI can answer 404 for a while after an upload, or list only part of a version's files. With
 ``--wait``, a project whose only problems are such answers (the version, a built file, a download
 or a provenance that PyPI does not have yet) is read again every ``--interval`` seconds, until it
-passes or the wait, one for all the projects, is over. Any other problem fails it at once.
+passes or the wait, one for all the projects, is over. So is a project that PyPI could not answer
+for: HTTP 429 or 5xx, or a curl that failed. Any other problem fails it at once.
 
 Exit codes: 0 when everything checked passes; 1 when a file or an attestation is missing, or names
 or holds something else; 2 when the check did not run: wrong arguments, no built files, a tool
-that is missing or fails or times out, an HTTP answer other than 200 and 404, or an answer that is
-not what the registry or PyPI sends.
+that is missing or times out, one that still fails, or PyPI still answering 429 or 5xx, at the last
+read, any other HTTP answer than 200 and 404, or an answer that is not what the registry or PyPI
+sends.
 """
 
 import argparse
@@ -49,6 +52,9 @@ PYPI_FILES = "https://files.pythonhosted.org/"
 TIMEOUT_SECONDS = 120
 # curl's own limits stay inside TIMEOUT_SECONDS: each try at most 30 s, all of them 90 s.
 CURL_LIMITS = ["--max-time", "30", "--retry", "2", "--retry-max-time", "90"]
+# A registry can fail a read of what it was just sent, or limit the rate of reads.
+INSPECT_TRIES = 3
+INSPECT_PAUSE_SECONDS = 10.0
 _BY_DIGEST = re.compile(r"[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}")
 # One read of the index: its manifest, and each platform's provenance and SBOM.
 _INSPECT_FORMAT = (
@@ -58,6 +64,10 @@ _INSPECT_FORMAT = (
 
 class NotRunError(Exception):
     """The check did not run, for the reason in the message."""
+
+
+class UnansweredError(NotRunError):
+    """The registry or PyPI could not answer a read, which a later read may get an answer to."""
 
 
 class Problems(NamedTuple):
@@ -85,7 +95,8 @@ def run(command: list[str], what: str) -> str:
         The command's standard output.
 
     Raises:
-        NotRunError: It cannot be started, times out or fails.
+        UnansweredError: It fails.
+        NotRunError: It cannot be started or times out.
     """
     try:
         # The arguments are a fixed command followed by values passed as argv, never via a shell.
@@ -105,8 +116,43 @@ def run(command: list[str], what: str) -> str:
     if done.returncode != 0:
         last = (done.stderr.strip().splitlines() or ["no output"])[-1]
         message = f"{command[0]} exited {done.returncode} on {what}: {last[:200]}"
-        raise NotRunError(message)
+        raise UnansweredError(message)
     return done.stdout
+
+
+def wait_to_read_again(what: str, reason: str, pause: float) -> None:
+    """Print why something is read again, and wait before it is.
+
+    Args:
+        what: What is checked, as the script's other lines name it.
+        reason: Why the last read does not stand.
+        pause: The seconds to wait.
+    """
+    sys.stdout.write(f"verify-release: {what}: {reason}; checking again in {pause:.3g} s\n")
+    # A pipe, as the runner's log is, holds the line in Python's buffer until it is flushed.
+    sys.stdout.flush()
+    time.sleep(pause)
+
+
+def read_index(image: str) -> str:
+    """Return what imagetools prints of an image index, trying again when it fails.
+
+    Args:
+        image: The image reference, by digest.
+
+    Returns:
+        The output of imagetools.
+
+    Raises:
+        NotRunError: imagetools is missing or times out, or its last try fails.
+    """
+    command = ["docker", "buildx", "imagetools", "inspect", image, "--format", _INSPECT_FORMAT]
+    for _ in range(INSPECT_TRIES - 1):
+        try:
+            return run(command, image)
+        except UnansweredError as e:
+            wait_to_read_again(image, str(e), INSPECT_PAUSE_SECONDS)
+    return run(command, image)
 
 
 def inspect(image: str) -> dict[str, Any]:
@@ -121,18 +167,7 @@ def inspect(image: str) -> dict[str, Any]:
     Raises:
         NotRunError: imagetools fails or prints something other than those three objects.
     """
-    text = run(
-        [
-            "docker",
-            "buildx",
-            "imagetools",
-            "inspect",
-            image,
-            "--format",
-            _INSPECT_FORMAT,
-        ],
-        image,
-    )
+    text = read_index(image)
     try:
         found = json.loads(text)
     except ValueError as e:
@@ -261,7 +296,8 @@ def fetch(url: str) -> bytes | None:
         The body, or None when the answer is 404.
 
     Raises:
-        NotRunError: curl fails, or the answer is neither 200 nor 404.
+        UnansweredError: curl fails, or the answer is 429 or 5xx.
+        NotRunError: The answer is any other than 200 and 404.
     """
     with tempfile.NamedTemporaryFile(prefix="verify-release-", delete_on_close=False) as body_file:
         body_file.close()
@@ -291,6 +327,8 @@ def fetch(url: str) -> bytes | None:
         return None
     if status != "200":
         message = f"{url} answered HTTP {status}"
+        if status == "429" or status.startswith("5"):
+            raise UnansweredError(message)
         raise NotRunError(message)
     return body
 
@@ -305,7 +343,8 @@ def fetch_json(url: str) -> object | None:
         The decoded body, or None when the answer is 404.
 
     Raises:
-        NotRunError: curl fails, the answer is neither 200 nor 404, or a 200 answer is not JSON.
+        UnansweredError: curl fails, or the answer is 429 or 5xx.
+        NotRunError: The answer is any other than 200 and 404, or a 200 answer is not JSON.
     """
     body = fetch(url)
     if body is None:
@@ -390,6 +429,7 @@ def byte_problems(served: dict[str, tuple[str, str]], built: dict[str, str]) -> 
         The problems found; both lists are empty when PyPI serves exactly the built files.
 
     Raises:
+        UnansweredError: PyPI could not answer a download, for now.
         NotRunError: A file cannot be downloaded.
     """
     missing = sorted(built.keys() - served.keys())
@@ -427,6 +467,7 @@ def check_package(project: str, version: str, built: Path, publisher: dict[str, 
         The problems found; both lists are empty when there are none.
 
     Raises:
+        UnansweredError: PyPI could not answer a read, for now.
         NotRunError: PyPI cannot be read, answers in an unexpected shape, or no file was built.
     """
     expected = built_files(built, project)
@@ -476,8 +517,9 @@ def check_packages(
 ) -> list[str]:
     """Return the problems with each project's files of a version, waiting for PyPI to catch up.
 
-    A project whose only problems are pending ones is read again every interval until the wait
-    is over, one deadline for all the projects; then its problems stand as they are.
+    A project whose only problems are pending ones, or that PyPI could not answer for, is read
+    again every interval until the wait is over, one deadline for all the projects; then what its
+    last read found stands.
 
     Args:
         projects: The PyPI project names.
@@ -496,16 +538,20 @@ def check_packages(
     deadline = time.monotonic() + wait
     problems: list[str] = []
     for project in projects:
-        found = check_package(project, version, built, publisher)
-        while found.pending and not found.final and (left := deadline - time.monotonic()) > 0:
-            pause = min(interval, left)
-            sys.stdout.write(
-                f"verify-release: version {version}: PyPI does not have every file of {project}"
-                f" yet ({len(found.pending)} pending); checking again in {pause:.3g} s\n"
-            )
-            # A pipe, as the runner's log is, holds the line in Python's buffer until it is flushed.
-            sys.stdout.flush()
-            time.sleep(pause)
+        while (left := deadline - time.monotonic()) > 0:
+            try:
+                found = check_package(project, version, built, publisher)
+            except UnansweredError as e:
+                reason = str(e)
+            else:
+                if found.final or not found.pending:
+                    break
+                reason = (
+                    f"PyPI does not have every file of {project} yet ({len(found.pending)} pending)"
+                )
+            wait_to_read_again(f"version {version}", reason, min(interval, left))
+        else:
+            # The last read, or the only one without a wait: what it finds or raises stands.
             found = check_package(project, version, built, publisher)
         problems += found.final + found.pending
     return problems

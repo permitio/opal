@@ -7,8 +7,8 @@ Each test runs the script in a throwaway copy of the repository where
 docker and curl are fakes: ``docker buildx imagetools inspect`` prints the
 manifest, provenance and SBOM the test wrote, shaped as BuildKit's, and curl
 answers each URL with the body and status the test wrote. No test uses the
-network. A wait that runs out runs in this process, on a clock that moves only when the script
-sleeps (FakeClock).
+network. A wait that runs out, or whose pauses are the script's own, runs in this process, on a
+clock that moves only when the script sleeps (FakeClock).
 """
 
 import hashlib
@@ -44,10 +44,12 @@ PUBLISHER = {
     "environment": "pypi",
 }
 
+# FAKE_INSPECT_FAILS is how many of the first inspects fail.
 FAKE_DOCKER = r"""set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE_DIR/docker.log"
 [[ $1 == buildx && $2 == imagetools && $3 == inspect ]] || exit 99
-[[ -z ${FAKE_INSPECT_FAILS:-} ]] || { echo "ERROR: $4: not found" >&2; exit 1; }
+calls=$(wc -l <"$FAKE_DIR/docker.log")
+((calls > ${FAKE_INSPECT_FAILS:-0})) || { echo "ERROR: $4: not found" >&2; exit 1; }
 [[ -z ${FAKE_INSPECT_HANGS:-} ]] || exec sleep 30
 cat -- "$FAKE_DIR/inspect.json"
 """
@@ -272,6 +274,12 @@ class Verify:
             path=path,
         )
 
+    def image_args(
+        self, target: str = "server", commit: str = COMMIT, image: str = IMAGE
+    ) -> list[str]:
+        args = ["image", image, "--target", target, "--commit", commit]
+        return [*args, "--repository", REPOSITORY]
+
     def run_image(
         self,
         target: str = "server",
@@ -279,17 +287,7 @@ class Verify:
         image: str = IMAGE,
         **env: str,
     ) -> ScriptRun:
-        return self.run(
-            "image",
-            image,
-            "--target",
-            target,
-            "--commit",
-            commit,
-            "--repository",
-            REPOSITORY,
-            **env,
-        )
+        return self.run(*self.image_args(target, commit, image), **env)
 
     def packages_args(
         self, *projects: str, version: str = "0.10.0", wait: tuple[str, ...] = ()
@@ -319,6 +317,38 @@ class Verify:
 @pytest.fixture
 def verify(throwaway_repo: ThrowawayRepo, tmp_path: Path) -> Verify:
     return Verify(throwaway_repo, tmp_path)
+
+
+class FakeClock:
+    """The script's ``time`` module: its clock moves only when the script sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.slept: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        assert len(self.slept) < 100, "the wait never ended"
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def run_on_a_clock(
+    verify: Verify, monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> tuple[int, FakeClock]:
+    """Run the script's main in this process on a FakeClock; its exit code, and the clock.
+
+    What it prints goes to the test's captured stdout.
+    """
+    clock = FakeClock()
+    monkeypatch.setattr(verify_release, "time", clock)
+    monkeypatch.setenv("PATH", f"{verify.repo.stubs}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_DIR", str(verify.dir))
+    exit_code = verify_release.main(args)
+    assert isinstance(exit_code, int)
+    return exit_code, clock
 
 
 def test_an_index_with_its_provenance_and_sbom_passes_after_one_read(
@@ -502,19 +532,16 @@ def test_an_index_of_other_platforms_fails(
 
 
 @pytest.mark.parametrize(
-    ("env", "content", "message"),
+    ("content", "message"),
     [
-        pytest.param({"FAKE_INSPECT_FAILS": "1"}, None, "docker exited 1", id="fails"),
-        pytest.param({}, "not json", "something other than JSON", id="not JSON"),
-        pytest.param({}, "[]", "did not print the manifest", id="not an object"),
+        pytest.param("not json", "something other than JSON", id="not JSON"),
+        pytest.param("[]", "did not print the manifest", id="not an object"),
         pytest.param(
-            {},
             {"manifest": {}, "provenance": {}, "sbom": {}},
             "is not an image index",
             id="not an index",
         ),
         pytest.param(
-            {},
             {
                 "manifest": {"manifests": [{"digest": "x"}]},
                 "provenance": {},
@@ -525,20 +552,46 @@ def test_an_index_of_other_platforms_fails(
         ),
     ],
 )
-def test_an_index_that_cannot_be_read_did_not_run(
-    verify: Verify,
-    env: dict[str, str],
-    content: str | dict[str, Any] | None,
-    message: str,
+def test_an_answer_that_is_not_an_image_index_did_not_run_and_is_read_once(
+    verify: Verify, content: str | dict[str, Any], message: str
 ) -> None:
-    if content is not None:
-        verify.inspected(content)
+    verify.inspected(content)
 
-    result = verify.run_image(**env)
+    result = verify.run_image()
 
     assert result.returncode == 2
     assert "DID NOT RUN" in result.stdout
     assert message in result.stdout
+    assert len(verify.logged("docker.log")) == 1
+
+
+def test_an_index_the_registry_does_not_serve_at_first_passes_once_it_does(
+    verify: Verify, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("FAKE_INSPECT_FAILS", "2")
+
+    returncode, clock = run_on_a_clock(verify, monkeypatch, verify.image_args())
+
+    again = f"docker exited 1 on {IMAGE}: ERROR: {IMAGE}: not found; checking again in 10 s"
+    assert capsys.readouterr().out.splitlines() == [
+        f"verify-release: {IMAGE}: {again}",
+        f"verify-release: {IMAGE}: {again}",
+        f"verify-release: {IMAGE}: PASS",
+    ]
+    assert returncode == 0
+    assert clock.slept == [10, 10]
+
+
+def test_an_index_the_registry_never_serves_did_not_run(
+    verify: Verify, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("FAKE_INSPECT_FAILS", "100")
+
+    returncode, _ = run_on_a_clock(verify, monkeypatch, verify.image_args())
+
+    assert returncode == 2
+    assert "DID NOT RUN: docker exited 1" in capsys.readouterr().out.splitlines()[-1]
+    assert len(verify.logged("docker.log")) == 3
 
 
 def test_a_missing_tool_did_not_run(
@@ -898,36 +951,12 @@ WAIT = ("--wait", "3600", "--interval", "0.05")
 WAIT_ON_A_CLOCK = ("--wait", "30", "--interval", "15")
 
 
-class FakeClock:
-    """The script's ``time`` module: its clock moves only when the script sleeps."""
-
-    def __init__(self) -> None:
-        self.now = 0.0
-        self.slept: list[float] = []
-
-    def monotonic(self) -> float:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        assert len(self.slept) < 100, "the wait never ended"
-        self.slept.append(seconds)
-        self.now += seconds
-
-
 def run_packages_on_a_clock(
     verify: Verify, monkeypatch: pytest.MonkeyPatch, *projects: str
 ) -> tuple[int, FakeClock]:
-    """Run the packages check in this process, with WAIT_ON_A_CLOCK; its exit code, and the clock.
-
-    What it prints goes to the test's captured stdout.
-    """
-    clock = FakeClock()
-    monkeypatch.setattr(verify_release, "time", clock)
-    monkeypatch.setenv("PATH", f"{verify.repo.stubs}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_DIR", str(verify.dir))
-    exit_code = verify_release.main(verify.packages_args(*projects, wait=WAIT_ON_A_CLOCK))
-    assert isinstance(exit_code, int)
-    return exit_code, clock
+    """Run the packages check with WAIT_ON_A_CLOCK, as ``run_on_a_clock`` does."""
+    args = verify.packages_args(*projects, wait=WAIT_ON_A_CLOCK)
+    return run_on_a_clock(verify, monkeypatch, args)
 
 
 def provenance_url(name: str) -> str:
@@ -994,6 +1023,75 @@ def test_a_file_pypi_still_does_not_have_when_the_wait_is_over_fails(
     assert stdout.splitlines()[-1] == "verify-release: version 0.10.0: FAIL"
     assert verify.logged("curl.log").count(RELEASE_JSON) == 3
     assert clock.slept == [15, 15]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param(RELEASE_JSON, id="the version"),
+        pytest.param(file_url("a.whl"), id="a download"),
+        pytest.param(provenance_url("a.whl"), id="a provenance"),
+    ],
+)
+def test_a_project_pypi_could_not_answer_for_passes_once_it_does(
+    verify: Verify,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    url: str,
+) -> None:
+    """A rate limit or a server error that outlasts curl's own retries uses the wait too."""
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+    verify.first(url, (429, "Too Many Requests"), (503, "Service Unavailable"))
+
+    returncode, clock = run_packages_on_a_clock(verify, monkeypatch, "opal-common")
+
+    assert capsys.readouterr().out.splitlines() == [
+        f"verify-release: version 0.10.0: {url} answered HTTP 429; checking again in 15 s",
+        f"verify-release: version 0.10.0: {url} answered HTTP 503; checking again in 15 s",
+        "verify-release: version 0.10.0: PASS",
+    ]
+    assert returncode == 0
+    assert clock.slept == [15, 15]
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        pytest.param({}, f"{RELEASE_JSON} answered HTTP 503", id="a server error"),
+        pytest.param({"FAKE_CURL_FAILS": "1"}, f"curl exited 6 on {RELEASE_JSON}", id="curl fails"),
+    ],
+)
+def test_a_project_pypi_never_answers_for_did_not_run_once_the_wait_is_over(
+    verify: Verify,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    env: dict[str, str],
+    message: str,
+) -> None:
+    verify.build("opal-common", "a.whl")
+    verify.answer(RELEASE_JSON, 503, "Service Unavailable")
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    returncode, clock = run_packages_on_a_clock(verify, monkeypatch, "opal-common")
+
+    assert returncode == 2
+    assert f"DID NOT RUN: {message}" in capsys.readouterr().out.splitlines()[-1]
+    assert verify.logged("curl.log") == [RELEASE_JSON] * 3
+    assert clock.slept == [15, 15]
+
+
+def test_an_answer_a_later_read_would_repeat_did_not_run_on_the_first_read(
+    verify: Verify, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    verify.build("opal-common", "a.whl")
+    verify.answer(RELEASE_JSON, 403, "Forbidden")
+
+    returncode, clock = run_packages_on_a_clock(verify, monkeypatch, "opal-common")
+
+    assert returncode == 2
+    assert f"DID NOT RUN: {RELEASE_JSON} answered HTTP 403" in capsys.readouterr().out
+    assert clock.slept == []
 
 
 def test_the_wait_is_one_for_all_the_projects(

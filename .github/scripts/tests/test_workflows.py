@@ -2113,7 +2113,7 @@ class TestRelease:
         assert '--built "$PACKAGES"' in run_of(check)
 
     def test_verify_waits_for_pypi_within_its_timeout(self, jobs: dict[str, Job]) -> None:
-        """PyPI can answer 404, or list part of the files, for a while after the upload.
+        """PyPI can answer 404, 429 or 5xx, or list part of the files, for a while after the upload.
 
         The packages check reads such a project again every 15 s for up to 10 minutes; the job's
         30 minutes leave time for the image checks before it and the last read after the wait.
