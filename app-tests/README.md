@@ -133,8 +133,8 @@ Where the suite checks more than `run.sh` did:
 - The statistics check fails when a server reports other counts. In `run.sh` its `grep` could
   not fail the run.
 - The outage checks look only at lines logged during their own outage, not at the whole run:
-  every worker reconnects after the kill, and in the consistency outage a webhook posted while
-  the channel is down is held and goes out once it is back.
+  every worker reconnects after the kill, and in the consistency outage the broadcasts the
+  servers held while the channel was down go out once it is back.
 - A data update fetches the servers' own `/policy-data` route, not a third-party API, so no
   update leaves the stack, and none fetches over HTTPS.
   `test_each_client_trusts_a_full_ca_bundle` checks instead, with no network, that each client's

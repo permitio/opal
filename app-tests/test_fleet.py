@@ -19,7 +19,7 @@ from stack import (
     wait_until,
 )
 
-FROZEN = "freezing publish to preserve fleet consistency"
+FROZEN = "Broadcaster backbone gap; freezing publish"
 REPLAYED = "held broadcasts"
 FREEZE_SUMMARY = "publish(es) during the gap"
 DISCONNECT_ERROR = "list.remove(x): x not in list"
@@ -162,13 +162,14 @@ def test_the_fleet_stays_consistent_across_a_backbone_outage(
     fleet.wait_for_every_listener(BACKBONE_DROPPED, drops, timeout=30)
     fleet.publish_data(user)
     fleet.wait_for_servers(FROZEN, since=before[FROZEN])
-    # A webhook is never frozen: the server holds it until the backbone is back.
+    # A webhook is never frozen: the server holds it until the backbone is back. So there is
+    # at least one held broadcast, also when no worker sent its statistics during the outage.
     fleet.notify_push(policy_repo.server_url)
 
     fleet.compose("up", "--detach", "broadcast_channel")
     fleet.wait_for_broadcaster()
     fleet.wait_for_resync(before_gap)
-    # The held webhook goes out now.
+    # The broadcasts held during the outage go out now. The line does not say which.
     fleet.wait_for_servers(REPLAYED, since=before[REPLAYED])
     # Neither during the gap nor through the replay.
     fleet.assert_not_logged("opal_client", data_applied(user))
