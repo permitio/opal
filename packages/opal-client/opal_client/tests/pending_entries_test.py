@@ -609,3 +609,30 @@ def test_newer_data_kept_also_for_an_entry_that_waits_for_its_turn_costs_no_late
     entries.end_turns(alice)
 
     assert entries.one_too_many() is users
+
+
+def test_a_longer_queue_makes_it_no_more_work_to_count_the_newer_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It is counted after each save, also while many updates of a late entry's data wait."""
+
+    def lookups(queued: int) -> int:
+        """How often an entry is looked up in a set or a dict to count the data once."""
+        entries = PendingEntries()
+        _failed(entries, "/users", url=URL)
+        for number in range(20):
+            _save(entries, _came(entries, f"/users/{number}"))
+        for number in range(queued):
+            _queued(entries, f"/users/queued-{number}")
+        looked_up: list[PendingEntry] = []
+
+        def counted_hash(item: PendingEntry) -> int:
+            looked_up.append(item)
+            return object.__hash__(item)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(PendingEntry, "__hash__", counted_hash)
+            assert entries.one_too_many() is None
+        return len(looked_up)
+
+    assert lookups(queued=200) == lookups(queued=2)

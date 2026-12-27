@@ -560,7 +560,9 @@ class PendingEntries:
 
     def _kept_for_late(self) -> list[Write]:
         """The newer data that is kept for late entries alone: it goes once they are given up."""
-        return [write for write in self._saved if write.older.isdisjoint(self._queued)]
+        # asked of the queue, as a set would go over all of it for each write
+        queued = self._queued.keys()
+        return [write for write in self._saved if queued.isdisjoint(write.older)]
 
     def _late_with_data(self, kept_for_late: Sequence[Write]) -> list[PendingEntry]:
         """The late entries that data is kept for: their own, newer data, or later patches.
