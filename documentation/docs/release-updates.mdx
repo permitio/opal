@@ -382,8 +382,9 @@ time.
   the policy store and reports the entry saved, with `not_modified: true`. Each entry turns it on
   for itself. The client fetches in full again after a failed fetch or save, after another update
   writes over the entry's data, after it loads all data sources again or refills a store that
-  restarted, when OPA's instance id changed, and when the `304` names another `ETag` or
-  `Last-Modified` than the client sent, so a `304` does not leave old or missing data
+  restarted, when OPA's instance id changed, and when the `304` names another `ETag` than the
+  client sent, or, with no `ETag` to compare, another `Last-Modified`, so a `304` does not leave
+  old or missing data
   where the client's data updates wrote, as long as the source's `ETag` changes, or its
   `Last-Modified` moves forward, with every change of its data, deletions included. Data that
   they did not write, such as the data files of the policy bundle, is not noticed when it lands

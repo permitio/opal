@@ -153,7 +153,7 @@ def _http_date(value: str | None) -> datetime | None:
 def _received_validators(headers: Mapping[str, str], url: str | None) -> CacheValidators:
     """The validators in a response's ``headers`` that a later request can send back.
 
-    None when the response's Date is less than a second after its Last-Modified: the data may
+    Neither when the response's Date is less than a second after its Last-Modified: the data may
     change again within that second, under the same Last-Modified, and a 304 to it would keep
     the older data (RFC 9110, section 8.8.2.2). The ETag may stay the same too: nginx makes it
     of that time, in seconds, and the length. No Last-Modified without a Date to compare it with.
