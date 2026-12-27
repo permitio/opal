@@ -266,6 +266,7 @@ async def test_a_clone_that_fails_for_another_reason_logs_another_error(
         GitCliHostKeyError(128, "Host key verification failed."),
         GitCliRefusedSourceError(128, "fatal: the host resolves to no address"),
         ScopeSourceRefusedError("the settings refuse the source"),
+        GitCliLocalError(128, "fatal: the resolver did not answer"),
     ],
     ids=lambda error: type(error).__name__,
 )
@@ -285,6 +286,34 @@ async def test_a_failure_logged_every_time_is_a_change_of_reason_too(
         for _ in range(3):
             await fetcher.fetch_and_notify_on_changes()
 
+    assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR", "ERROR"]
+
+
+@pytest.mark.asyncio
+async def test_a_clone_not_made_is_a_change_of_reason_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A timeout after a clone that a failed delete held back is news as well.
+
+    Mutation: keeping the first timeout's record past the clone not made logs
+    the second timeout at DEBUG.
+    """
+    timed_out = GitCliTimeoutError("git clone exceeded 60s")
+    monkeypatch.setattr(git_fetcher, "cli_clone", _failing_with(timed_out, timed_out))
+    fetcher = _fetcher(tmp_path / "base", _source(f"file://{tmp_path / 'origin.git'}"))
+
+    def cannot_delete(_path: str) -> bool:
+        raise PermissionError
+
+    with capture_records() as logs:
+        await fetcher.fetch_and_notify_on_changes()
+        (fetcher._repo_path / "left").mkdir(parents=True)
+        with monkeypatch.context() as patched:
+            patched.setattr(git_fetcher, "_rmtree_unless_locked", cannot_delete)
+            await fetcher.fetch_and_notify_on_changes()
+        await fetcher.fetch_and_notify_on_changes()
+
+    assert _levels(logs.emitted, "Not cloning ") == ["ERROR"]
     assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR", "ERROR"]
 
 

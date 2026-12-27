@@ -4774,8 +4774,9 @@ class GitPolicyFetcher(PolicyFetcher):
     # git error), as last logged at ERROR since its last success: its next
     # failures for the same reason are logged at DEBUG (_failure_log_level),
     # and its next success at INFO. Dropped by that success, by a failure that
-    # is logged every time (_record_source_failure), with the source
-    # (forget_source_backoff), and before the fork (reset_caches).
+    # is logged every time (_FAILURES_LOGGED_EVERY_TIME, or one on this
+    # server's own side), with the source (forget_source_backoff), and before
+    # the fork (reset_caches).
     failures_logged: ClassVar[dict[str, str]] = {}
     # source id -> the branches of it whose absence from the remote was logged
     # at ERROR (_report_missing_branch): logged at DEBUG while they stay
@@ -4958,7 +4959,8 @@ class GitPolicyFetcher(PolicyFetcher):
         clone attempt stay INFO. For a timeout and a git error; the failures
         that need a fix on this server's side or a change of the source's
         settings (a refused host key, a clone too large, a refused source, a
-        local failure) log at their level every time.
+        local failure) log at their level every time, and the timeout or git
+        error after one is an ERROR again.
         """
         reason = "timeout" if isinstance(err, TimeoutError) else _git_error_cause(err)
         changed = GitPolicyFetcher.failures_logged.get(self._source_id) != reason
@@ -5006,6 +5008,8 @@ class GitPolicyFetcher(PolicyFetcher):
             scope=self._scope_id,
             err=repr(err),
         )
+        # A timeout or a git error after it is a change, as in _record_source_failure.
+        GitPolicyFetcher.failures_logged.pop(self._source_id, None)
 
     def _count_refused_git_source(self, op: str, err: GitCliRefusedSourceError) -> None:
         """Count, log and back off a source that git was not given.
@@ -7324,6 +7328,8 @@ class GitPolicyFetcher(PolicyFetcher):
                 scope=self._scope_id,
                 path=self._repo_path,
             )
+            # As in _count_local_failure.
+            GitPolicyFetcher.failures_logged.pop(self._source_id, None)
             return False
         return True
 

@@ -209,8 +209,8 @@ In scopes mode, a repository that keeps failing no longer logs an ERROR on every
 failed clone or fetch (a git error or a timeout) logs its ERROR the first time since the source
 last worked, then DEBUG; the next clone or fetch that succeeds logs
 `Source <url> recovered after <n> failures` at INFO. A source that starts to fail for another
-reason (a timeout, or another `cause` below) logs an ERROR again, so its last ERROR says why it
-fails now. A branch the remote lacks logs its ERROR
+reason (a timeout, or another `cause` below) logs an ERROR again; errors with the cause `other`
+count as one reason. A branch the remote lacks logs its ERROR
 once, then DEBUG, until a sync finds it again
 (`Found target branch on remote again: <branch> (<url>)`, INFO). A worker that becomes the
 leader logs its own first failure of each source, and its own first missing branch, at ERROR: a
