@@ -49,14 +49,21 @@ from opal_common.schemas.store import JSONPatchAction, StoreTransaction
 from opal_common.tests.redaction_fixtures import capture_logs
 
 TOPIC = "policy_data"
-WAIT = 0.01
+STUCK = 30
 CONDITIONAL = {"conditional_requests": True}
+
+
+async def _notify(changed: asyncio.Condition) -> None:
+    """Wakes what waits in ``_wait_until`` on ``changed``, to look again."""
+    async with changed:
+        changed.notify_all()
 
 
 class Source:
     """Serves ``body`` with an ETag of it, and answers 304 to a request with that ETag.
 
-    It also serves other data at ``slow_url``, once ``slow_release`` is set.
+    It also serves other data at ``slow_url``, once ``slow_release`` is set. ``changed`` is
+    notified at each request for it.
     """
 
     def __init__(self) -> None:
@@ -66,6 +73,7 @@ class Source:
         self.slow_requests = 0
         self.slow_release = asyncio.Event()
         self.slow_release.set()
+        self.changed = asyncio.Condition()
         self.server = TestServer(self._app())
 
     def _app(self) -> web.Application:
@@ -76,6 +84,7 @@ class Source:
 
     async def _slow(self, _request: web.Request) -> web.Response:
         self.slow_requests += 1
+        await _notify(self.changed)
         await self.slow_release.wait()
         return web.json_response({"slow": True})
 
@@ -107,11 +116,13 @@ class Store(MockPolicyStoreClient):
     """Records the writes and transactions. With ``instance_id``, it has one, as OPA does.
 
     A write waits while ``write_release`` is clear, and so does a read of the instance id while
-    ``instance_id_release`` is.
+    ``instance_id_release`` is. ``changed`` is notified as each write starts and ends, and at
+    each read of the instance id.
     """
 
     def __init__(self, instance_id: str | None = None) -> None:
         super().__init__()
+        self.changed = asyncio.Condition()
         self.instance_id = instance_id
         self.instance_id_error: Exception | None = None
         self.instance_id_reads = 0
@@ -130,11 +141,13 @@ class Store(MockPolicyStoreClient):
         self, policy_data: JsonableValue, path: str = "", transaction_id: str | None = None
     ) -> None:
         self.writes_started += 1
+        await _notify(self.changed)
         await self.write_release.wait()
         if self.write_error is not None:
             raise self.write_error
         self.writes.append((path, policy_data))
         await super().set_policy_data(policy_data, path, transaction_id)
+        await _notify(self.changed)
 
     @override
     async def patch_policy_data(
@@ -145,6 +158,7 @@ class Store(MockPolicyStoreClient):
     @override
     async def get_instance_id(self) -> str:
         self.instance_id_reads += 1
+        await _notify(self.changed)
         await self.instance_id_release.wait()
         if self.instance_id_error is not None:
             raise self.instance_id_error
@@ -504,7 +518,7 @@ async def test_a_reload_of_all_data_sources_fetches_in_full(
     monkeypatch.setattr(updater, "get_policy_data_config", config)
 
     await updater.get_base_policy_data(data_fetch_reason="reconnect")
-    await _wait_until(lambda: len(updater.store.writes) == 2)
+    await _wait_until(updater.store.changed, lambda: len(updater.store.writes) == 2)
 
     assert source.requests == [None, None]
 
@@ -731,8 +745,8 @@ async def test_a_not_modified_answer_to_a_full_fetch_is_a_failed_fetch(
 
     The store may lack the data, so the entry is fetched again, as after any failed fetch.
     """
-    monkeypatch.setattr(retry_waits, "FIRST_RETRY_WAIT_SECONDS", WAIT)
-    monkeypatch.setattr(retry_waits, "MAX_RETRY_WAIT_SECONDS", WAIT)
+    monkeypatch.setattr(retry_waits, "FIRST_RETRY_WAIT_SECONDS", 0)
+    monkeypatch.setattr(retry_waits, "MAX_RETRY_WAIT_SECONDS", 0)
     url = "https://data.example/users"
     fetcher = _OwnFetcher()
     answers = [NotModified(validators=CacheValidators(etag='"v1"')), {"source": url}]
@@ -741,7 +755,7 @@ async def test_a_not_modified_answer_to_a_full_fetch_is_a_failed_fetch(
     try:
         with capture_logs() as logs:
             report = await updater.update(_entry(url))
-            await _wait_until(lambda: len(updater.store.writes) == 1)
+            await _wait_until(updater.store.changed, lambda: len(updater.store.writes) == 1)
     finally:
         await updater.stop()
 
@@ -769,7 +783,7 @@ async def test_an_older_entry_of_the_same_data_waiting_for_its_turn_means_a_full
     """Its data may have to be put into what that older entry writes, and a 304 brings none."""
     await updater.update(_entry(source.url))
     earlier = _start_held_update(updater, source, _inline("/users/bob"))
-    await _wait_until(lambda: source.slow_requests == 1)
+    await _wait_until(source.changed, lambda: source.slow_requests == 1)
 
     later = await updater.update(_entry(source.url))
     source.slow_release.set()
@@ -794,7 +808,7 @@ async def test_a_save_with_the_data_of_a_later_update_put_into_it_keeps_no_valid
     """
     await updater.update(_entry(source.url))
     earlier = _start_held_update(updater, source, _entry(source.url))
-    await _wait_until(lambda: source.slow_requests == 1)
+    await _wait_until(source.changed, lambda: source.slow_requests == 1)
     await updater.update(_inline("/users/bob"))
     source.slow_release.set()
     await earlier
@@ -864,7 +878,7 @@ async def test_validators_of_a_save_that_all_were_forgotten_during_are_not_kept(
     """As when the store is refilled while the data is written: the refill may replace it."""
     updater.store.write_release.clear()
     saving = asyncio.create_task(updater.update(_entry(source.url)))
-    await _wait_until(lambda: updater.store.writes_started == 1)
+    await _wait_until(updater.store.changed, lambda: updater.store.writes_started == 1)
     updater.forget_loaded_data()
     updater.store.write_release.set()
     await saving
@@ -884,7 +898,7 @@ async def test_a_304_whose_validators_are_forgotten_during_its_check_is_not_trus
     reads = updater.store.instance_id_reads
     updater.store.instance_id_release.clear()
     checking = asyncio.create_task(updater.update(_entry(source.url)))
-    await _wait_until(lambda: updater.store.instance_id_reads == reads + 1)
+    await _wait_until(updater.store.changed, lambda: updater.store.instance_id_reads == reads + 1)
     updater.forget_loaded_data()
     updater.store.instance_id_release.set()
 
@@ -913,7 +927,7 @@ async def test_a_refill_of_an_opa_that_restarted_loads_every_entry_in_full(
     updater.store.restart("opa-2")
 
     await client._refill_restarted_store()
-    await _wait_until(lambda: len(updater.store.writes) == 2)
+    await _wait_until(updater.store.changed, lambda: len(updater.store.writes) == 2)
 
     assert source.requests == [None, None]
     assert await updater.store.get_data("/users") == source.body
@@ -940,7 +954,7 @@ def test_a_max_age_is_read_in_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _client_config(monkeypatch, "30").DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS == 30.0
 
 
-async def _wait_until(condition: Callable[[], bool], seconds: float = 5) -> None:
-    async with asyncio.timeout(seconds):
-        while not condition():  # noqa: ASYNC110  # the updater sets no event for what is awaited
-            await asyncio.sleep(WAIT)
+async def _wait_until(changed: asyncio.Condition, condition: Callable[[], bool]) -> None:
+    """Waits until ``condition`` holds, looking again at each notice of ``changed``."""
+    async with asyncio.timeout(STUCK), changed:
+        await changed.wait_for(condition)

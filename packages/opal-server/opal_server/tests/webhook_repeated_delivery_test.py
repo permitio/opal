@@ -245,10 +245,10 @@ async def test_the_same_body_twice_at_once_starts_one_check(
             return await client.post("/webhook", content=body, headers=server.headers(body))
 
         first = asyncio.ensure_future(post())
-        await asyncio.wait_for(server.first_publish_started.wait(), timeout=10)
-        again = await asyncio.wait_for(post(), timeout=10)
+        await asyncio.wait_for(server.first_publish_started.wait(), timeout=30)
+        again = await asyncio.wait_for(post(), timeout=30)
         server.hold_first_publish.set()
-        first_response = await asyncio.wait_for(first, timeout=10)
+        first_response = await asyncio.wait_for(first, timeout=30)
 
     assert first_response.status_code == again.status_code == 200
     assert again.json() == first_response.json()

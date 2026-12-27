@@ -9,7 +9,9 @@ The tests point OPA's check at a local stand-in (``OPA_VERSION_CHECK_SERVICE_URL
 leaves the machine.
 """
 
+import contextlib
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -19,14 +21,13 @@ from typing import override
 import pytest
 from opal_client.engine.options import OpaServerOptions
 from opal_client.engine.runner import OpaRunner
-from opal_client.tests.inline_engine_exposure_test import _real_opa
+from opal_client.tests.inline_engine_exposure_test import _health_status
 from opal_client.tests.opa_argv_real_binary_test import OPA_BINARY
 from opal_common.tests.keyless_start import free_port
 
 RELEASES_PATH = "/repos/open-policy-agent/opa/releases/latest"
 TURN_OFF_VARIABLES = ("OPA_RUN_SKIP_VERSION_CHECK", "OPA_RUN_DISABLE_TELEMETRY")
-# OPA asks as soon as it serves, within milliseconds of its first healthy answer.
-SECONDS_TO_ASK = 3.0
+STUCK = 30  # only turns a hang into a failure
 
 
 NEEDS_OPA_ASKING_GITHUB = (
@@ -46,7 +47,7 @@ def opa_asking_github() -> None:
         pytest.skip(NEEDS_OPA_ASKING_GITHUB)
     try:
         usage = subprocess.run(
-            [OPA_BINARY, "run", "--help"], capture_output=True, text=True, timeout=10, check=True
+            [OPA_BINARY, "run", "--help"], capture_output=True, text=True, timeout=STUCK, check=True
         )
     except (OSError, subprocess.SubprocessError) as error:
         pytest.skip(f"{NEEDS_OPA_ASKING_GITHUB}; {OPA_BINARY} run --help failed: {error}")
@@ -91,10 +92,44 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
         server.server_close()
 
 
-def _wait_for_a_request(asked: list[str]) -> list[str]:
-    deadline = time.monotonic() + SECONDS_TO_ASK
-    while not asked and time.monotonic() < deadline:
-        time.sleep(0.05)
+def _asked_by_the_time_opa_stops(asked: list[str]) -> list[str]:
+    """Runs the inline OPA until it serves, stops it, and gives what it asked for before it exited.
+
+    OPA runs with the argv and the environment the client builds, on a free port of 127.0.0.1,
+    and is stopped as the client stops it (SIGTERM). With its check on, OPA does not exit before
+    its first check has had its answer, so a check it made is in ``asked`` once it has exited.
+    """
+    port = free_port()
+    runner = OpaRunner(options=OpaServerOptions())
+    arguments = [
+        f"--addr=127.0.0.1:{port}" if arg.startswith("--addr") else arg
+        for arg in runner.get_arguments()
+    ]
+    assert OPA_BINARY is not None, "run only by tests that use opa_asking_github"
+    with tempfile.TemporaryFile(mode="w+") as output:
+        process = subprocess.Popen(
+            [OPA_BINARY, *arguments],
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            env=runner.get_environment(),
+        )
+        try:
+            deadline = time.monotonic() + STUCK
+            while True:
+                if process.poll() is not None:
+                    output.seek(0)
+                    pytest.fail(f"opa {arguments} exited: {output.read()}")
+                with contextlib.suppress(OSError):
+                    if _health_status("127.0.0.1", port, timeout=1) == 200:
+                        break
+                assert time.monotonic() < deadline, f"opa did not answer on 127.0.0.1:{port}"
+                time.sleep(0.1)
+            process.terminate()
+            process.wait(timeout=STUCK)
+            assert process.returncode >= 0, "the signal killed OPA instead of OPA stopping"
+        finally:
+            process.kill()
+            process.wait()
     return list(asked)
 
 
@@ -109,8 +144,7 @@ def test_the_variable_that_turns_the_check_off_reaches_opa(
 
 @pytest.mark.usefixtures("opa_asking_github")
 def test_the_inline_opa_asks_for_its_latest_release(asked: list[str]) -> None:
-    with _real_opa(OpaServerOptions(), free_port()):
-        requests = _wait_for_a_request(asked)
+    requests = _asked_by_the_time_opa_stops(asked)
 
     assert requests[:1] == [RELEASES_PATH]
 
@@ -122,7 +156,6 @@ def test_the_inline_opa_does_not_ask_with_the_variable_set(
 ) -> None:
     monkeypatch.setenv(variable, "true")
 
-    with _real_opa(OpaServerOptions(), free_port()):
-        requests = _wait_for_a_request(asked)
+    requests = _asked_by_the_time_opa_stops(asked)
 
     assert requests == []

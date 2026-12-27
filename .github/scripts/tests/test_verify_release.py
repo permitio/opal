@@ -7,17 +7,30 @@ Each test runs the script in a throwaway copy of the repository where
 docker and curl are fakes: ``docker buildx imagetools inspect`` prints the
 manifest, provenance and SBOM the test wrote, shaped as BuildKit's, and curl
 answers each URL with the body and status the test wrote. No test uses the
-network.
+network. A wait that runs out runs in this process, on a clock that moves only when the script
+sleeps (FakeClock).
 """
 
 import hashlib
+import importlib.util
 import json
+import os
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from conftest import ScriptRun, ThrowawayRepo
+
+SPEC = importlib.util.spec_from_file_location(
+    "verify_release", Path(__file__).resolve().parents[1] / "verify_release.py"
+)
+assert SPEC is not None
+assert SPEC.loader is not None
+verify_release = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = verify_release
+SPEC.loader.exec_module(verify_release)
 
 SCRIPT = ".github/scripts/verify_release.py"
 IMAGE = "permitio/opal-server@sha256:" + "a" * 64
@@ -278,6 +291,17 @@ class Verify:
             **env,
         )
 
+    def packages_args(
+        self, *projects: str, version: str = "0.10.0", wait: tuple[str, ...] = ()
+    ) -> list[str]:
+        args = ["packages", version]
+        for project in projects:
+            args += ["--project", project]
+        args += ["--built", str(self.built)]
+        args += ["--repository", REPOSITORY, "--workflow", "on_release.yml"]
+        args += ["--environment", "pypi", *wait]
+        return args
+
     def run_packages(
         self,
         *projects: str,
@@ -285,13 +309,7 @@ class Verify:
         wait: tuple[str, ...] = (),
         **env: str,
     ) -> ScriptRun:
-        args = ["packages", version]
-        for project in projects:
-            args += ["--project", project]
-        args += ["--built", str(self.built)]
-        args += ["--repository", REPOSITORY, "--workflow", "on_release.yml"]
-        args += ["--environment", "pypi", *wait]
-        return self.run(*args, **env)
+        return self.run(*self.packages_args(*projects, version=version, wait=wait), **env)
 
     def logged(self, name: str) -> list[str]:
         path = self.dir / name
@@ -545,6 +563,7 @@ def test_a_missing_tool_did_not_run(
 
 
 def test_a_tool_that_hangs_did_not_run(verify: Verify) -> None:
+    # Real time: subprocess.run's own timeout kills the hung docker, and no fake clock reaches it.
     verify.repo.write(
         SCRIPT,
         (verify.repo.root / SCRIPT)
@@ -873,10 +892,42 @@ def test_an_answer_that_passes_after_curl_retried_an_error_passes(
 
 
 RELEASE_JSON = "https://pypi.org/pypi/opal-common/0.10.0/json"
-WAIT = ("--wait", "5", "--interval", "0.05")
-# A wait that runs out. It must still be longer than one read: the deadline starts before the
-# first read, and a read starts fake curl processes, which can take over 0.2 s on a busy runner.
-WAIT_THAT_RUNS_OUT = ("--wait", "1.5", "--interval", "0.05")
+# A wait that does not run out: the reads end once PyPI has the files.
+WAIT = ("--wait", "3600", "--interval", "0.05")
+# On a FakeClock: reads at 0, 15 and 30 seconds.
+WAIT_ON_A_CLOCK = ("--wait", "30", "--interval", "15")
+
+
+class FakeClock:
+    """The script's ``time`` module: its clock moves only when the script sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.slept: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        assert len(self.slept) < 100, "the wait never ended"
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def run_packages_on_a_clock(
+    verify: Verify, monkeypatch: pytest.MonkeyPatch, *projects: str
+) -> tuple[int, FakeClock]:
+    """Run the packages check in this process, with WAIT_ON_A_CLOCK; its exit code, and the clock.
+
+    What it prints goes to the test's captured stdout.
+    """
+    clock = FakeClock()
+    monkeypatch.setattr(verify_release, "time", clock)
+    monkeypatch.setenv("PATH", f"{verify.repo.stubs}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_DIR", str(verify.dir))
+    exit_code = verify_release.main(verify.packages_args(*projects, wait=WAIT_ON_A_CLOCK))
+    assert isinstance(exit_code, int)
+    return exit_code, clock
 
 
 def provenance_url(name: str) -> str:
@@ -929,31 +980,35 @@ def test_a_line_of_the_wait_reaches_the_log_before_the_next_read(verify: Verify)
     assert printed.read_text().splitlines()[-1] == "verify-release: version 0.10.0: PASS"
 
 
-def test_a_file_pypi_still_does_not_have_when_the_wait_is_over_fails(verify: Verify) -> None:
+def test_a_file_pypi_still_does_not_have_when_the_wait_is_over_fails(
+    verify: Verify, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     verify.published("opal-common", "0.10.0", ["a.whl"])
     verify.build("opal-common", "a.tar.gz")
 
-    result = verify.run_packages("opal-common", wait=WAIT_THAT_RUNS_OUT)
+    returncode, clock = run_packages_on_a_clock(verify, monkeypatch, "opal-common")
 
-    assert result.returncode == 1
-    assert "verify-release: version 0.10.0: a.tar.gz: built by this run, not on PyPI" in (
-        result.stdout
-    )
-    assert result.stdout.splitlines()[-1] == "verify-release: version 0.10.0: FAIL"
-    assert verify.logged("curl.log").count(RELEASE_JSON) > 1
+    stdout = capsys.readouterr().out
+    assert returncode == 1
+    assert "verify-release: version 0.10.0: a.tar.gz: built by this run, not on PyPI" in stdout
+    assert stdout.splitlines()[-1] == "verify-release: version 0.10.0: FAIL"
+    assert verify.logged("curl.log").count(RELEASE_JSON) == 3
+    assert clock.slept == [15, 15]
 
 
-def test_the_wait_is_one_for_all_the_projects(verify: Verify) -> None:
+def test_the_wait_is_one_for_all_the_projects(
+    verify: Verify, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     """A project read once the wait is over is read once."""
     verify.build("opal-common", "a.whl")
     verify.build("opal-server", "b.whl")
 
-    result = verify.run_packages("opal-common", "opal-server", wait=WAIT_THAT_RUNS_OUT)
+    returncode, _ = run_packages_on_a_clock(verify, monkeypatch, "opal-common", "opal-server")
 
-    assert result.returncode == 1
-    assert "opal-server 0.10.0: not on PyPI (HTTP 404)" in result.stdout
+    assert returncode == 1
+    assert "opal-server 0.10.0: not on PyPI (HTTP 404)" in capsys.readouterr().out
     log = verify.logged("curl.log")
-    assert log.count(RELEASE_JSON) > 1
+    assert log.count(RELEASE_JSON) == 3
     assert log.count("https://pypi.org/pypi/opal-server/0.10.0/json") == 1
 
 

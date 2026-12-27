@@ -35,6 +35,7 @@ from opal_common.tests.redaction_fixtures import capture_logs
 
 EXPORT = {"policies": {"rbac.rego": "package rbac"}, "data": {"users": ["alice"]}}
 EMPTY = {"policies": {}, "data": {}}
+STUCK = 30
 
 
 class _Store(MockPolicyStoreClient):
@@ -195,7 +196,7 @@ async def test_an_engine_that_restarts_during_a_backup_leaves_the_last_one(
         async def full_export(self, writer: AsyncTextIOWrapper) -> None:
             [pid] = starts.read_text().split()
             os.kill(int(pid), signal.SIGKILL)
-            async with asyncio.timeout(10):
+            async with asyncio.timeout(STUCK):
                 while len(starts.read_text().split()) < 2:  # noqa: ASYNC110  # the engine writes it
                     await asyncio.sleep(0.02)
             await writer.write(json.dumps(EMPTY))
@@ -213,7 +214,7 @@ async def test_an_engine_that_restarts_during_a_backup_leaves_the_last_one(
     monkeypatch.setattr(client.engine_runner, "health_check", healthy)
     monkeypatch.setattr(client, "launch_policy_store_dependent_tasks", launched)
     running = asyncio.create_task(client.start_client_background_tasks())
-    await asyncio.wait_for(started.wait(), timeout=10)
+    await asyncio.wait_for(started.wait(), timeout=STUCK)
 
     await client.backup_store()
 
@@ -314,7 +315,7 @@ async def test_a_backup_is_not_replaced_while_a_commit_is_written(
     client = _client(store, good_backup, policy_updater=updater)
     store.release.clear()
     update = asyncio.create_task(updater.update_policy(None, force_full_update=False))
-    await asyncio.wait_for(store.writing.wait(), timeout=10)
+    await asyncio.wait_for(store.writing.wait(), timeout=STUCK)
 
     await client.backup_store()
     kept = _content(good_backup)
@@ -382,7 +383,7 @@ async def test_the_connection_turned_off_during_an_update_backs_up_the_whole_com
     store.release.clear()
     updates = updater._policy_update_task = asyncio.create_task(updater.handle_policy_updates())
     await updater.trigger_update_policy()
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(STUCK):
         await store.writing.wait()
         disabling = asyncio.create_task(client.disable_opal_server_connectivity())
         while not updates.cancelling():  # noqa: ASYNC110  # nothing is set when it is cancelled
@@ -399,7 +400,10 @@ async def test_the_connection_turned_off_during_an_update_backs_up_the_whole_com
 async def test_an_engine_that_does_not_answer_holds_no_stop_up(
     monkeypatch: pytest.MonkeyPatch, good_backup: Path, held: str, ending: str
 ) -> None:
-    monkeypatch.setattr("opal_client.client._LONGEST_LAST_WRITES_SECONDS", 0.1)
+    clock = LoopClock()
+    monkeypatch.setattr("opal_client.client._LONGEST_LAST_WRITES_SECONDS", 3600)
+    # The data updater's own limit is longer, so the client's is the one that runs out.
+    monkeypatch.setattr("opal_client.data.updater._STOP_SECONDS", 7200)
     store = _Store({"policies": {"rbac.rego": "the new commit"}, "data": {}})
     policy_updater = _policy_updater(monkeypatch, store)
     data_updater = DataUpdater(
@@ -413,23 +417,30 @@ async def test_an_engine_that_does_not_answer_holds_no_stop_up(
             policy_updater.handle_policy_updates()
         )
         await policy_updater.trigger_update_policy()
-        policy_updater._tasks.add_task(asyncio.sleep(3600))  # a report that is being sent
+        policy_updater._tasks.add_task(asyncio.Event().wait())  # a report that is being sent
     elif held == "data":
         await data_updater.callbacks_reporter.start()
         entry = DataSourceEntry(url="", data={"bob": "viewer"}, dst_path="/users")
         await data_updater.trigger_data_update(DataUpdate(reason="a change", entries=[entry]))
 
-    async with asyncio.timeout(10):
-        if held != "export":
+    if held != "export":
+        async with asyncio.timeout(STUCK):
             await store.writing.wait()
-        with capture_logs() as logs:
-            if ending == "stop":
-                await client.stop_client_background_tasks()
-            else:
-                await client.disable_opal_server_connectivity()
+    with capture_logs() as logs:
+        ending_it = asyncio.create_task(
+            client.stop_client_background_tasks()
+            if ending == "stop"
+            else client.disable_opal_server_connectivity()
+        )
+        await loop_turns()  # to the client's wait for the last writes
+        async with asyncio.timeout(STUCK):
+            await store.writing.wait()  # the backup's export, when nothing else is held
+        clock.advance(3600)
+        async with asyncio.timeout(STUCK):
+            await ending_it
 
     assert store.writing.is_set()
-    assert [line for line in logs.text if "did not end within 0.1 seconds" in line]
+    assert [line for line in logs.text if "did not end within 3600 seconds" in line]
     assert asyncio.all_tasks() == tasks
     assert _content(good_backup) == EXPORT
     assert _files_beside(good_backup) == [good_backup.name]
@@ -457,13 +468,13 @@ async def test_a_report_that_gets_no_answer_leaves_a_stop_the_time_for_the_backu
     monkeypatch.setattr(updater.callbacks_reporter, "report_update_results", report)
     entry = DataSourceEntry(url="", data={"bob": {}}, dst_path="/users")
     await updater.trigger_data_update(DataUpdate(reason="a change", entries=[entry]))
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(STUCK):
         await reporting.wait()
     stopping = asyncio.create_task(client.stop_client_background_tasks())
     await loop_turns()
     assert not stopping.done()
     clock.advance(5)
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(STUCK):
         await stopping
 
     assert _content(good_backup) == store.content

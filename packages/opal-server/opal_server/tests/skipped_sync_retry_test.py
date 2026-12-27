@@ -30,7 +30,7 @@ from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import CapturedRecords, capture_records
-from opal_common.tests.loop_clock import LoopClock
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
@@ -95,11 +95,13 @@ async def _waits_for_the_op_of(
     assert not sync.done(), "the sync did not wait for the op"
 
 
-async def _still_waits_after(clock: LoopClock, seconds: float, sync: asyncio.Task[object]) -> None:
-    """Let ``seconds`` go by: ``sync`` is still waiting."""
+async def _still_waits_after(
+    clock: LoopClock, seconds: float, waiters: Mapping[str, object], key: str
+) -> None:
+    """Let ``seconds`` go by: the sync's wait for the op of ``key`` is still there."""
     clock.advance(seconds)
-    await asyncio.sleep(0.01)  # a timer that ran out by now runs before this one
-    assert not sync.done(), f"the sync waited less than {seconds:g}s"
+    await loop_turns()  # a wait whose timer ran out by now has taken its waiter out
+    assert waiters.get(key), f"the sync waited less than {seconds:g}s"
 
 
 def _stopped_with_sigkill() -> float:
@@ -170,7 +172,9 @@ async def test_no_retry_when_the_op_outlives_a_fetch_s_bound(
     try:
         sync = asyncio.create_task(fetcher.fetch_and_notify_on_changes(force_fetch=True))
         await _waits_for_the_op_of(git_fetcher._op_gone_waiters, sid, sync)
-        await _still_waits_after(clock, cli_op_bound(_AN_HOUR) - 60, sync)
+        await _still_waits_after(
+            clock, cli_op_bound(_AN_HOUR) - 60, git_fetcher._op_gone_waiters, sid
+        )
         clock.advance(60)
         async with asyncio.timeout(30):
             await sync
@@ -471,7 +475,9 @@ async def test_a_refresh_right_after_a_fetch_started_syncs_once_git_is_killed(
     with capture_records() as captured:
         refresh = asyncio.create_task(fetcher.fetch_and_notify_on_changes(force_fetch=True))
         await _waits_for_the_op_of(git_fetcher._op_gone_waiters, sid, refresh)
-        await _still_waits_after(clock, _AN_HOUR + _stopped_with_sigkill(), refresh)
+        await _still_waits_after(
+            clock, _AN_HOUR + _stopped_with_sigkill(), git_fetcher._op_gone_waiters, sid
+        )
         killed.set()
         async with asyncio.timeout(30):
             await refresh
@@ -501,7 +507,7 @@ async def test_a_refresh_behind_a_clone_waits_up_to_the_clone_timeout(
 
     refresh = asyncio.create_task(fetcher.fetch_and_notify_on_changes(force_fetch=True))
     await _waits_for_the_op_of(git_fetcher._op_gone_waiters, sid, refresh)
-    await _still_waits_after(clock, 2 * _AN_HOUR, refresh)
+    await _still_waits_after(clock, 2 * _AN_HOUR, git_fetcher._op_gone_waiters, sid)
     ended.set()
     async with asyncio.timeout(30):
         await refresh
@@ -528,7 +534,9 @@ async def test_a_refresh_behind_a_fetch_waits_up_to_the_fetch_s_bound(
     try:
         refresh = asyncio.create_task(fetcher.fetch_and_notify_on_changes(force_fetch=True))
         await _waits_for_the_op_of(git_fetcher._op_gone_waiters, sid, refresh)
-        await _still_waits_after(clock, cli_op_bound(_AN_HOUR) - 60, refresh)
+        await _still_waits_after(
+            clock, cli_op_bound(_AN_HOUR) - 60, git_fetcher._op_gone_waiters, sid
+        )
         clock.advance(60)
         async with asyncio.timeout(30):
             await refresh
@@ -888,7 +896,9 @@ async def test_a_repoint_right_after_the_old_clone_started_syncs_once_git_is_kil
     with capture_records() as captured:
         repoint = asyncio.create_task(new.fetch_and_notify_on_changes(force_fetch=True))
         await _waits_for_the_op_of(git_fetcher._scope_op_gone_waiters, "rp", repoint)
-        await _still_waits_after(clock, _AN_HOUR + _stopped_with_sigkill(), repoint)
+        await _still_waits_after(
+            clock, _AN_HOUR + _stopped_with_sigkill(), git_fetcher._scope_op_gone_waiters, "rp"
+        )
         clones.let_go()
         async with asyncio.timeout(30):
             await repoint
@@ -925,7 +935,7 @@ async def test_a_repoint_gives_up_once_the_old_op_outlives_its_bound(
     with capture_records() as captured:
         repoint = asyncio.create_task(new.fetch_and_notify_on_changes(force_fetch=True))
         await _waits_for_the_op_of(git_fetcher._scope_op_gone_waiters, "rp", repoint)
-        await _still_waits_after(clock, bound - 60, repoint)
+        await _still_waits_after(clock, bound - 60, git_fetcher._scope_op_gone_waiters, "rp")
         clock.advance(60)
         async with asyncio.timeout(30):
             await repoint

@@ -17,6 +17,7 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -738,6 +739,7 @@ def test_a_mutant_that_hangs_its_tests_is_killed_after_the_scaled_timeout(
         "    assert countdown(3) == 0\n",
     )
     monkeypatch.setattr(gate, "ROOT", repository.repo.root)
+    # Real time: communicate's own timeout kills the hung pytest, and no fake clock reaches it.
     monkeypatch.setattr(gate, "MUTANT_TIMEOUT_SECONDS", 2)
     monkeypatch.chdir(repository.repo.root)
     calc = repository.repo.root / "packages/demo/demo/calc.py"
@@ -762,6 +764,7 @@ def test_the_timeout_scales_with_the_unmutated_tests() -> None:
 def test_a_mutant_whose_tests_outlast_the_rest_of_the_budget_is_not_run(
     repository: Repository, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """The gate's clock stands still, so the budget is never over: what the tests took decides."""
     repository.change(
         CALC_HEAD,
         "import time\n\nfrom demo.calc import is_big\n\n\ndef test_slow():\n"
@@ -769,6 +772,7 @@ def test_a_mutant_whose_tests_outlast_the_rest_of_the_budget_is_not_run(
     )
     monkeypatch.setattr(gate, "ROOT", repository.repo.root)
     monkeypatch.setattr(gate, "BUDGET_SECONDS", 1)
+    monkeypatch.setattr(gate, "time", SimpleNamespace(monotonic=lambda: 0.0))
     monkeypatch.chdir(repository.repo.root)
 
     run = gate.gate(gate.parse_args(["--base", "main~1"]), tmp_path)

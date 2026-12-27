@@ -20,7 +20,7 @@ async def test_a_fetch_is_queued_and_its_event_returned() -> None:
 
     async with FetchingEngine({"_Echo": _Echo}, enqueue_timeout=None) as engine:
         event = await engine.queue_url("echo://here", results.put, fetcher="_Echo")
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(30):
             result = await results.get()
 
     assert event.url == "echo://here"

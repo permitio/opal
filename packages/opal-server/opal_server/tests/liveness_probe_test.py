@@ -15,6 +15,7 @@ import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.loop_clock import LoopClock
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server import git_fetcher
 from opal_server.git_fetcher import GitPolicyFetcher
@@ -381,7 +382,7 @@ async def test_sync_of_a_deleted_scope_does_not_wait_for_a_git_op_on_its_source(
     await store.delete("scope-1")
     await _fleet_purge(tmp_path, scope)
 
-    await asyncio.wait_for(svc.sync_scope(scope=scope, notify_on_changes=False), timeout=5)
+    await asyncio.wait_for(svc.sync_scope(scope=scope, notify_on_changes=False), timeout=30)
 
     assert synced == []
     assert sid not in GitPolicyFetcher.repo_locks
@@ -491,8 +492,9 @@ async def test_a_store_that_does_not_answer_does_not_hold_the_sync(
     connect and each reply: unbounded, a slow store would hold every later sync and purge of the
     source for as long as the read goes on.
     """
+    clock = LoopClock()
     monkeypatch.setattr(
-        "opal_server.scopes.service.opal_server_config.SCOPES_STORE_READ_TIMEOUT", 0.05
+        "opal_server.scopes.service.opal_server_config.SCOPES_STORE_READ_TIMEOUT", 3600
     )
     scope = _git_scope("scope-1", "https://git/repo-a.git")
     store = _GatedStore(scope)
@@ -502,7 +504,11 @@ async def test_a_store_that_does_not_answer_does_not_hold_the_sync(
     synced = _record_found_clone_syncs(monkeypatch)
 
     with capture_logs() as logs:
-        await asyncio.wait_for(svc.sync_scope(scope=scope, notify_on_changes=False), timeout=5)
+        syncing = asyncio.create_task(svc.sync_scope(scope=scope, notify_on_changes=False))
+        await _yield_until(lambda: store.gets == 1)
+        clock.advance(3600)
+        async with asyncio.timeout(30):
+            await syncing
 
     assert synced == ["scope-1"]
     assert GitPolicyFetcher.source_id(scope.policy) in GitPolicyFetcher.repo_locks

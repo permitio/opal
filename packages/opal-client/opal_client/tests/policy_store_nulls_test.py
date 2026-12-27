@@ -138,7 +138,7 @@ async def test_the_client_does_other_work_while_data_is_prepared_for_opa(
     def wait_for_other_work(data: object) -> object:
         other_work = threading.Event()
         loop.call_soon_threadsafe(other_work.set)
-        assert other_work.wait(2), "the event loop stood still"
+        assert other_work.wait(30), "the event loop stood still"
         return data
 
     monkeypatch.setattr(opa_client, "policy_store_json", wait_for_other_work)

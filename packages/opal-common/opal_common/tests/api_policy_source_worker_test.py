@@ -21,9 +21,10 @@ from git.objects import Commit
 from opal_common.logger import logger
 from opal_common.sources import api_policy_source
 from opal_common.sources.api_policy_source import ApiPolicySource
+from opal_common.tests.loop_clock import loop_turns
 
-#: Seconds a step that should take a moment gets on a slow machine.
-MOMENT = 10
+#: Seconds after which a wait for what comes at once fails, rather than hangs.
+MOMENT = 30
 
 
 def _bundle(package: str) -> bytes:
@@ -213,9 +214,16 @@ async def test_a_check_waits_for_the_update_a_cancelled_check_left_in_its_thread
         # Twice: the second cancel comes while the first one waits for the thread.
         for _ in range(2):
             cancelled.cancel()
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0)  # the cancel reaches the check
         later = asyncio.create_task(source.check_for_changes())
-        await asyncio.sleep(0.2)
+
+        def waits_or_asks() -> bool:
+            return later.done() or bundles.asked.is_set() or bool(source._update_lock._waiters)
+
+        # It waits for the cancelled check, or, with nothing to make it wait, asks for its bundle.
+        async with asyncio.timeout(MOMENT):
+            while not waits_or_asks():  # noqa: ASYNC110  # no event says that it waits
+                await asyncio.sleep(0)
         asked_while_held = bundles.asked.is_set()
         held.go_on()
         with pytest.raises(asyncio.CancelledError):
@@ -241,7 +249,7 @@ async def test_a_stop_waits_for_the_commit_under_way(
         await held.started.wait()
 
         stop = asyncio.create_task(source.stop())
-        await asyncio.sleep(0.05)
+        await loop_turns()
         stopped_while_held = stop.done()
         held.go_on()
 
@@ -292,7 +300,7 @@ async def test_the_next_leader_tells_of_a_commit_that_a_stop_left_untold(
         monkeypatch.setattr(source.tar_to_git, "extract_bundle_tar", held)
         await held.started.wait()
         stop = asyncio.create_task(source.stop())
-        await asyncio.sleep(0.05)
+        await loop_turns()
         held.go_on()
         assert await _ends(stop)
         assert _served_package(tmp_path) == "package v2"

@@ -24,11 +24,12 @@ from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_client.update_retry import store_may_recover
 from opal_common.http_utils import UnexpectedStatusError
 from opal_common.schemas.policy import PolicyBundle
+from opal_common.tests.loop_clock import LoopClock
 from opal_common.tests.redaction_fixtures import capture_logs
 from pydantic import BaseModel
 from tenacity import RetryError, stop_after_attempt, wait_none
 
-STUCK = 10
+STUCK = 30
 CLIENT_ID = "configured-client"
 CLIENT_SECRET = "configured-secret"
 
@@ -430,14 +431,23 @@ async def test_a_request_that_is_cancelled_leaves_the_token_to_the_others(
 
 @pytest.mark.asyncio
 async def test_an_oauth_server_that_does_not_answer_is_an_error_that_may_pass(
-    monkeypatch: pytest.MonkeyPatch, token_server: _TokenServer, opa: _Opa, store: OpaClient
+    token_server: _TokenServer, opa: _Opa, store: OpaClient
 ) -> None:
-    monkeypatch.setattr(opa_client, "_TOKEN_REQUEST_TIMEOUT_SECONDS", 0.1)
+    """Each request for the token ends at its timeout, which the loop's clock is moved past."""
+    clock = LoopClock()
     token_server.answering.clear()
 
-    async with asyncio.timeout(STUCK):
-        with capture_logs() as logs, pytest.raises(RetryError) as failed:
-            await _store_data_once(store, {}, path="/users")
+    with capture_logs() as logs:
+        storing = asyncio.ensure_future(_store_data_once(store, {}, path="/users"))
+        for _ in range(opal_client_config.POLICY_STORE_CONN_RETRY.attempts):
+            async with asyncio.timeout(STUCK):
+                await token_server.asking.wait()
+            token_server.asking.clear()
+            # one second more: aiohttp rounds the end of a timeout this long up to a whole second
+            clock.advance(opa_client._TOKEN_REQUEST_TIMEOUT_SECONDS + 1)
+        with pytest.raises(RetryError) as failed:
+            async with asyncio.timeout(STUCK):
+                await storing
 
     assert store_may_recover(failed.value)
     assert "OAuth server connection error: TimeoutError" in logs.combined

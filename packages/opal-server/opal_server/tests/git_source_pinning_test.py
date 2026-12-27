@@ -291,7 +291,7 @@ def git_daemon(tmp_path: Path) -> Iterator[tuple[Path, int]]:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 30  # only ends the wait for a daemon that never listens
     while True:
         try:
             socket.create_connection(("127.0.0.1", port), timeout=1).close()
@@ -303,7 +303,7 @@ def git_daemon(tmp_path: Path) -> Iterator[tuple[Path, int]]:
             time.sleep(0.05)
     yield root, port
     proc.terminate()
-    proc.wait(5)
+    proc.wait(30)
 
 
 @pytest.mark.asyncio

@@ -167,13 +167,15 @@ def _read_env(path: Path) -> dict[str, str]:
     return env
 
 
-async def _run_engine_once(runner: PolicyEngineRunner) -> None:
+async def _run_engine_once(runner: PolicyEngineRunner, monkeypatch: pytest.MonkeyPatch) -> None:
     async def healthy() -> bool:
         return True
 
     async def no_callbacks() -> None:
         return None
 
+    # The engine's exit is an error however long its run took.
+    monkeypatch.setattr("opal_client.engine.runner._LONGEST_RESTART_WAIT_SECONDS", 3600)
     runner.health_check = healthy
     runner._run_start_callbacks = no_callbacks
     run_once = runner._run_process_until_terminated.retry_with(
@@ -182,7 +184,7 @@ async def _run_engine_once(runner: PolicyEngineRunner) -> None:
     with pytest.raises(_EngineExitError) as ended:
         await run_once(runner)
     assert ended.value.args == (0,)
-    await asyncio.wait_for(runner._engine_ready.wait(), timeout=5)
+    await asyncio.wait_for(runner._engine_ready.wait(), timeout=30)
 
 
 @pytest.mark.asyncio
@@ -205,7 +207,7 @@ async def test_the_engine_gets_no_opal_or_secret_variables(
     monkeypatch.setattr(opal_client_config, "INLINE_ENGINE_ENV_PASSTHROUGH", [], raising=False)
     monkeypatch.setattr(opal_client_config, exec_path_setting, str(_env_dumping_engine(tmp_path)))
 
-    await _run_engine_once(runner_factory())
+    await _run_engine_once(runner_factory(), monkeypatch)
 
     engine_env = _read_env(tmp_path / "env.txt")
     assert not [name for name in engine_env if name.startswith("OPAL_")]
@@ -256,7 +258,7 @@ async def test_listed_names_reach_the_engine_anyway(
     )
 
     with capture_logs() as logs:
-        await _run_engine_once(OpaRunner(options=OpaServerOptions()))
+        await _run_engine_once(OpaRunner(options=OpaServerOptions()), monkeypatch)
 
     engine_env = _read_env(tmp_path / "env.txt")
     assert engine_env["AWS_SECRET_ACCESS_KEY"] == "aws-secret-value"
@@ -457,7 +459,7 @@ def _real_opa(options: OpaServerOptions, port: int) -> Generator[None]:
             env=runner.get_environment(),
         )
         try:
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 30
             while True:
                 if process.poll() is not None:
                     output.seek(0)
@@ -500,10 +502,10 @@ def test_real_opa_on_the_machines_other_address(
     with _real_opa(options, port):
         if not answered:
             with pytest.raises(ConnectionRefusedError):
-                _health_status(other, port, timeout=5)
+                _health_status(other, port, timeout=30)
             return
         try:
-            status = _health_status(other, port, timeout=5)
+            status = _health_status(other, port, timeout=30)
         except (TimeoutError, ConnectionResetError) as e:
             if isinstance(e, ConnectionResetError) and sys.platform != "darwin":
                 raise
@@ -543,7 +545,7 @@ async def test_the_client_reaches_the_default_engine_where_localhost_is_ipv6_fir
 
     with _real_opa(OpaServerOptions.model_validate({}), port):
         with pytest.raises(OSError, match=r"\[Errno \d+\]"):
-            socket.create_connection(("::1", port), timeout=5).close()
+            socket.create_connection(("::1", port), timeout=30).close()
         monkeypatch.setattr(socket, "getaddrinfo", localhost_ipv6_first)
 
         healthy = await OpaRunner().health_check()

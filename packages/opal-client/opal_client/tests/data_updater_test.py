@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from multiprocessing import Event, Process
 from multiprocessing.synchronize import Event as EventType
+from typing import Any
 from unittest.mock import AsyncMock
 from weakref import WeakKeyDictionary
 
@@ -132,6 +133,8 @@ def setup_server(event: EventType) -> None:
 def setup_client(event: EventType, port: int) -> None:
     # the server, which serves the data, is on localhost
     opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES = True
+    # a fetch from the server gets 30 seconds, not the default 10
+    opal_common_config.FETCHING_CALLBACK_TIMEOUT = 30
     # config to use mock OPA
     policy_store = PolicyStoreClientFactory.create(store_type=PolicyStoreTypes.MOCK)
     data_updater = DataUpdater(
@@ -173,6 +176,15 @@ def allow_local_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True)
 
 
+@pytest.fixture(autouse=True)
+def fetch_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fetch from the test server, and a report to it, get 30 seconds, not the default 10.
+
+    They end at once; the wait only turns one that never ends into a failure.
+    """
+    monkeypatch.setattr(opal_common_config, "FETCHING_CALLBACK_TIMEOUT", 30)
+
+
 @pytest.fixture(scope="module")
 def server() -> Iterator[EventType]:
     event = Event()
@@ -181,7 +193,7 @@ def server() -> Iterator[EventType]:
     proc.start()
     assert event.wait(30)
     # the startup event fires before uvicorn binds: wait for the port itself
-    wait_for_server(PORT)
+    wait_for_server(PORT, timeout=30)
     yield event
     proc.kill()  # Cleanup after test
 
@@ -199,7 +211,7 @@ def client_store_url(request: pytest.FixtureRequest) -> Iterator[str]:
     proc.start()
     try:
         assert event.wait(30), "the client's store got no data"
-        wait_for_server(port)
+        wait_for_server(port, timeout=30)
         yield f"http://localhost:{port}{CLIENT_STORE_ROUTE}"
     finally:
         # also when the store got no data: the client still waits for it, and
@@ -212,9 +224,10 @@ async def _wait_until_subscribed(updater: DataUpdater) -> None:
 
     So that an update published next reaches it.
     """
-    while updater._client is None:  # noqa: ASYNC110  # the updater has no event for its client
-        await asyncio.sleep(0.05)
-    await asyncio.wait_for(updater._client.wait_until_ready(), 10)
+    async with asyncio.timeout(30):
+        while updater._client is None:  # noqa: ASYNC110  # the updater has no event for its client
+            await asyncio.sleep(0.05)
+        await updater._client.wait_until_ready()
 
 
 async def _wait_for_data(policy_store: MockPolicyStoreClient) -> None:
@@ -234,20 +247,6 @@ async def _callback_count() -> int:
         return count
 
 
-async def _wait_for_callback_count(expected: int, seconds: float = 15) -> int:
-    """Polls the server's callback count until it reaches ``expected`` or ``seconds`` pass.
-
-    Returns:
-        The last count.
-    """
-    deadline = asyncio.get_running_loop().time() + seconds
-    count = await _callback_count()
-    while count < expected and asyncio.get_running_loop().time() < deadline:
-        await asyncio.sleep(0.1)
-        count = await _callback_count()
-    return count
-
-
 def trigger_update(entries: list[DataSourceEntry]) -> None:
     """Publishes a data update of ``entries`` whose callback is the server's report route."""
 
@@ -260,7 +259,7 @@ def trigger_update(entries: list[DataSourceEntry]) -> None:
             additional_headers=[get_authorization_header(opal_client_config.CLIENT_TOKEN)],
         ) as client:
             # Channel must be ready before we can publish on it
-            await asyncio.wait_for(client.wait_until_ready(), 5)
+            await asyncio.wait_for(client.wait_until_ready(), 30)
             logger.info("Publishing data event")
             await client.publish(DATA_TOPICS, data=update)
 
@@ -398,7 +397,7 @@ async def test_data_updater() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("server")
-async def test_data_updater_with_report_callback() -> None:
+async def test_data_updater_with_report_callback(monkeypatch: pytest.MonkeyPatch) -> None:
     """Disable auto-update on connect (fetch_on_connect=False).
 
     Connect to OPAL-server trigger a Data-update and check our policy store gets the update.
@@ -413,6 +412,15 @@ async def test_data_updater_with_report_callback() -> None:
         data_topics=DATA_TOPICS,
         should_send_reports=True,
     )
+    reporter = updater.callbacks_reporter
+    report = reporter.report_update_results
+    reported: asyncio.Queue[None] = asyncio.Queue()
+
+    async def report_then_tell(*args: Any, **kwargs: Any) -> None:
+        await report(*args, **kwargs)
+        reported.put_nowait(None)
+
+    monkeypatch.setattr(reporter, "report_update_results", report_then_tell)
     # start the updater (terminate on exit)
     await updater.start()
     procs = []
@@ -423,11 +431,12 @@ async def test_data_updater_with_report_callback() -> None:
             proc = multiprocessing.Process(target=trigger_update, args=(entries,), daemon=True)
             procs.append(proc)
             proc.start()
-            # wait until new data arrives into the store via the updater
-            async with asyncio.timeout(15):
+            # wait until new data arrives into the store via the updater, and its report is sent
+            async with asyncio.timeout(60):
                 await _wait_for_data(policy_store)
+                await reported.get()
             # we get one callback per update
-            assert await _wait_for_callback_count(count_before + 1) == count_before + 1
+            assert await _callback_count() == count_before + 1
     # cleanup
     finally:
         await updater.stop()
@@ -454,7 +463,7 @@ async def test_client_get_initial_data() -> None:
     await updater.start()
     try:
         # wait until new data arrives into the store via the updater
-        await asyncio.wait_for(policy_store.wait_for_data(), 5)
+        await asyncio.wait_for(policy_store.wait_for_data(), 30)
     # cleanup
     finally:
         await updater.stop()

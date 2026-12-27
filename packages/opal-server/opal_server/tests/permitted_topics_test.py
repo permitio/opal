@@ -58,7 +58,7 @@ async def _post_to_a_subscriber(
     The token is permitted only ``policy_data/users``, unless ``claims`` says
     else, and the server has one subscriber, listening on ``subscribed``.
 
-    Returns the status and what the subscriber got.
+    Returns the status and what the subscriber got: it gets an update within the request.
     """
     pubsub = _pubsub()
     received: list[Any] = []
@@ -82,7 +82,6 @@ async def _post_to_a_subscriber(
         json={"entries": [{**entry, "topics": topics}], "reason": "test"},
         headers=_HEADERS,
     )
-    await asyncio.sleep(0.1)
     return response.status_code, received
 
 

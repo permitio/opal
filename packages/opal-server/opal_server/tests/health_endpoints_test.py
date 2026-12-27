@@ -51,6 +51,7 @@ from opal_server.scopes import loader as loader_module
 from opal_server.scopes.readiness import required_clones
 from opal_server.server import OpalServer
 from opal_server.tests.conftest import GitHttpServer, GitOrigin
+from opal_server.tests.git_clone import TimeWith
 from opal_server.tests.scope_policy_clone_wait_test import until
 from opal_server.tests.shared_backbone import CHANNEL, SharedBackbone
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -343,18 +344,30 @@ async def test_a_worker_restarts_only_after_the_reader_that_gave_up_ended(
     assert reader_ended_at_shutdown == [True]
 
 
+class _Clients(list[WebSocket]):
+    """The server's clients, which count how often the restart looked whether any are left."""
+
+    looks = 0
+
+    def __bool__(self) -> bool:
+        self.looks += 1
+        return len(self) > 0
+
+
 @pytest.mark.asyncio
 async def test_a_worker_restarts_only_once_its_clients_were_closed(
     scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     shutdowns: list[int] = []
     monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1))
-    clients = [cast("WebSocket", object())]
+    monkeypatch.setattr(server_module, "_GIVE_UP_CLOSE_WAIT_SECONDS", 3600)
+    clients = _Clients([cast("WebSocket", object())])
     monkeypatch.setattr(scopes_server.pubsub.connection_manager, "active_connections", clients)
     broadcaster = _giving_up_broadcaster(scopes_server, monkeypatch)
     async with broadcaster.get_listening_context():
         await until(lambda: _reader_ended(broadcaster))
-        await asyncio.sleep(10 * server_module._GIVE_UP_CLOSE_POLL_SECONDS)
+        looks = clients.looks
+        await until(lambda: clients.looks >= looks + 2)
         assert shutdowns == []
         clients.clear()
         await until(lambda: shutdowns)
@@ -365,17 +378,22 @@ async def test_a_worker_restarts_only_once_its_clients_were_closed(
 async def test_a_client_that_is_never_closed_holds_the_restart_only_so_long(
     scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    wait = 0.3
+    wait = 3600.0
+    clock = LoopClock()
+    monkeypatch.setattr(server_module, "time", TimeWith(clock.time))
     shutdowns: list[float] = []
-    monkeypatch.setattr(
-        scopes_server, "_graceful_shutdown", lambda: shutdowns.append(time.monotonic())
-    )
+    monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(clock.time()))
     monkeypatch.setattr(server_module, "_GIVE_UP_CLOSE_WAIT_SECONDS", wait)
-    stuck = [cast("WebSocket", object())]
+    stuck = _Clients([cast("WebSocket", object())])
     monkeypatch.setattr(scopes_server.pubsub.connection_manager, "active_connections", stuck)
     broadcaster = _giving_up_broadcaster(scopes_server, monkeypatch)
-    started = time.monotonic()
+    started = clock.time()
     async with broadcaster.get_listening_context():
+        await until(lambda: _reader_ended(broadcaster))
+        looks = stuck.looks
+        await until(lambda: stuck.looks >= looks + 2)
+        assert shutdowns == []
+        clock.advance(wait)
         await until(lambda: shutdowns)
     assert len(shutdowns) == 1
     assert shutdowns[0] - started >= wait
@@ -391,9 +409,11 @@ async def test_a_worker_that_gives_up_soon_after_it_started_waits_out_the_backof
     BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS have passed since it began reading, and stays
     alive meanwhile, so gunicorn does not restart it several times a second.
     """
-    interval = 0.5
+    interval = 3600.0
+    clock = LoopClock()
+    monkeypatch.setattr(server_module, "time", TimeWith(clock.time))
     shutdowns: list[float] = []
-    monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1.0))
+    monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(clock.time()))
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", interval)
     lines: list[str] = []
     sink = logger.add(lambda m: lines.append(m.record["message"]), level="INFO")
@@ -411,18 +431,20 @@ async def test_a_worker_that_gives_up_soon_after_it_started_waits_out_the_backof
     )
     _swap_broadcaster(scopes_server, broadcaster, monkeypatch)
     try:
-        started = time.monotonic()
+        started = clock.time()
         scopes_server._wire_broadcaster_give_up()
         async with broadcaster.get_listening_context():
             await until(lambda: any(x.startswith("Restarting the worker in") for x in lines))
+            # A restart that did not wait for the clock would come within these turns.
+            await loop_turns()
             assert shutdowns == []
             assert broadcaster.is_healthy
+            clock.advance(interval)
             await until(lambda: shutdowns)
-            waited = time.monotonic() - started
     finally:
         logger.remove(sink)
-    assert waited >= interval
-    assert shutdowns == [1.0]
+    assert len(shutdowns) == 1
+    assert shutdowns[0] - started >= interval
     assert (
         lines.count("Broadcaster gave up reconnecting to the backbone; restarting this worker") == 1
     )

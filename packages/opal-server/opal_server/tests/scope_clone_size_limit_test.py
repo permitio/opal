@@ -23,6 +23,7 @@ clone's size, for its next fetch to start from.
 import asyncio
 import os
 import shutil
+import threading
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -31,6 +32,7 @@ from typing import cast
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import CapturedRecords, capture_records
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import (
@@ -53,7 +55,8 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 _MIB = 1024 * 1024
 # The timeout of a clone or fetch: an hour, which no test here waits out. One
-# whose download is held ends only if the watch stops it (_stopped).
+# whose download is held ends only if the watch stops it (_stopped), or once
+# the test moves the loop's clock past it.
 _OP_TIMEOUT = 3600.0
 
 
@@ -373,7 +376,7 @@ async def test_a_clone_already_past_the_limit_is_removed_at_its_next_fetch(
     assert updates_of(fetcher)
     _limit(monkeypatch, _MIB)
     origin.commit("master")
-    git_http.delay = _OP_TIMEOUT
+    git_http.hold = threading.Event()
 
     with capture_records() as logs:
         await _stopped(fetcher.fetch_and_notify_on_changes(force_fetch=True))
@@ -394,9 +397,9 @@ async def test_a_clone_past_the_limit_whose_fetch_times_out_is_removed(
     """A fetch that times out before the watch reads the clone is still measured and removed.
 
     A fetch that times out before the watch first reads the clone (its first
-    read is an hour away here): the clone is measured all the same once git
-    is stopped, and removed as one past the limit, not kept until its next
-    fetch.
+    read is an hour past the timeout here): the clone is measured all the
+    same once git is stopped, and removed as one past the limit, not kept
+    until its next fetch.
     """
     origin = make_origin(git_http.root / "repo.git")
     origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
@@ -407,12 +410,21 @@ async def test_a_clone_past_the_limit_whose_fetch_times_out_is_removed(
     assert updates_of(fetcher)
     _limit(monkeypatch, _MIB)
     origin.commit("master")
-    git_http.delay = _OP_TIMEOUT
-    monkeypatch.setattr(git_cli, "_DISK_POLL_SECONDS", 3600.0)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.25)
+    git_http.hold = threading.Event()
+    monkeypatch.setattr(git_cli, "_DISK_POLL_SECONDS", 2 * _OP_TIMEOUT)
+    asked = len(git_http.bodies)
+
+    def git_waits_for_the_pack() -> bool:
+        return any(b"command=fetch" in b or b"want " in b for b in git_http.bodies[asked:])
+
+    clock = LoopClock()
 
     with capture_records() as logs:
-        await _stopped(fetcher.fetch_and_notify_on_changes(force_fetch=True))
+        fetching = asyncio.ensure_future(fetcher.fetch_and_notify_on_changes(force_fetch=True))
+        await until(lambda: git_waits_for_the_pack() or fetching.done())
+        await loop_turns()
+        clock.advance(_OP_TIMEOUT)
+        await _stopped(fetching)
 
     assert failures == [{"op": "fetch", "reason": "too_large"}]
     assert not fetcher._repo_path.exists()

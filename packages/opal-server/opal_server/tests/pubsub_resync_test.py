@@ -19,8 +19,10 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 import websockets
+from fastapi_websocket_pubsub import EventBroadcaster
 from opal_common.monitoring import metrics
 from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.loop_clock import LoopClock
 from opal_common.utils import get_authorization_header
 from opal_server import pubsub as pubsub_module
 from opal_server.config import opal_server_config
@@ -39,9 +41,14 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 from opal_server.tests.shared_backbone import SharedBackbone
 from starlette.websockets import WebSocketState
 from websockets.asyncio.client import ClientConnection
+from websockets.protocol import State
 
 if TYPE_CHECKING:
     from fastapi import WebSocket
+
+# A wait that only the test's move of the loop's clock (LoopClock) ends. Under the hour of the
+# clients' tokens, at whose end the server closes their connections on that clock too.
+_TEN_MINUTES = 600.0
 
 
 @pytest.fixture(autouse=True)
@@ -77,6 +84,21 @@ async def _gap(pubsub: PubSub, backbone: SharedBackbone) -> None:
     backbone.recover()
 
 
+class _LaterHook:
+    """A reconnect hook added after the server's resync.
+
+    The broadcaster runs its reconnect hooks one after the other, so this one runs once the
+    resync has ended.
+    """
+
+    def __init__(self, broadcaster: EventBroadcaster) -> None:
+        self.ran = asyncio.Event()
+        broadcaster.on_reconnect(self._run)
+
+    async def _run(self) -> None:
+        self.ran.set()
+
+
 @pytest.mark.asyncio
 async def test_after_a_backbone_gap_the_worker_closes_its_clients_with_1012() -> None:
     backbone = SharedBackbone()
@@ -104,10 +126,12 @@ class _StopsReading:
     def __init__(self) -> None:
         self.application_state = WebSocketState.CONNECTED
         self.client_state = WebSocketState.CONNECTED
+        self.closing = asyncio.Event()
 
     async def close(self, code: int = 1000, reason: str | None = None) -> None:
         del code, reason
         self.application_state = WebSocketState.DISCONNECTED
+        self.closing.set()
         await asyncio.Event().wait()
 
 
@@ -120,25 +144,24 @@ async def test_a_client_that_stopped_reading_holds_up_neither_the_resync_nor_the
     The broadcaster runs its reconnect hooks one after the other, and the server's catch-up
     hooks come after the resync.
     """
-    monkeypatch.setattr(pubsub_module, "CLOSE_TIMEOUT", 0.05)
+    clock = LoopClock()
+    monkeypatch.setattr(pubsub_module, "CLOSE_TIMEOUT", _TEN_MINUTES)
     backbone = SharedBackbone()
     pubsub = _worker(backbone)
     broadcaster = pubsub.broadcaster
     assert broadcaster is not None
-    later_hook_ran = asyncio.Event()
-
-    async def later_hook() -> None:
-        later_hook_ran.set()
-
-    broadcaster.on_reconnect(later_hook)
+    later = _LaterHook(broadcaster)
+    stuck = _StopsReading()
     with capture_records() as logs:
         async with _serving(_app(pubsub)) as host:
-            await pubsub.connection_manager.connect(cast("WebSocket", _StopsReading()))
+            await pubsub.connection_manager.connect(cast("WebSocket", stuck))
             async with _client(host) as first, _client(host) as second:
                 await _gap(pubsub, backbone)
+                await asyncio.wait_for(stuck.closing.wait(), TIMEOUT)
+                clock.advance(_TEN_MINUTES)
                 for peer in (first, second):
                     await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
-                await asyncio.wait_for(later_hook_ran.wait(), TIMEOUT)
+                await asyncio.wait_for(later.ran.wait(), TIMEOUT)
     for peer in (first, second):
         assert (peer.close_code, peer.close_reason) == (1012, "")
     [line] = starting_with(logs.emitted, "Resynced this worker's clients")
@@ -152,11 +175,13 @@ async def test_with_the_resync_off_the_clients_stay(monkeypatch: pytest.MonkeyPa
     pubsub = _worker(backbone)
     broadcaster = pubsub.broadcaster
     assert broadcaster is not None
+    later = _LaterHook(broadcaster)
     async with _serving(_app(pubsub)) as host, _client(host) as peer:
         await _gap(pubsub, backbone)
-        await _wait_for(lambda: broadcaster.is_connected)
-        await asyncio.sleep(0.3)
-        assert peer.close_code is None
+        await asyncio.wait_for(later.ran.wait(), TIMEOUT)
+        # A close the server sent would come before the answer to this ping.
+        await asyncio.wait_for(await peer.ping(), TIMEOUT)
+        assert peer.state is State.OPEN
 
 
 @pytest.fixture
@@ -196,10 +221,12 @@ async def test_an_outage_that_flaps_before_it_settles_resyncs_the_clients_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The backbone comes back and goes again within the settle time: one resync, after it."""
-    settle = 0.3
-    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_SETTLE_SECONDS", settle)
+    clock = LoopClock()
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_SETTLE_SECONDS", _TEN_MINUTES)
     backbone = SharedBackbone()
     pubsub = _worker(backbone)
+    # The resync's own random wait, which it reads when it runs: none.
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_SETTLE_SECONDS", 0.0)
     broadcaster = pubsub.broadcaster
     assert broadcaster is not None
     with capture_records() as logs:
@@ -210,8 +237,10 @@ async def test_an_outage_that_flaps_before_it_settles_resyncs_the_clients_once(
                 await _wait_for(lambda: broadcaster.in_gap)
                 backbone.recover()
                 await _wait_for(lambda: broadcaster.is_connected)
+            clock.advance(_TEN_MINUTES)
             await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
-            await asyncio.sleep(settle * 2)
+            # The recovery of the outage has ended: a second resync would have come before.
+            await _wait_for(lambda: broadcaster._recovery is None)
     assert (peer.close_code, peer.close_reason) == (1012, "")
     assert len(starting_with(logs.emitted, "Resynced this worker's clients")) == 1
 

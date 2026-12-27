@@ -40,7 +40,7 @@ from opal_server.tests.scope_policy_clone_wait_test import until
 
 _SIG = pygit2.Signature("opal-test", "opal-test@example.com")
 # Reached only when the code under test is wrong.
-_GIVE_UP_SECONDS = 10
+_GIVE_UP_SECONDS = 30
 
 
 def _tree(origin: pygit2.Repository, root_rego: bytes) -> pygit2.Oid:
@@ -171,7 +171,8 @@ class _Builds:
                 self.running += 1
                 self.most = max(self.most, self.running)
             try:
-                assert self.go.wait(_GIVE_UP_SECONDS)
+                # held past every wait of a test, so a request it holds up fails that wait
+                assert self.go.wait(2 * _GIVE_UP_SECONDS)
                 if self.fail_with is not None:
                     raise self.fail_with
                 return make_bundle(fetcher, base_hash, head=head)
@@ -323,7 +324,9 @@ async def test_a_worker_builds_a_few_bundles_at_once(bed: _Bed, builds: _Builds)
         ]
         await builds.all_waiting(len(asked))
         await until(lambda: builds.running == most)
-        await asyncio.sleep(0.1)  # what one more build, were it let in, would take to start
+        # The builds past the turns wait for one, where one let in would start instead.
+        turns = scopes_api._bundle_build_slots
+        await until(lambda: len(turns._waiters or ()) == len(asked) - most)
         running = builds.running
         builds.go.set()
         responses = await asyncio.gather(*requests)

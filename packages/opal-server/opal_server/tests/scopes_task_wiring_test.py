@@ -15,7 +15,7 @@ from typing import Any, cast
 
 import pygit2
 import pytest
-from fastapi_websocket_pubsub import EventBroadcaster, PubSubEndpoint
+from fastapi_websocket_pubsub import EventBroadcaster, PubSubEndpoint, event_broadcaster
 from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
@@ -615,7 +615,9 @@ def _gap_endpoint(backbone: SharedBackbone) -> PubSubEndpoint:
         max_retries=0,
         backoff_min=0.01,
         backoff_max=0.02,
-        operation_timeout=1.0,
+        # With _gap_task's FIRST_ATTEMPT_SECONDS: however late the reader's first
+        # subscribe comes, it is no gap, whose end would run a pass.
+        operation_timeout=3600.0,
         settle_seconds=0,
     )
     return PubSubEndpoint(broadcaster=broadcaster, notifier=notifier)
@@ -632,6 +634,7 @@ def _gap_task(
     monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_ON_RECONNECT", resync)
     # The boot pass alone: the orphan sweep's task never ends.
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", 0)
+    monkeypatch.setattr(event_broadcaster, "FIRST_ATTEMPT_SECONDS", 3600.0)
 
     class _Purger:
         async def handle(self, *_args: object, **_kwargs: object) -> None:

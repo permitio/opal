@@ -85,6 +85,15 @@ type _AddressInfo = list[
 ]
 
 
+@pytest.fixture(autouse=True)
+def fetch_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fetch from a test's own server gets 30 seconds, not the default 10.
+
+    It ends at once; the wait only turns a fetch that never ends into a failure.
+    """
+    monkeypatch.setattr(opal_common_config, "FETCHING_CALLBACK_TIMEOUT", 30)
+
+
 def _allow(
     monkeypatch: pytest.MonkeyPatch,
     hosts: Iterable[str] = (),

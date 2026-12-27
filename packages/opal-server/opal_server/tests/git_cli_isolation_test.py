@@ -471,7 +471,7 @@ async def test_no_proxy_is_used(
     for name, value in proxies.items():
         monkeypatch.setenv(name, value)
 
-    await cli_clone(url, tmp_path / "cli", _source(url), remote="origin", timeout=10)
+    await _clone(url, tmp_path / "cli")
 
     assert "refs/remotes/origin/master" in _refs(tmp_path / "cli")
 

@@ -29,6 +29,7 @@ from opal_common.schemas.data import (
     DataSourceEntryWithPollingInterval,
     JsonableValue,
 )
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_common.tests.redaction_fixtures import capture_logs, response_error
 
 TOPIC = "policy_data"
@@ -108,15 +109,21 @@ def waits_for_all(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(retry_waits, "MAX_RETRY_WAIT_SECONDS", WAIT)
 
 
-async def _wait_until(condition: Callable[[], bool], seconds: float = 5) -> None:
-    async with asyncio.timeout(seconds):
+async def _wait_until(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(30):  # only turns a hang into a failure
         while not condition():  # noqa: ASYNC110  # the updater sets no event for what is awaited
             await asyncio.sleep(WAIT)
 
 
-async def _let_refetches_run(rounds: int = 10) -> None:
-    """Long enough for several retries to run, were any scheduled."""
-    await asyncio.sleep(WAIT * rounds)
+async def _let_refetches_run(clock: LoopClock) -> None:
+    """Lets a retry come due and run, were any scheduled, however slow the machine is.
+
+    A retry waits at most WAIT on the loop's clock: this moves ``clock`` past it, then lets the
+    loop run what the retry does.
+    """
+    await loop_turns()  # a retry that is being scheduled starts its wait
+    clock.advance(WAIT)
+    await loop_turns()
 
 
 @pytest.mark.asyncio
@@ -154,6 +161,7 @@ async def test_an_entry_that_failed_is_saved_once_its_source_answers(
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("waits_for_all")
 async def test_an_entry_refused_as_written_is_not_fetched_again() -> None:
+    clock = LoopClock()
     sources = _Sources(failing=set())
     refused = _entry(B, dst_path="/../policies/x")
     updater = _updater(sources, [_entry(A), refused])
@@ -161,7 +169,7 @@ async def test_an_entry_refused_as_written_is_not_fetched_again() -> None:
         with capture_logs() as logs:
             await updater.get_base_policy_data()
             await _wait_until(lambda: sources.asked[A] == 1)
-            await _let_refetches_run()
+            await _let_refetches_run(clock)
     finally:
         await updater.stop()
 
@@ -174,12 +182,13 @@ async def test_an_entry_refused_as_written_is_not_fetched_again() -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("waits_for_all")
 async def test_an_entry_whose_fetch_is_refused_is_not_fetched_again() -> None:
+    clock = LoopClock()
     sources = _Sources(failing=set(), refusing={B})
     updater = _updater(sources, [_entry(A), _entry(B)])
     try:
         await updater.get_base_policy_data()
         await _wait_until(lambda: sources.asked[B] == 1)
-        await _let_refetches_run()
+        await _let_refetches_run(clock)
     finally:
         await updater.stop()
 
@@ -190,6 +199,7 @@ async def test_an_entry_whose_fetch_is_refused_is_not_fetched_again() -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("waits_for_all")
 async def test_a_reload_that_drops_the_entry_ends_its_retries() -> None:
+    clock = LoopClock()
     sources = _Sources(failing={B})
     updater = _updater(sources, [_entry(A), _entry(B)])
     try:
@@ -202,7 +212,7 @@ async def test_a_reload_that_drops_the_entry_ends_its_retries() -> None:
         asked_before_the_reload = sources.asked[B]
         await updater.get_base_policy_data(data_fetch_reason="reconnect")
         await _wait_until(lambda: updater.data_sources_loaded)
-        await _let_refetches_run()
+        await _let_refetches_run(clock)
     finally:
         await updater.stop()
 

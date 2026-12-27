@@ -51,7 +51,7 @@ from opal_server.tests.scope_policy_fresh_fetch_test import _now
 
 _AUTHOR = git.Actor("test", "test@example.com")
 _MISSING = "Did not find target branch on remote: "
-_WAIT = 10
+_WAIT = 30
 
 # The number of the phase-2 slot the current task's scopes run under (see
 # _NumberedSlots).

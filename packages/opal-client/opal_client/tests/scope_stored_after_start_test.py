@@ -62,20 +62,22 @@ REDIS_PORT = 6379
 SCOPE_KEYS = "permit.io/Scope:"
 #: The client's route that answers what its policy store holds.
 HELD_POLICY_ROUTE = "/test/held_policy"
-#: How long a process may take to start, and the client to load a policy.
+#: How long a process may take to start, and the client to load a policy: guards
+#: that only turn a hang into a failure.
 START_SECONDS = 30
-LOAD_SECONDS = 20
+LOAD_SECONDS = 30
 #: How often a wait checks again, and how long one request, to the server, the
 #: client or Redis, may take. A wait's request that times out is tried again.
 POLL_SECONDS = 0.2
-REQUEST_SECONDS = 5
-#: How long a process killed at teardown may take to end.
-JOIN_SECONDS = 5
+REQUEST_SECONDS = 30
+#: How long a process killed at teardown may take to end: a guard as well.
+JOIN_SECONDS = 30
 #: More than the suite's timeout (pyproject.toml): a test's waits take up to 2 x START_SECONDS +
-#: 4 x LOAD_SECONDS together, and its requests and teardown up to a minute
-#: more. A wait that runs out then fails the test with its own message, and the
-#: teardown kills the processes, before pytest-timeout ends the whole run.
-TEST_SECONDS = 2 * START_SECONDS + 4 * LOAD_SECONDS + 60
+#: 4 x LOAD_SECONDS together, each one request more, and it makes up to ten more
+#: requests, its teardown's included, and the teardown joins two processes. A wait that runs
+#: out then fails the test with its own message, and the teardown kills the processes, before
+#: pytest-timeout ends the whole run.
+TEST_SECONDS = 2 * START_SECONDS + 4 * LOAD_SECONDS + 16 * REQUEST_SECONDS + 2 * JOIN_SECONDS
 
 DEFAULT_REGO = "package default_scope\n\nallow := true\n"
 SCOPE_REGO = "package own_scope\n\nallow := true\n"

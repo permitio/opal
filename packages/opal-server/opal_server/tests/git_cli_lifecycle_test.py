@@ -813,7 +813,7 @@ async def test_a_given_up_start_cleans_up_after_an_op_that_held_the_clone_meanwh
     (shims / "git").write_text(
         "#!/bin/sh\n"
         f"\"{sys.executable}\" '{other}' '{lock}' '{partial}' '{started}' &\n"
-        "exec sleep 30\n"
+        "exec sleep 3600\n"
     )
     (shims / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
@@ -845,7 +845,7 @@ async def test_a_given_up_start_cleans_up_after_an_op_that_held_the_clone_meanwh
     assert partial.exists() is stuck
     assert lock.read_bytes() == (b"4194303\n" if stuck else b"")
     # The given-up start's sh is reaped on a task of its own, once its group is gone.
-    assert await git_cli.wait_for_background_ops(10)
+    assert await git_cli.wait_for_background_ops(_READY_SECONDS)
 
 
 @pytest.mark.parametrize(

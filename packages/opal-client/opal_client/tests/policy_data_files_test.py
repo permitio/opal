@@ -40,7 +40,7 @@ from tenacity import RetryError, wait_none
 
 type _Documents = Mapping[str, object]
 
-STUCK = 10
+STUCK = 30
 AUTHOR = Actor("A developer", "developer@example.com")
 
 

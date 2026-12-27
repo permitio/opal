@@ -348,6 +348,7 @@ async def test_a_subscribe_costs_no_more_however_many_topics_the_peer_holds(
         holding_few = await _cpu_seconds_of_subscribes(few, "few-", 300)
         holding_many = await _cpu_seconds_of_subscribes(many, "many-", 300)
 
+    # Real CPU time: no fake clock measures cost, and counting steps would test how, not what.
     assert holding_many < 7 * holding_few
 
 

@@ -1189,6 +1189,7 @@ def test_the_wait_never_stalls_the_event_loop_for_a_poll(
     assert [at - attempts[0] for at in attempts] == pytest.approx([0, bed.poll, 2 * bed.poll])
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_the_cap_sheds_the_excess_instead_of_holding_every_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
@@ -1278,6 +1279,7 @@ def test_a_share_of_the_cap_is_a_quarter_rounded_up(cap: int, share: int) -> Non
     assert scopes_api._share_of_wait_cap(cap) == share
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_one_scope_holds_at_most_its_share_of_the_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
@@ -1373,6 +1375,7 @@ async def _held_and_shed(
     return [r.status_code for r in responses]
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_one_token_holds_at_most_its_share_of_the_cap_across_its_scopes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
@@ -1397,6 +1400,7 @@ async def test_one_token_holds_at_most_its_share_of_the_cap_across_its_scopes(
     assert sorted(_wait_outcomes(emitted)) == ["served"] * 4 + ["shed"] * 2
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_two_tokens_of_one_scope_each_hold_their_own_share(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
@@ -1411,6 +1415,7 @@ async def test_two_tokens_of_one_scope_each_hold_their_own_share(
     assert sorted(codes[3:]) == [200, 200, 503], codes
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_tokens_without_a_sub_share_by_the_scopes_they_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
@@ -1431,6 +1436,7 @@ async def test_tokens_without_a_sub_share_by_the_scopes_they_list(
     assert codes[3:] == [200, 200], codes
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_cap_of_zero_means_no_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
@@ -1574,6 +1580,7 @@ async def test_a_disconnected_client_stops_being_waited_for(
     )
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_cancelled_request_releases_its_slot_and_is_counted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted

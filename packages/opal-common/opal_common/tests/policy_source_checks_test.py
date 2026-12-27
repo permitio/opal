@@ -8,6 +8,7 @@ told until the callbacks have taken it, by this source or by the next one on the
 import asyncio
 import re
 import resource
+import time
 from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import (
     AbstractContextManager,
@@ -27,7 +28,7 @@ from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.retry_waits import FIRST_RETRY_WAIT_SECONDS, MAX_RETRY_WAIT_SECONDS
 from opal_common.sources.base_policy_source import BasePolicySource
 from opal_common.tests.log_capture import CapturedRecords, capture_records
-from opal_common.tests.loop_clock import LoopClock, loop_turns
+from opal_common.tests.loop_clock import loop_turns
 
 _AN_HOUR = 3600
 _ANNOUNCED_REF = "refs/opal/announced"
@@ -96,10 +97,30 @@ def clone(tmp_path: Path) -> Path:
     return path
 
 
+class _StillClock:
+    """The running event loop's clock, which moves only when the test moves it on.
+
+    Unlike LoopClock, no real time goes on underneath: a wait that the test
+    moves to a second before its end never ends by itself, however slow the
+    machine.
+    """
+
+    def __init__(self) -> None:
+        loop = asyncio.get_running_loop()
+        self._now = loop.time()
+        loop.time = self.time
+
+    def time(self) -> float:
+        return self._now
+
+    def advance(self, seconds: float) -> None:
+        self._now += seconds
+
+
 @asynccontextmanager
-async def _running(source: _Source) -> AsyncGenerator[LoopClock]:
+async def _running(source: _Source) -> AsyncGenerator[_StillClock]:
     """``source`` runs, and its first check has ended; the clock its waits read."""
-    clock = LoopClock()
+    clock = _StillClock()
     await source.run()
     try:
         await _checked(source, 1)
@@ -109,9 +130,13 @@ async def _running(source: _Source) -> AsyncGenerator[LoopClock]:
 
 
 async def _until(condition: Callable[[], object]) -> None:
-    async with asyncio.timeout(_MOMENT):
-        while not condition():  # noqa: ASYNC110  # the source sets no event for what is awaited
-            await asyncio.sleep(0.01)
+    """Wait until ``condition`` holds; on real time, as the loop's clock stands still."""
+    give_up = time.monotonic() + _MOMENT
+    while not condition():
+        if time.monotonic() > give_up:
+            msg = f"Still not so after {_MOMENT} seconds"
+            raise TimeoutError(msg)
+        await asyncio.sleep(0)
 
 
 async def _checked(source: _Source, checks: int) -> None:
@@ -136,7 +161,7 @@ async def test_with_polling_off_a_source_checks_when_it_starts_and_then_waits(
 
     async with _running(source) as clock:
         clock.advance(_AN_HOUR)
-        await asyncio.sleep(0.05)
+        await loop_turns()
 
     assert source.checks == 1
     assert source.told == [(before.hexsha, _head(clone).hexsha)]
@@ -149,7 +174,7 @@ async def test_with_polling_on_a_source_checks_at_every_interval(clone: Path) ->
     async with _running(source) as clock:
         for checks in (2, 3):
             clock.advance(590)
-            await asyncio.sleep(0.05)
+            await loop_turns()
             assert source.checks == checks - 1
             clock.advance(10)
             await _checked(source, checks)
@@ -173,7 +198,7 @@ async def test_a_failed_check_is_made_again_until_one_succeeds(
             for failed in range(2, 8):
                 longest = min(FIRST_RETRY_WAIT_SECONDS * 2 ** (failed - 2), MAX_RETRY_WAIT_SECONDS)
                 clock.advance(longest / 2 - 1)
-                await asyncio.sleep(0.05)
+                await loop_turns()
                 assert source.checks == failed
                 clock.advance(longest / 2 + 1)
                 await _checked(source, failed + 1)
@@ -182,7 +207,7 @@ async def test_a_failed_check_is_made_again_until_one_succeeds(
             clock.advance(MAX_RETRY_WAIT_SECONDS)
             await _checked(source, 9)
             clock.advance(_AN_HOUR / 2)
-            await asyncio.sleep(0.05)
+            await loop_turns()
 
     assert source.checks == 9
     assert len(source.told) == 1

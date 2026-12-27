@@ -16,6 +16,7 @@ import opal_server.git_fetcher as git_fetcher_module
 import pygit2
 import pytest
 from opal_common import logger as opal_common_logger
+from opal_common.tests.loop_clock import LoopClock
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import OnGone
 from opal_server.git_fetcher import (
@@ -33,7 +34,11 @@ from opal_server.git_fetcher import (
     run_in_git_executor,
     shutdown_git_executor,
 )
-from opal_server.tests.git_clone import TimeWith
+from opal_server.tests.git_clone import ManualClock, TimeWith
+
+# The timeout of an op that must not end by itself: it ends when the test moves
+# the loop's clock (LoopClock) on by as much.
+_AN_HOUR = 3600.0
 
 
 async def _until(predicate: Callable[[], object]) -> None:
@@ -56,14 +61,16 @@ class _Blocking:
         self.release.wait()
 
 
-def _first_worker(ex: _DaemonThreadPoolExecutor) -> threading.Thread:
-    for _ in range(200):
-        if ex._threads:
-            break
-        time.sleep(0.01)
-    assert ex._threads, "no worker thread spawned"
-    (worker,) = ex._threads
-    return worker
+async def _time_out(clock: LoopClock, call: _Blocking, busy_key: str | None = None) -> None:
+    """Run ``call`` with an hour's timeout, and move the clock past it once the call started.
+
+    Once the call runs on its thread, the op waits for it with that timeout.
+    """
+    op = asyncio.ensure_future(run_in_git_executor(call, timeout=_AN_HOUR, busy_key=busy_key))
+    await _until(call.started.is_set)
+    clock.advance(_AN_HOUR)
+    async with asyncio.timeout(30):
+        await op
 
 
 def test_daemon_worker_is_daemon_and_not_joined_at_exit() -> None:
@@ -79,7 +86,7 @@ def test_daemon_worker_is_daemon_and_not_joined_at_exit() -> None:
     gate = threading.Event()
     try:
         ex.submit(gate.wait)  # forces one worker thread to spawn
-        worker = _first_worker(ex)
+        (worker,) = ex._threads  # submit starts it before it returns
         assert worker.daemon
         assert worker not in set(cf_thread._threads_queues), (
             "daemon worker registered in _threads_queues; _python_exit would "
@@ -116,11 +123,11 @@ def test_git_resilience_config_defaults(monkeypatch: pytest.MonkeyPatch) -> None
 
 @pytest.mark.asyncio
 async def test_run_in_git_executor_times_out() -> None:
+    clock = LoopClock()
     call = _Blocking()
     try:
-        with pytest.raises(TimeoutError, match=r"git operation exceeded 0\.1s"):
-            async with asyncio.timeout(30):
-                await run_in_git_executor(call, timeout=0.1)
+        with pytest.raises(TimeoutError, match=r"git operation exceeded 3600\.0s"):
+            await _time_out(clock, call)
     finally:
         call.release.set()
 
@@ -138,16 +145,15 @@ async def test_busy_key_stays_in_flight_until_call_returns() -> None:
     A timed-out op must remain 'in flight' until its blocking call actually
     returns, so a second op for the same repo is not started concurrently.
     """
+    clock = LoopClock()
     call = _Blocking()
     key = "busy-source-id"
 
     try:
         # The op exceeds its timeout but keeps running on the pool thread.
-        with pytest.raises(TimeoutError, match=r"git operation exceeded 0\.1s"):
-            async with asyncio.timeout(30):
-                await run_in_git_executor(call, timeout=0.1, busy_key=key)
+        with pytest.raises(TimeoutError, match=r"git operation exceeded 3600\.0s"):
+            await _time_out(clock, call, busy_key=key)
 
-        await _until(call.started.is_set)
         # Still lingering on the pool thread -> guarded as in-flight.
         assert git_op_in_flight(key) is True
     finally:
@@ -175,17 +181,19 @@ async def test_zombie_does_not_consume_capacity(monkeypatch: pytest.MonkeyPatch)
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     shutdown_git_executor()  # drop any semaphore minted with the old size
-    release = threading.Event()
+    clock = LoopClock()
+    zombie = _Blocking()
     try:
-        with pytest.raises(TimeoutError):
-            await run_in_git_executor(release.wait, timeout=0.1)  # zombie now lingers
+        # Not the guard's TimeoutError: that one would also free the slot.
+        with pytest.raises(TimeoutError, match=r"git operation exceeded 3600\.0s"):
+            await _time_out(clock, zombie)  # zombie now lingers
 
         # The zombie lingers until the test's end: the healthy op ends before it.
         async with asyncio.timeout(30):
             result = await run_in_git_executor(lambda: "healthy", timeout=0)
         assert result == "healthy"
     finally:
-        release.set()  # let the zombie thread finish
+        zombie.release.set()  # let the zombie thread finish
         shutdown_git_executor()
 
 
@@ -598,12 +606,20 @@ def test_drain_git_ops_returns_true_when_no_ops() -> None:
     assert drain_git_ops(1.0) is True
 
 
-def test_drain_git_ops_times_out_while_op_in_flight() -> None:
+def test_drain_git_ops_times_out_while_op_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = ManualClock()
+    start = clock.now
+
+    def _move_on(seconds: float) -> None:
+        clock.now += seconds
+
+    waits = TimeWith(clock)
+    monkeypatch.setattr(waits, "sleep", _move_on)
+    monkeypatch.setattr(git_fetcher_module, "time", waits)
     _mark_git_op_started("stuck-sid")
     try:
-        start = time.monotonic()
         assert drain_git_ops(0.3) is False  # the op is in flight for good
-        assert time.monotonic() - start >= 0.3
+        assert clock.now >= start + 0.3
     finally:
         _mark_git_op_done("stuck-sid")
 

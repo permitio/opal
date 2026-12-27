@@ -12,7 +12,7 @@ remembers the channels that left until it takes the answer, or for the
 keepalive timeout when no answer comes.
 """
 
-import asyncio
+from datetime import timedelta
 from typing import Any, cast
 
 import pytest
@@ -147,11 +147,11 @@ async def test_a_worker_that_gets_no_answer_lets_go_of_the_channels_that_left(
     Mutation: without letting them go, the worker kept every channel that left
     for as long as it ran.
     """
-    monkeypatch.setattr(opal_server_config, "STATISTICS_SERVER_KEEPALIVE_TIMEOUT", 0.01)
+    monkeypatch.setattr(opal_server_config, "STATISTICS_SERVER_KEEPALIVE_TIMEOUT", 3600.0)
     asking = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     await asking._sync_remove_client(STATISTICS, "rpc-1")
-    await asyncio.sleep(0.02)
-    await asking._expire_old_servers()
+    left_at = asking._left_before_list["rpc-1"]
+    await asking._expire_old_servers(as_of=left_at + timedelta(seconds=3600))
 
     assert asking._left_before_list == {}

@@ -290,6 +290,9 @@ async def test_a_command_and_a_connect_time_out_and_a_connection_has_tcp_keepali
     port = server.sockets[0].getsockname()[1]
     db = RedisDB(f"redis://127.0.0.1:{port}{query}")
     connection = db.redis_connection.connection_pool.make_connection()
+    timeouts = (connection.socket_timeout, connection.socket_connect_timeout)
+    # the connect only shows the socket's keepalive: it gets all the time it needs
+    connection.socket_timeout = connection.socket_connect_timeout = 3600
     try:
         await connection.connect()
         sock = connection._writer.get_extra_info("socket")
@@ -299,8 +302,7 @@ async def test_a_command_and_a_connect_time_out_and_a_connection_has_tcp_keepali
         await db.close()
         server.close()
         await server.wait_closed()
-    assert connection.socket_timeout == socket_timeout
-    assert connection.socket_connect_timeout == connect_timeout
+    assert timeouts == (socket_timeout, connect_timeout)
     assert has_keepalive is keepalive
 
 

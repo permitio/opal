@@ -56,11 +56,11 @@ def push_and_expect(fleet: Fleet, policy_repo: PolicyRepo, package: str) -> None
 
 @pytest.mark.policy_repo
 def test_no_client_logs_an_error_at_startup(fleet: Fleet) -> None:
-    # Each client reports its first data update to a server from a task that runs after
-    # the update is saved. Once both reports are in, the clients get the 15 s that
-    # run.sh gave them after compose up to log an error.
-    fleet.wait_for_servers(SERVER_GOT_UPDATE_REPORT, since=len(REPLICAS) - 1)
-    fleet.assert_not_logged_for("opal_client", "ERROR", seconds=15)
+    # The last thing each client does at startup is report its first policy bundle and its
+    # first data update to a server, which logs each report and answers it at once. Once
+    # all of them are in, every client has logged all it logs at startup.
+    fleet.wait_for_servers(SERVER_GOT_UPDATE_REPORT, since=2 * len(REPLICAS) - 1)
+    fleet.assert_not_logged("opal_client", "ERROR")
 
 
 def test_each_client_trusts_a_full_ca_bundle(fleet: Fleet) -> None:
@@ -137,7 +137,7 @@ def test_updates_reach_every_client_after_the_broadcaster_is_killed(
     push_and_expect(fleet, policy_repo, "best_one_yet")
     # Every worker reconnected to the broadcast channel, and none raised the error
     # a second disconnect of the same client used to raise.
-    fleet.wait_for_every_listener((BACKBONE_CONNECTED,), connects, timeout=10)
+    fleet.wait_for_every_listener((BACKBONE_CONNECTED,), connects, timeout=30)
     fleet.assert_not_logged("opal_server", DISCONNECT_ERROR)
 
 

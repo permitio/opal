@@ -189,7 +189,7 @@ async def _run_until_entered(
     server: OpalServer,
     ctx: _FakeListeningContext,
     monkeypatch: pytest.MonkeyPatch,
-    within: float = 5.0,
+    within: float = 30.0,
 ) -> list[PubSubEndpoint]:
     """Drive start_server_background_tasks on a non-leader worker until the context is entered.
 
@@ -219,7 +219,7 @@ async def _run_until_entered(
 
 
 async def _run_to_completion(
-    server: OpalServer, monkeypatch: pytest.MonkeyPatch, within: float = 5.0
+    server: OpalServer, monkeypatch: pytest.MonkeyPatch, within: float = 30.0
 ) -> list[PubSubEndpoint]:
     """Drive start_server_background_tasks on a worker that WINS leadership, to its end.
 
@@ -401,7 +401,7 @@ async def test_exit_path_through_the_mainline_watcher_shape(
     server.broadcast_keepalive = None
     server._init_policy_watcher = True
 
-    await asyncio.wait_for(server.start_server_background_tasks(), 5.0)
+    await asyncio.wait_for(server.start_server_background_tasks(), 30.0)
 
     assert shutdowns == [1], "watcher stop must request a graceful shutdown"
     assert ctx.entered == 1

@@ -7,7 +7,7 @@ with an id that the tests change, as a restart would. The watch is off by defaul
 
 import asyncio
 import uuid
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -32,9 +32,11 @@ from tenacity import wait_none
 
 #: An interval the watch never reaches in a test that makes each read itself.
 NEVER = 3600
-#: An interval that makes many reads in a short test.
-SHORT = 0.01
-STUCK = 10
+#: The interval of a watch whose sleeps the test ends (see _Sleeps).
+INTERVAL = 5
+#: A wait longer than the interval, as the waits after failures grow.
+LONGER = 60
+STUCK = 30
 
 
 class _FakeOpa:
@@ -116,6 +118,53 @@ class _Refills:
             self.running -= 1
 
 
+class _Sleeps:
+    """The watch's sleeps between two reads: each ends when the test ends it, not with time."""
+
+    def __init__(self) -> None:
+        #: The seconds the watch asked to sleep, in order.
+        self.seconds: list[float] = []
+        self._ends = asyncio.Semaphore(0)
+        self._asleep = asyncio.Event()
+
+    async def sleep(self, seconds: float) -> None:
+        self.seconds.append(seconds)
+        self._asleep.set()
+        await self._ends.acquire()
+        self._asleep.clear()
+
+    @property
+    def asleep(self) -> bool:
+        """Whether the watch sleeps now, before its next read."""
+        return self._asleep.is_set()
+
+    def end_next(self) -> None:
+        """Ends the watch's next sleep: the one it sleeps now, or the next it starts."""
+        self._asleep.clear()
+        self._ends.release()
+
+    async def run(self, reads: int) -> None:
+        """Ends ``reads`` sleeps one after the other, and returns once the watch sleeps again.
+
+        Every read it let happen was checked by then, and every refill those brought has ended.
+        """
+        async with asyncio.timeout(STUCK):
+            for _ in range(reads):
+                await self._asleep.wait()
+                self.end_next()
+            await self._asleep.wait()
+
+
+class _AsyncioWithSleeps:
+    """The asyncio module, as the watch sees it, with the sleep of a ``_Sleeps``."""
+
+    def __init__(self, sleeps: _Sleeps) -> None:
+        self.sleep = sleeps.sleep
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(asyncio, name)
+
+
 @pytest_asyncio.fixture
 async def fake_opa() -> AsyncGenerator[_FakeOpa]:
     opa = _FakeOpa()
@@ -126,36 +175,31 @@ async def fake_opa() -> AsyncGenerator[_FakeOpa]:
         await opa.stop()
 
 
+@pytest.fixture
+def sleeps(monkeypatch: pytest.MonkeyPatch) -> _Sleeps:
+    """The watch reads only when the test ends its sleep, whatever its interval."""
+    stand_in = _Sleeps()
+    monkeypatch.setattr(restart_watch, "asyncio", _AsyncioWithSleeps(stand_in))
+    return stand_in
+
+
 def _watch(opa: OpaClient, refills: _Refills, interval: float = NEVER) -> OpaRestartWatch:
     return OpaRestartWatch(opa.get_instance_id, refills, interval_seconds=interval)
 
 
-async def _until(condition: Callable[[], bool]) -> None:
-    async with asyncio.timeout(STUCK):
-        while True:
-            if condition():
-                return
-            await asyncio.sleep(SHORT)
-
-
-async def _after_reads(fake_opa: _FakeOpa, reads: int) -> None:
-    """Waits until the fake OPA was read ``reads`` more times."""
-    target = fake_opa.reads + reads
-    await _until(lambda: fake_opa.reads >= target)
-
-
 @pytest.mark.asyncio
-async def test_a_new_instance_id_refills_opa_once(fake_opa: _FakeOpa) -> None:
+async def test_a_new_instance_id_refills_opa_once(fake_opa: _FakeOpa, sleeps: _Sleeps) -> None:
     refills = _Refills()
-    watch = _watch(OpaClient(opa_server_url=fake_opa.url), refills, SHORT)
+    watch = _watch(OpaClient(opa_server_url=fake_opa.url), refills, INTERVAL)
     await watch.start()
     try:
-        await _after_reads(fake_opa, 3)
+        await sleeps.run(3)
         assert refills.count == 0
 
         fake_opa.instance_id = "second-opa"
-        await _until(lambda: refills.count == 1)
-        await _after_reads(fake_opa, 10)
+        await sleeps.run(1)
+        assert refills.count == 1
+        await sleeps.run(10)
     finally:
         await watch.stop()
 
@@ -164,25 +208,27 @@ async def test_a_new_instance_id_refills_opa_once(fake_opa: _FakeOpa) -> None:
 
 @pytest.mark.asyncio
 async def test_ids_that_change_during_a_refill_bring_one_more_refill(
-    fake_opa: _FakeOpa, monkeypatch: pytest.MonkeyPatch
+    fake_opa: _FakeOpa, sleeps: _Sleeps
 ) -> None:
-    monkeypatch.setattr(restart_watch, "retry_wait", lambda _retries: SHORT)
     refills = _Refills()
     refills.holds = True
-    watch = _watch(OpaClient(opa_server_url=fake_opa.url), refills, SHORT)
+    watch = _watch(OpaClient(opa_server_url=fake_opa.url), refills, INTERVAL)
     await watch.start()
     try:
         fake_opa.instance_id = "second-opa"
+        sleeps.end_next()
         async with asyncio.timeout(STUCK):
             await refills.started.wait()
         fake_opa.instance_id = "third-opa"
-        await asyncio.sleep(SHORT * 5)
+        # it reads only after a sleep, which it starts once the refill ended
+        assert not sleeps.asleep
         fake_opa.instance_id = "fourth-opa"
         refills.holds = False
         refills.release.set()
 
-        await _until(lambda: refills.count == 2)
-        await _after_reads(fake_opa, 10)
+        await sleeps.run(1)
+        assert refills.count == 2
+        await sleeps.run(10)
     finally:
         await watch.stop()
 
@@ -303,29 +349,31 @@ async def test_an_answer_without_an_id_is_no_restart(fake_opa: _FakeOpa) -> None
 
 @pytest.mark.asyncio
 async def test_a_refill_that_fails_runs_again_after_a_wait_until_one_succeeds(
-    fake_opa: _FakeOpa, monkeypatch: pytest.MonkeyPatch
+    fake_opa: _FakeOpa, monkeypatch: pytest.MonkeyPatch, sleeps: _Sleeps
 ) -> None:
     waits: list[int] = []
 
     def retry_wait(retries: int) -> float:
         waits.append(retries)
-        return SHORT
+        return LONGER
 
     monkeypatch.setattr(restart_watch, "retry_wait", retry_wait)
     refills = _Refills()
     refills.failures = 2
-    watch = _watch(OpaClient(opa_server_url=fake_opa.url), refills, SHORT)
+    watch = _watch(OpaClient(opa_server_url=fake_opa.url), refills, INTERVAL)
     await watch.start()
     try:
         with capture_logs() as logs:
             fake_opa.instance_id = "second-opa"
-            await _until(lambda: refills.count == 3)
-            await _after_reads(fake_opa, 10)
+            await sleeps.run(3)
+            assert refills.count == 3
+            await sleeps.run(10)
     finally:
         await watch.stop()
 
     assert refills.count == 3
     assert waits == [0, 1]
+    assert sleeps.seconds[:4] == [INTERVAL, LONGER, LONGER, INTERVAL]
     failed = [line for line in logs.text if "Could not refill OPA" in line]
     assert len(failed) == 2
     assert all("ConnectionError: the server did not answer" in line for line in failed)
@@ -333,38 +381,40 @@ async def test_a_refill_that_fails_runs_again_after_a_wait_until_one_succeeds(
 
 @pytest.mark.asyncio
 async def test_an_id_new_at_each_read_spaces_the_reads_out_and_warns_once(
-    fake_opa: _FakeOpa, monkeypatch: pytest.MonkeyPatch
+    fake_opa: _FakeOpa, monkeypatch: pytest.MonkeyPatch, sleeps: _Sleeps
 ) -> None:
     waits: list[int] = []
 
     def retry_wait(retries: int) -> float:
         waits.append(retries)
-        return SHORT
+        return LONGER
 
     monkeypatch.setattr(restart_watch, "retry_wait", retry_wait)
     refills = _Refills()
     fake_opa.new_id_each_read = True
-    watch = _watch(OpaClient(opa_server_url=fake_opa.url), refills, SHORT)
+    watch = _watch(OpaClient(opa_server_url=fake_opa.url), refills, INTERVAL)
     with capture_logs() as logs:
         await watch.start()
         try:
-            await _until(lambda: refills.count >= 6)
+            await sleeps.run(6)
         finally:
             await watch.stop()
 
     assert waits[:4] == [0, 1, 2, 3]
+    assert sleeps.seconds[:4] == [INTERVAL, INTERVAL, LONGER, LONGER]
     [warning] = [line for line in logs.text if "several OPAs answer" in line]
     assert "WARNING" in warning
     assert "up to 120 seconds" in warning
 
 
 @pytest.mark.asyncio
-async def test_stop_cancels_a_refill_that_runs(fake_opa: _FakeOpa) -> None:
+async def test_stop_cancels_a_refill_that_runs(fake_opa: _FakeOpa, sleeps: _Sleeps) -> None:
     refills = _Refills()
     refills.holds = True
-    watch = _watch(OpaClient(opa_server_url=fake_opa.url), refills, SHORT)
+    watch = _watch(OpaClient(opa_server_url=fake_opa.url), refills, INTERVAL)
     await watch.start()
     fake_opa.instance_id = "second-opa"
+    sleeps.end_next()
     async with asyncio.timeout(STUCK):
         await refills.started.wait()
         await watch.stop()

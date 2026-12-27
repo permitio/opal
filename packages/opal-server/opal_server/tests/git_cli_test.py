@@ -22,7 +22,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Never
+from typing import TYPE_CHECKING, Any, Never, override
 from urllib.parse import unquote, urlsplit
 
 import pygit2
@@ -72,7 +72,6 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
-_TIMEOUT = 0.5
 _GRACE = 0.5  # _short_grace
 # The timeout of an op that must not end by itself: it ends when the test moves
 # the loop's clock (LoopClock) on by as much.
@@ -98,11 +97,14 @@ class _Gone:
 def _short_grace(monkeypatch: pytest.MonkeyPatch) -> None:
     """Scopes mode, with a short kill grace.
 
-    In scopes mode the server checks the git command line's settings at start.
+    In scopes mode the server checks the git command line's settings at start. A group gets 30
+    seconds to go after SIGKILL, not the default 10: it goes at once, and the wait only turns one
+    that never goes into a failure.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _GRACE)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
+    monkeypatch.setattr(git_cli, "KILL_WAIT_SECONDS", 30.0)
 
 
 def _refs(path: Path, prefix: str = "refs/remotes/") -> dict[str, str]:
@@ -1833,7 +1835,7 @@ async def test_a_member_that_ignores_sigterm_is_killed_whatever_it_does_with_std
     assert processes_with(marker) == []
 
 
-@pytest.mark.parametrize("grace", [0.0, 1.0], ids=["sigkill", "sigterm"])
+@pytest.mark.parametrize("grace", [0.0, _AN_HOUR], ids=["sigkill", "sigterm"])
 @pytest.mark.asyncio
 async def test_a_fetch_stopped_mid_pack_leaves_a_clone_the_next_fetch_and_fsck_accept(
     grace: float,
@@ -1876,7 +1878,10 @@ async def test_a_fetch_stopped_mid_pack_leaves_a_clone_the_next_fetch_and_fsck_a
 
 @pytest.mark.asyncio
 async def test_what_a_killed_fetch_left_is_removed_once_its_group_is_gone(
-    hung_clone: HungClone, blackhole: int
+    hung_clone: HungClone,
+    blackhole: int,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
+    git_groups: list[git_cli._Group],
 ) -> None:
     """What a killed fetch left is removed once its group is gone.
 
@@ -1887,7 +1892,7 @@ async def test_what_a_killed_fetch_left_is_removed_once_its_group_is_gone(
     A .keep that is not a fetch's stays.
     """
     clone, point = hung_clone
-    url, _ = point(f"http://127.0.0.1:{blackhole}/{{marker}}.git")
+    url, marker = point(f"http://127.0.0.1:{blackhole}/{{marker}}.git")
     git_dir = clone / ".git"
     pack_dir = git_dir / "objects" / "pack"
     pack_dir.mkdir(parents=True, exist_ok=True)
@@ -1915,8 +1920,10 @@ async def test_what_a_killed_fetch_left_is_removed_once_its_group_is_gone(
     kept = pack_dir / "pack-3333.keep"
     kept.write_text("keep this one\n")
 
-    with pytest.raises(GitCliTimeoutError):
-        await _fetch(clone, _source(url), op_timeout=_TIMEOUT)
+    await _stopped_at_its_timeout(
+        _fetch(clone, _source(url), op_timeout=_AN_HOUR),
+        lambda: processes_with(marker) and git_groups,
+    )
 
     assert [p for p in left if p.exists()] == []
     assert [k for k in fetch_keeps if k.exists()] == []
@@ -1954,14 +1961,18 @@ async def test_a_cancelled_fetch_still_stops_git_and_waits_for_it(
 
 @pytest.mark.asyncio
 async def test_a_timed_out_clone_leaves_nothing_behind(
-    tmp_path: Path, blackhole: int, processes_with: Callable[[str], list[tuple[int, int, str]]]
+    tmp_path: Path,
+    blackhole: int,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
+    git_groups: list[git_cli._Group],
 ) -> None:
     marker = f"hung-{uuid.uuid4().hex}"
     url = f"http://127.0.0.1:{blackhole}/{marker}.git"
     dest = tmp_path / "clones" / "source"
 
-    with pytest.raises(GitCliTimeoutError):
-        await _clone(url, dest, op_timeout=_TIMEOUT)
+    await _stopped_at_its_timeout(
+        _clone(url, dest, op_timeout=_AN_HOUR), lambda: processes_with(marker) and git_groups
+    )
 
     assert not dest.exists()
     assert [p.name for p in dest.parent.iterdir()] == [".source.lock"]
@@ -2014,6 +2025,16 @@ async def test_a_member_that_outlives_sigkill_keeps_the_clone_until_it_exits(
     stale = clone / ".git" / "packed-refs.lock"
     stale.write_text("x")
     gone = _Gone()
+    waits_for_good = asyncio.Event()
+
+    class _Watched(git_cli._Group):
+        @override
+        async def wait(self, timeout: float | None) -> bool:
+            if timeout is None:
+                waits_for_good.set()
+            return await super().wait(timeout)
+
+    monkeypatch.setattr(git_cli, "_Group", _Watched)
 
     try:
         await _stopped_at_its_timeout(
@@ -2022,8 +2043,9 @@ async def test_a_member_that_outlives_sigkill_keeps_the_clone_until_it_exits(
 
         with pytest.raises(git_cli.GitCliBusyError):
             await _fetch(clone, _source(git_origin.url))
-        # The op's own task still waits for it: nothing is under way.
-        assert not await git_cli.wait_for_background_ops(0.2)
+        # The op's own task waits for it with no limit, and is still under way.
+        await asyncio.wait_for(waits_for_good.wait(), 30)
+        assert not await git_cli.wait_for_background_ops(0)
         assert gone.calls == []
         assert stale.exists()
     finally:
@@ -2037,11 +2059,13 @@ async def test_a_member_that_outlives_sigkill_keeps_the_clone_until_it_exits(
 @pytest.mark.parametrize("where", ["live_members", "kill_grace_seconds"])
 @pytest.mark.asyncio
 async def test_a_stop_that_fails_still_kills_git_and_finishes_the_op(
+    *,
     where: str,
     hung_clone: HungClone,
     blackhole: int,
     monkeypatch: pytest.MonkeyPatch,
     processes_with: Callable[[str], list[tuple[int, int, str]]],
+    git_groups: list[git_cli._Group],
 ) -> None:
     """A stop that fails still kills git's group and finishes the op.
 
@@ -2062,9 +2086,10 @@ async def test_a_stop_that_fails_still_kills_git_and_finishes_the_op(
     url, marker = point(f"http://127.0.0.1:{blackhole}/{{marker}}.git")
     gone = _Gone()
 
-    with pytest.raises(GitCliTimeoutError):
-        async with asyncio.timeout(30):
-            await _fetch(clone, _source(url), op_timeout=_TIMEOUT, on_gone=gone)
+    await _stopped_at_its_timeout(
+        _fetch(clone, _source(url), op_timeout=_AN_HOUR, on_gone=gone),
+        lambda: processes_with(marker) and git_groups,
+    )
 
     await gone.wait()
     assert gone.calls == [False]
@@ -2400,6 +2425,7 @@ async def test_a_hundred_timeouts_leave_the_process_and_descriptor_counts_flat(
     def _children() -> int:
         return sum(1 for _, ppid, _, _ in process_table() if ppid == os.getpid())
 
+    # Real time on purpose: a hundred real stops of git, wherever it got to in 50 ms.
     async def _time_out() -> None:
         with pytest.raises(GitCliTimeoutError):
             await _fetch(clone, _source(url), op_timeout=0.05)

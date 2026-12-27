@@ -334,15 +334,6 @@ class Fleet:
         found = [line for line in logs.splitlines() if text in line]
         assert not found, f"{service} logged {text!r}:\n" + "\n".join(found)
 
-    def assert_not_logged_for(self, service: str, text: str, seconds: float) -> None:
-        """Fail as soon as any replica of ``service`` logs ``text``, until ``seconds`` pass."""
-        deadline = time.monotonic() + seconds
-        while True:
-            self.assert_not_logged(service, text)
-            if time.monotonic() >= deadline:
-                return
-            time.sleep(1)
-
     def server_lines(self, text: str) -> int:
         """How many lines with ``text`` the servers logged."""
         logs = self.compose.logs("opal_server")
@@ -573,17 +564,19 @@ class Gitea:
             "--admin",
             "--must-change-password=false",
         )
-        for _ in range(10):
+
+        def created() -> bool:
             try:
                 self._compose(*command)
             except RuntimeError as error:
                 if "database is locked" not in str(error):
                     raise
-            else:
-                return
-            time.sleep(2)
-        msg = "could not create the Gitea admin user: database locked"
-        raise RuntimeError(msg)
+                return False
+            return True
+
+        if not wait_until(created, timeout=60, interval=2):
+            msg = "could not create the Gitea admin user: its database stayed locked for 60 s"
+            raise RuntimeError(msg)
 
     def create_policy_repo(self, home: Path, branch: str) -> PolicyRepo:
         """Create the policy repo from ``opal-tests-policy-repo-main``.

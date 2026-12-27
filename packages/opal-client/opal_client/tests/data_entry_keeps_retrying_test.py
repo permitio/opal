@@ -60,7 +60,7 @@ USERS = "https://data.example/users"
 OTHER_USERS = "https://data.example/other-users"
 ALICE = "https://data.example/alice"
 LOG = "https://data.example/log"
-STUCK = 10
+STUCK = 30
 TEN_MINUTES = 600
 
 

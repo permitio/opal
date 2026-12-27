@@ -242,11 +242,12 @@ async def test_a_server_without_a_policy_repository_keeps_its_leader(
     with capture_records() as logs:
         leading = asyncio.create_task(server.start_server_background_tasks())
         waiting = asyncio.create_task(keepalive.waited_for.wait())
-        await asyncio.wait({leading, waiting}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
+        async with asyncio.timeout(30):
+            await asyncio.wait({leading, waiting}, return_when=asyncio.FIRST_COMPLETED)
         waiting.cancel()
         led = not leading.done()
         keepalive.done.set()
-        await asyncio.wait_for(leading, timeout=10)
+        await asyncio.wait_for(leading, timeout=30)
 
     assert led
     assert stopped == []

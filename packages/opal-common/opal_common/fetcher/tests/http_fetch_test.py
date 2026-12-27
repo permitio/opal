@@ -9,6 +9,7 @@ import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi_websocket_rpc import RpcMethodsBase, WebsocketRPCEndpoint
 from fastapi_websocket_rpc.schemas import RpcResponse
+from opal_common.config import opal_common_config
 from opal_common.fetcher import FetchingEngine
 from opal_common.fetcher.providers.fastapi_rpc_fetch_provider import (
     FastApiRpcFetchConfig,
@@ -35,6 +36,15 @@ RPC_ROUTE = "/rpc"
 RPC_URL = f"ws://localhost:{PORT}{RPC_ROUTE}"
 RPC_DATA_PREFIX = "I AM DATA - HEAR ME ROAR"
 RPC_SUFFIX = " - Magic!"
+# The engine's and the HTTP provider's time limits, and each wait for a fetch: only a fetch that
+# never ends runs out of them.
+GUARD_SECONDS = 30
+
+
+@pytest.fixture(autouse=True)
+def http_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The HTTP provider's time limit, which is 5 seconds by default."""
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_TIMEOUT", GUARD_SECONDS)
 
 
 async def check_token_header(x_token: str = Header(None)) -> None:
@@ -101,14 +111,14 @@ async def test_http_get(
 ) -> None:
     """A queued URL is fetched, with its config's headers, and the callback gets the data."""
     got_data_event = asyncio.Event()
-    async with FetchingEngine() as engine:
+    async with FetchingEngine(callback_timeout=GUARD_SECONDS) as engine:
 
         async def callback(data: dict[str, str]) -> None:
             assert data[DATA_KEY] == expected
             got_data_event.set()
 
         await engine.queue_url(f"{BASE_URL}{route}", callback, config)
-        await asyncio.wait_for(got_data_event.wait(), 5)
+        await asyncio.wait_for(got_data_event.wait(), GUARD_SECONDS)
         assert got_data_event.is_set()
 
 
@@ -116,7 +126,7 @@ async def test_http_get(
 @pytest.mark.usefixtures("server")
 async def test_simple_http_get_with_wait() -> None:
     """Simple http get - with 'queue_url_and_wait'."""
-    async with FetchingEngine() as engine:
+    async with FetchingEngine(callback_timeout=GUARD_SECONDS) as engine:
         data = await engine.handle_url(f"{BASE_URL}{DATA_ROUTE}")
         assert data[DATA_KEY] == DATA_VALUE
 
@@ -144,7 +154,7 @@ async def test_a_subclass_can_keep_its_own_data_under_a_plain_name(name: str) ->
 async def test_simple_rpc_fetch() -> None:
     """A queued RPC fetch event calls the method with its arguments, and the callback gets it."""
     got_data_event = asyncio.Event()
-    async with FetchingEngine() as engine:
+    async with FetchingEngine(callback_timeout=GUARD_SECONDS) as engine:
         engine.register.register_fetcher(FastApiRpcFetchProvider.__name__, FastApiRpcFetchProvider)
         fetch_event = FastApiRpcFetchEvent(
             url=RPC_URL,
@@ -158,5 +168,5 @@ async def test_simple_rpc_fetch() -> None:
             got_data_event.set()
 
         await engine.queue_fetch_event(fetch_event, callback)
-        await asyncio.wait_for(got_data_event.wait(), 5)
+        await asyncio.wait_for(got_data_event.wait(), GUARD_SECONDS)
         assert got_data_event.is_set()

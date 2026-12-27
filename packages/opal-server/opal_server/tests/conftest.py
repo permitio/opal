@@ -471,8 +471,9 @@ class GitHttpServer(ThreadingHTTPServer):
     this many bytes of a pack (the answer to a fetch request), then hold
     the connection open until the server closes. The answer's
     Content-Length is the whole pack's, so the client waits for the rest.
-    ``delay``: hold the answer
-    to a fetch request this many seconds, then send it whole. ``error``: answer every
+    ``hold``: hold the answer
+    to a fetch request until this event is set, then send it whole;
+    ``held`` counts the answers held so far. ``error``: answer every
     request (once authorized) with a git ``ERR`` packet carrying this
     message, which git prints as a remote error. Every request's headers
     are kept in ``requests``, and its scheme (http or https) at the same
@@ -490,7 +491,8 @@ class GitHttpServer(ThreadingHTTPServer):
         self.tls: ssl.SSLContext | None = None
         self.authorization: str | None = None
         self.stall_after: int | None = None
-        self.delay: float | None = None
+        self.hold: threading.Event | None = None
+        self.held = 0
         self.error: str | None = None
         self.stalled = threading.Event()
         self.release = threading.Event()
@@ -517,6 +519,8 @@ class GitHttpServer(ThreadingHTTPServer):
 
     def close(self) -> None:
         self.release.set()
+        if self.hold is not None:
+            self.hold.set()
         self.shutdown()
         self.server_close()
 
@@ -559,8 +563,11 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
             b"command=fetch" in plain or b"want " in plain
         )
         stall = server.stall_after if asks_for_a_pack else None
-        if asks_for_a_pack and server.delay is not None and server.release.wait(server.delay):
-            return
+        if asks_for_a_pack and server.hold is not None:
+            server.held += 1
+            server.hold.wait()
+            if server.release.is_set():
+                return
         self.send_response(status)
         for key, value in headers:
             self.send_header(key, value)
@@ -958,7 +965,7 @@ class Sshd:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 30
         while True:
             if self._proc.poll() is not None:
                 assert self._proc.stderr is not None

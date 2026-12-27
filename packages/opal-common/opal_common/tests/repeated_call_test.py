@@ -4,35 +4,40 @@ import asyncio
 
 import pytest
 from opal_common.async_utils import repeated_call
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 
-INTERVAL = 0.05
+INTERVAL = 3600
+STUCK = 30
 
 
-async def _times_of_calls_that_fail(count: int) -> list[float]:
-    """The loop times of the first ``count`` calls of a function that always raises."""
-    times: list[float] = []
-    enough = asyncio.Event()
+async def _next_call(calls: asyncio.Queue[float]) -> float:
+    async with asyncio.timeout(STUCK):
+        return await calls.get()
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_fails_is_followed_by_the_pause_and_another_call() -> None:
+    clock = LoopClock()
+    calls: asyncio.Queue[float] = asyncio.Queue()
 
     async def fail() -> None:
-        times.append(asyncio.get_running_loop().time())
-        if len(times) == count:
-            enough.set()
+        calls.put_nowait(asyncio.get_running_loop().time())
         msg = "no data"
         raise ValueError(msg)
 
     task = asyncio.create_task(repeated_call(fail, INTERVAL))
     try:
-        await asyncio.wait_for(enough.wait(), timeout=5)
+        times = [await _next_call(calls)]
+        for _ in range(2):
+            clock.advance(INTERVAL / 2)
+            await loop_turns()
+            assert calls.empty()
+            clock.advance(INTERVAL / 2)
+            times.append(await _next_call(calls))
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-    return times
 
-
-@pytest.mark.asyncio
-async def test_a_call_that_fails_is_followed_by_the_pause_and_another_call() -> None:
-    first, second, third = await _times_of_calls_that_fail(3)
-
-    # The loop's clock can be a hair early on some platforms.
-    assert second - first >= INTERVAL * 0.9
-    assert third - second >= INTERVAL * 0.9
+    first, second, third = times
+    assert second - first >= INTERVAL
+    assert third - second >= INTERVAL

@@ -87,6 +87,8 @@ def test_offline_repo_does_not_block_healthy_scopes(opal: OpalServerClient) -> N
         # falls back to the "default" scope on a bad/missing repo, but this bed
         # never creates a "default" scope, so that fallback raises instead of
         # returning 200. The only way to get 200 is the healthy clone completing.
+        #
+        # Real time on purpose: the hung clones end only at git's own timeout, in the container.
         deadline = time.time() + 90
         served = False
         last = None

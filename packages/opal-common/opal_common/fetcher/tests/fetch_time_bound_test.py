@@ -82,7 +82,9 @@ async def test_a_quiet_engine_leaves_a_failed_fetch_to_its_caller_to_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     once = {"stop": stop_after_attempt(1), "reraise": True}
-    async with _engine(worker_count=1, retry_config=once, quiet=True) as engine:
+    async with _engine(
+        worker_count=1, callback_timeout=CALLBACK_TIMEOUT, retry_config=once, quiet=True
+    ) as engine:
         with (
             caplog.at_level(logging.INFO, logger="opal.fetcher"),
             pytest.raises(LookupError, match="no table named t1"),
@@ -264,7 +266,10 @@ async def test_an_rpc_fetch_stops_after_the_events_attempts() -> None:
         failed.set()
 
     retry = {"stop": stop_after_attempt(2), "wait": wait_none(), "reraise": True}
-    async with _engine(worker_count=1, retry_config=retry) as engine:
+    # The callback timeout's TimeoutError is an OSError too: it must not end the fetch first.
+    async with _engine(
+        worker_count=1, callback_timeout=CALLBACK_TIMEOUT, retry_config=retry
+    ) as engine:
         engine.register_failure_handler(on_failure)
 
         async def ignore(_result: object) -> None:

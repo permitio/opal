@@ -302,7 +302,7 @@ async def test_a_configured_cap_bounds_the_delay(
 
 @pytest.mark.asyncio
 async def test_without_a_cap_the_delay_keeps_doubling(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
     """Mutation: apply some hidden ceiling when no cap is configured.
 
@@ -313,9 +313,8 @@ async def test_without_a_cap_the_delay_keeps_doubling(
     _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
 
     for _ in range(20):
-        before = time.monotonic()
         await fetcher.fetch_and_notify_on_changes()
-    delay = GitPolicyFetcher.source_backoff[fetcher._source_id].next_attempt_at - before
+    delay = GitPolicyFetcher.source_backoff[fetcher._source_id].next_attempt_at - clock.now
 
     assert delay == pytest.approx(_BASE * 2**19, rel=1e-6)  # ~364 days at 60s
 

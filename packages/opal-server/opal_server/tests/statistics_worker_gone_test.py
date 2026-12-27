@@ -47,6 +47,7 @@ from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
 from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import statistics
 from opal_server.backbone import POSTGRES_NOTIFY_MAX_BYTES
 from opal_server.config import opal_server_config
@@ -66,7 +67,7 @@ KEEPALIVE = opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL
 STATE_SYNC = opal_server_config.STATISTICS_STATE_SYNC_CHANNEL
 TIMEOUT_S = 20.0
 BOTH = {"kit-one": 1, "kit-two": 1}
-SETTLE_S = 5  # only ends a wait for messages that never arrive
+SETTLE_S = 30  # only ends a wait for messages that never arrive
 # What the statistics handlers are handed with a message; they do not read it.
 ADDED = Subscription(id="add-client", subscriber_id="this-worker", topic=ADD_CLIENT)
 KEEPALIVES = Subscription(id="keepalives", subscriber_id="this-worker", topic=KEEPALIVE)
@@ -224,9 +225,21 @@ def _channels(stats: OpalStatistics) -> set[str]:
     return {record.rpc_id for records in stats.state.clients.values() for record in records}
 
 
+class _FirstRoundOnly(OpalStatistics):
+    """The statistics of a worker whose keepalive task runs its first round, and no other.
+
+    The test runs the rounds after it: the task's next round would come half the
+    timeout later on the machine's clock, wherever the test had got to by then.
+    """
+
+    @override
+    async def _periodic_server_keepalive(self) -> None:
+        await self._keepalive_round()
+
+
 async def _started(backbone: _Backbone) -> _Worker:
     endpoint = _Endpoint(backbone)
-    stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
+    stats = _FirstRoundOnly(cast(PubSubEndpoint, endpoint))
     await stats.run()
     return _Worker(stats, endpoint)
 
@@ -325,7 +338,7 @@ async def test_a_worker_that_listens_long_after_its_app_was_made_keeps_the_recor
     """
     backbone = _Backbone()
     endpoint = _Endpoint(backbone)
-    worker = _Worker(OpalStatistics(cast(PubSubEndpoint, endpoint)), endpoint)
+    worker = _Worker(_FirstRoundOnly(cast(PubSubEndpoint, endpoint)), endpoint)
     clock.seconds += TIMEOUT_S + 5
     await worker.stats.run()
     await backbone.settled()
@@ -499,7 +512,9 @@ async def test_a_client_that_leaves_while_the_records_go_out_again_is_not_listed
     worker listed kit-gone, which had left, until it restarted.
     """
     monkeypatch.setattr(statistics, "uniform", lambda _low, high: high)
-    monkeypatch.setattr(statistics, "_RESEND_INTERVAL_SECONDS", 0.3)
+    pause = 3600.0  # ends only when the test moves the loop's clock past it
+    monkeypatch.setattr(statistics, "_RESEND_INTERVAL_SECONDS", pause)
+    loop_clock = LoopClock()
     backbone = _Backbone()
     one, two = await _started(backbone), await _started(backbone)
     try:
@@ -512,6 +527,7 @@ async def test_a_client_that_leaves_while_the_records_go_out_again_is_not_listed
         await two.keepalive_round()
         await until(lambda: "kit-stays" in two.listed())
         await one.stats.remove_client(gone, [])
+        loop_clock.advance(pause)
         await one.records_sent_again()
 
         assert two.listed() == {"kit-stays": 1}
@@ -693,7 +709,9 @@ async def test_a_worker_heard_again_while_the_records_go_out_gets_them_all_once_
     Mutation: not sending them once more, the records went out only once.
     """
     monkeypatch.setattr(statistics, "uniform", lambda _low, high: high)
-    monkeypatch.setattr(statistics, "_RESEND_INTERVAL_SECONDS", 0.2)
+    pause = 3600.0  # ends only when the test moves the loop's clock past it
+    monkeypatch.setattr(statistics, "_RESEND_INTERVAL_SECONDS", pause)
+    loop_clock = LoopClock()
     endpoint = TopicListPubSub()
     stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
     records = [_own_record(stats, number) for number in range(2)]
@@ -705,7 +723,11 @@ async def test_a_worker_heard_again_while_the_records_go_out_gets_them_all_once_
 
     await _keepalives(stats, "early")
     await until(lambda: endpoint.published)
-    await _keepalives(stats, "late")
+    await _keepalives(stats, "late")  # in the pause after the first record
+    loop_clock.advance(pause)
+    sending = stats._resend_task
+    await until(lambda: len(endpoint.published) > len(records) or sending is None or sending.done())
+    loop_clock.advance(pause)  # the pause of the records' second going out
     await _records_sent_again(stats)
 
     sent = [([ADD_CLIENT], record.model_dump()) for record in records]
@@ -923,6 +945,7 @@ async def test_a_worker_stopped_while_it_waits_to_send_its_records_again_sends_n
     """Mutation: without the sending cancelled, the record went out after the worker stopped."""
     monkeypatch.setattr(statistics, "uniform", lambda _low, high: high)
     monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", 0.2)
+    loop_clock = LoopClock()
     endpoint = TopicListPubSub()
     stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
     await stats._add_client(ADDED, _own_record(stats).model_dump())
@@ -933,7 +956,9 @@ async def test_a_worker_stopped_while_it_waits_to_send_its_records_again_sends_n
     await asyncio.sleep(0)
 
     await stats.stop()
-    await asyncio.sleep(0.3)
+    # Past the wait the records would have gone out after, had the sending gone on.
+    loop_clock.advance(statistics.MAX_TIME_TO_WAIT)
+    await loop_turns()
     await stats._publish_tasks.shutdown()
 
     assert stats._resend_task is None
@@ -1103,6 +1128,7 @@ async def test_on_the_library_broadcaster_each_worker_lists_every_client_after_a
     Mutation: without the records sent again when a dropped worker is heard
     again, each worker listed only its own client.
     """
+    # Real time: the library broadcaster's timers and the statistics' wall clock move together.
     monkeypatch.setattr(opal_server_config, "STATISTICS_SERVER_KEEPALIVE_TIMEOUT", 0.5)
     monkeypatch.setattr(statistics, "SLEEP_TIME_FOR_BROADCASTER_READER_TO_START", 0)
     monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", statistics.MIN_TIME_TO_WAIT)
@@ -1164,6 +1190,7 @@ async def test_on_the_library_broadcaster_a_worker_whose_broadcasts_failed_is_li
     Mutation: without the records sent again by a worker that a keepalive
     names, the other worker did not list kit-one.
     """
+    # Real time: the library broadcaster's timers and the statistics' wall clock move together.
     monkeypatch.setattr(opal_server_config, "STATISTICS_SERVER_KEEPALIVE_TIMEOUT", 0.5)
     monkeypatch.setattr(statistics, "SLEEP_TIME_FOR_BROADCASTER_READER_TO_START", 0)
     monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", statistics.MIN_TIME_TO_WAIT)

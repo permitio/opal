@@ -27,6 +27,7 @@ from typing import Any, Never
 import httpx
 import pygit2
 import pytest
+import tenacity
 from fastapi_websocket_pubsub import PubSubEndpoint
 from git import Repo
 from git.objects.commit import Commit
@@ -34,7 +35,7 @@ from opal_common.git_utils import clone_git
 from opal_common.git_utils.branch_tracker import BranchTracker
 from opal_common.git_utils.clone_git import CloneGit, GitStoppedError
 from opal_common.git_utils.process_group import live_members
-from opal_common.git_utils.repo_cloner import RepoClonePathFinder
+from opal_common.git_utils.repo_cloner import RepoClonePathFinder, RepoCloner
 from opal_common.retry_waits import FIRST_RETRY_WAIT_SECONDS
 from opal_common.sources.git_policy_source import GitPolicySource
 from opal_common.tests.log_capture import CapturedRecords, capture_records
@@ -47,7 +48,7 @@ from opal_server.policy.watcher.task import PolicyWatcherTask
 from opal_server.server import OpalServer
 from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import ManualClock, TimeWith
-from tenacity import stop_after_attempt, wait_fixed
+from tenacity import stop_after_attempt, wait_fixed, wait_none
 
 _AN_HOUR = 3600.0
 #: More than git needs to send the answer to a fetch in one go.
@@ -215,9 +216,11 @@ async def test_the_server_answers_while_a_fetch_hangs_and_the_next_poll_fetches_
     with capture_records() as logs:
         async with (
             httpx.AsyncClient(transport=transport, base_url="http://opal") as client,
-            _running(policy_repo, polling_interval=1),
+            _running(policy_repo, polling_interval=3600),
         ):
+            loop_clock = LoopClock()
             pushed = policy_repo.hang()
+            loop_clock.advance(_AN_HOUR)  # the next poll
             await _until(policy_repo.server.stalled.is_set)
             git = policy_repo.git_groups()
 
@@ -225,7 +228,10 @@ async def test_the_server_answers_while_a_fetch_hangs_and_the_next_poll_fetches_
 
             still_fetching = policy_repo.git_groups()
             policy_repo.recover()
+            checks = policy_repo.checks
             clock.now += _AN_HOUR
+            await _until(lambda: policy_repo.checks > checks)
+            loop_clock.advance(_AN_HOUR)  # the poll after the one that failed
             await _until(lambda: policy_repo.head() == pushed)
 
     assert answer.status_code == 200, answer.text
@@ -446,18 +452,19 @@ async def test_a_webhook_during_the_first_clone_waits_for_it(
 async def test_a_server_that_stops_during_git_takes_it_along(
     policy_repo: _PolicyRepo, during: str
 ) -> None:
-    """It stops within gunicorn's shutdown time (20 seconds), and the next one goes on."""
+    """It ends git at once, not at git's limit hours later, and the next one goes on."""
     pushed = policy_repo.hang() if during == "clone" else None
     with capture_records() as logs:
-        watcher = policy_repo.watcher(polling_interval=1)
+        watcher = policy_repo.watcher(polling_interval=3600)
         await watcher.start()
         if during == "fetch":
-            await _until(lambda: policy_repo.head() is not None)
+            await _until(lambda: policy_repo.checks == 1)
             pushed = policy_repo.hang()
+            LoopClock().advance(_AN_HOUR)  # the next poll
         await _until(policy_repo.server.stalled.is_set)
         git = policy_repo.git_groups()
 
-        async with asyncio.timeout(15):
+        async with asyncio.timeout(30):
             await watcher.stop()
 
     assert git
@@ -465,7 +472,7 @@ async def test_a_server_that_stops_during_git_takes_it_along(
     assert _errors(logs) == []
 
     policy_repo.recover()
-    async with _running(policy_repo, polling_interval=1):
+    async with _running(policy_repo):
         await _until(lambda: policy_repo.head() == pushed)
 
 
@@ -493,19 +500,21 @@ async def test_a_server_that_stops_between_two_tries_of_a_fetch_does_not_wait_fo
         policy_repo.server.error = "try again later"
         await _webhook(watcher)
         await _until(failed.is_set)
-        async with asyncio.timeout(15):
+        async with asyncio.timeout(30):
             await watcher.stop()
 
     assert policy_repo.git_groups() == set()
 
 
 _SERVER = """
-import asyncio, os
+import asyncio, os, sys
 from opal_common.sources.git_policy_source import GitPolicySource
 
 async def main():
-    source = GitPolicySource(os.environ["THE_URL"], os.environ["THE_CLONE"], polling_interval=1)
+    source = GitPolicySource(os.environ["THE_URL"], os.environ["THE_CLONE"])
     await source.run()
+    await asyncio.to_thread(sys.stdin.readline)
+    await source.check_for_changes()
     await asyncio.sleep(3600)
 
 asyncio.run(main())
@@ -513,15 +522,17 @@ asyncio.run(main())
 
 
 def _server_process(repo: _PolicyRepo) -> subprocess.Popen[bytes]:
-    """A process that clones ``repo`` and polls it, as the server's leader does.
+    """A process that clones ``repo``, as the server's leader does, and checks it again.
 
-    The URL is not in its command line, by which git_groups finds the gits.
+    It checks again once its stdin is closed. The URL is not in its command
+    line, by which git_groups finds the gits.
     """
     script = repo.base.parent / "server.py"
     script.write_text(_SERVER)
     return subprocess.Popen(
         [sys.executable, str(script)],
         env={**os.environ, "THE_URL": repo.url, "THE_CLONE": str(repo.clone)},
+        stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -535,22 +546,25 @@ async def test_a_server_that_is_killed_during_git_takes_it_along(
     """The next server makes the clone again, or fetches in the one that is there."""
     pushed = policy_repo.hang() if during == "clone" else None
     server = _server_process(policy_repo)
+    assert server.stdin is not None
     try:
         if during == "fetch":
             await _until((policy_repo.clone / "policy.rego").exists)
             pushed = policy_repo.hang()
+            server.stdin.close()
         await _until(policy_repo.server.stalled.is_set)
         git = policy_repo.git_groups()
     finally:
         server.kill()
         server.wait()
+        server.stdin.close()
 
     assert git
     await _until(lambda: not any(live_members(group) for group in git))
     assert (policy_repo.clone / ".git").exists() == (during == "fetch")
 
     policy_repo.recover()
-    async with _running(policy_repo, polling_interval=1):
+    async with _running(policy_repo):
         await _until(lambda: policy_repo.head() == pushed)
 
 
@@ -665,8 +679,12 @@ async def test_a_watcher_that_stopped_has_ended_the_git_it_kept_running(
 
 
 @pytest.mark.asyncio
-async def test_a_fetch_that_failed_after_a_webhook_is_made_again(policy_repo: _PolicyRepo) -> None:
+async def test_a_fetch_that_failed_after_a_webhook_is_made_again(
+    policy_repo: _PolicyRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Polling is off, and no other webhook comes."""
+    retries = {**BranchTracker.DEFAULT_RETRY_CONFIG, "wait": wait_none()}
+    monkeypatch.setattr(BranchTracker, "DEFAULT_RETRY_CONFIG", retries)
     first = policy_repo.origin_head
     async with _running(policy_repo) as watcher:
         clock = LoopClock()
@@ -713,9 +731,10 @@ async def test_an_update_that_a_stop_left_untold_is_told_by_the_next_server(
 
 @pytest.mark.asyncio
 async def test_a_first_clone_that_hangs_is_stopped_and_made_again(
-    policy_repo: _PolicyRepo, clock: ManualClock
+    policy_repo: _PolicyRepo, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each try has 5 times a fetch's limit, while OPAL_POLICY_REPO_CLONE_TIMEOUT is unset."""
+    monkeypatch.setattr(RepoCloner, "DEFAULT_RETRY_CONFIG", {"wait": wait_none()})
     pushed = policy_repo.hang()
     with capture_records() as logs:
         async with policy_repo.watcher():
@@ -732,14 +751,18 @@ async def test_a_first_clone_that_hangs_is_stopped_and_made_again(
 
 @pytest.mark.asyncio
 async def test_a_first_clone_past_the_clone_timeout_stops_the_server(
-    policy_repo: _PolicyRepo, monkeypatch: pytest.MonkeyPatch
+    policy_repo: _PolicyRepo, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
     """The limit ends a clone that hangs, where nothing but its retries had one."""
-    monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_TIMEOUT", 2.0)
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_TIMEOUT", _AN_HOUR)
+    # The retries' clock: no try starts once the limit is over.
+    monkeypatch.setattr(tenacity, "time", TimeWith(clock))
     policy_repo.hang()
 
     with capture_records() as logs:
         async with policy_repo.watcher() as watcher:
+            await _until(policy_repo.server.stalled.is_set)
+            clock.now += _AN_HOUR
             async with asyncio.timeout(30):
                 await watcher.wait_until_should_stop()
 

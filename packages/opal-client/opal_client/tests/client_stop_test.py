@@ -135,9 +135,8 @@ async def test_a_stop_before_the_updaters_start_keeps_them_from_starting(
 
         await client.stop_client_background_tasks()
         store.release.set()
-        await asyncio.wait({starting}, timeout=1)  # it ends at once, or runs the updaters
+        await asyncio.wait({starting})
 
-    assert starting.done()
     assert not store.probes
     assert _runs_nothing(client)
 
@@ -212,17 +211,27 @@ async def receiver() -> AsyncIterator[tuple[str, list[dict[str, Any]]]]:
 @pytest.mark.parametrize("kind", [PolicyUpdater, DataUpdater])
 @pytest.mark.asyncio
 async def test_a_stop_waits_for_the_reports_that_are_sent(
-    kind: type[PolicyUpdater | DataUpdater], receiver: tuple[str, list[dict[str, Any]]]
+    kind: type[PolicyUpdater | DataUpdater],
+    receiver: tuple[str, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     url, reports = receiver
     updater = _updater(kind, CallbacksRegister([url]))
-    preparing, release = asyncio.Event(), asyncio.Event()
+    preparing, release, shutting_down = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def user_data(_report: DataUpdateReport) -> dict[str, Any]:
         preparing.set()
         await release.wait()
         return {}
 
+    shutdown = updater._tasks.shutdown
+
+    async def shutdown_seen(*, force: bool = False) -> None:
+        shutting_down.set()
+        await shutdown(force=force)
+
+    monkeypatch.setattr(updater._tasks, "shutdown", shutdown_seen)
+    monkeypatch.setattr("opal_client.data.updater._STOP_SECONDS", 3600)
     updater.callbacks_reporter.set_user_data_handler(user_data)
     await updater.callbacks_reporter.start()
     updater._tasks.add_task(
@@ -233,7 +242,7 @@ async def test_a_stop_waits_for_the_reports_that_are_sent(
     async with asyncio.timeout(STUCK):
         await preparing.wait()
         stop = asyncio.create_task(updater.stop())
-        await asyncio.wait({stop}, timeout=0.3)  # enough to get to the wait for the report
+        await shutting_down.wait()
         release.set()
         await stop
 

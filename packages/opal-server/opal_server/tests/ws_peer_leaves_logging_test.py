@@ -121,9 +121,9 @@ async def test_a_client_that_leaves_ends_the_route_without_an_error(
 
     with capture_records() as logs:
         serving = asyncio.create_task(app(_scope(), client.receive, client.send))
-        await asyncio.wait_for(client.accepted.wait(), 5)
+        await asyncio.wait_for(client.accepted.wait(), 30)
         client.leave()
-        await asyncio.wait_for(serving, 5)
+        await asyncio.wait_for(serving, 30)
 
     assert _errors(logs, library_logs) == []
     assert pubsub.endpoint.endpoint.manager.active_connections == []
@@ -137,7 +137,7 @@ async def test_a_client_gone_during_the_handshake_is_one_debug_line(
     client = _Uvicorn(gone=True)
 
     with capture_records() as logs:
-        await asyncio.wait_for(app(_scope(), client.receive, client.send), 5)
+        await asyncio.wait_for(app(_scope(), client.receive, client.send), 30)
 
     assert _errors(logs, library_logs) == []
     [line] = starting_with(logs.emitted, _HANDSHAKE_LEFT)
@@ -155,7 +155,7 @@ async def test_a_client_with_no_token_is_still_refused_before_the_handshake() ->
     pubsub, app = _serve(_KeysButNoToken())
     client = _Uvicorn()
 
-    await asyncio.wait_for(app(_scope(), client.receive, client.send), 5)
+    await asyncio.wait_for(app(_scope(), client.receive, client.send), 30)
 
     assert client.sent == [{"type": "websocket.close", "code": 1000, "reason": ""}]
     assert pubsub.endpoint.endpoint.manager.active_connections == []

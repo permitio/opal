@@ -4,7 +4,9 @@ Its process group, its limit, its stop, and what is left in the clone after one.
 """
 
 import asyncio
+import math
 import os
+import subprocess
 import time
 import tracemalloc
 from collections.abc import Callable, Generator
@@ -17,10 +19,22 @@ import pytest
 from git import GitCommandError, GitError
 from opal_common.git_utils import clone_git
 from opal_common.git_utils.clone_git import CloneGit, GitTimeoutError
-from opal_common.git_utils.process_group import live_members
+from opal_common.git_utils.process_group import _STDERR_TAIL_BYTES, live_members
 from opal_common.tests.log_capture import capture_records
+from opal_common.tests.loop_clock import loop_turns
 
 _SETTING = "OPAL_A_TIMEOUT"
+_AN_HOUR = 3600
+
+
+class _StillClock:
+    """``time`` for clone_git, whose ``monotonic`` stands still until the test sets ``now``."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
 
 
 async def _until(condition: Callable[[], object]) -> None:
@@ -130,14 +144,20 @@ def _little_memory() -> Generator[None]:
 
 @pytest.mark.asyncio
 async def test_a_git_past_its_limit_is_stopped_with_the_processes_it_started(
-    fake_git: _FakeGit, clone: Path
+    fake_git: _FakeGit, clone: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    fake_git.runs("/bin/sleep 300 &\nwait")
+    clock = _StillClock()
+    monkeypatch.setattr(clone_git, "time", clock)
+    ready = tmp_path / "ready"
+    fake_git.runs(f'/bin/sleep 300 &\n: > "{ready}"\nwait')
     git = CloneGit(clone)
+    fetch = asyncio.create_task(git.in_thread(_fetch(git, timeout=_AN_HOUR)))
+    await _until(ready.exists)
 
+    clock.now = math.inf  # past the limit, also if the thread reads the clock first only now
     async with asyncio.timeout(30):
-        with pytest.raises(GitTimeoutError, match=f"fetch .* 1 seconds .* {_SETTING}"):
-            await git.in_thread(_fetch(git, timeout=1))
+        with pytest.raises(GitTimeoutError, match=f"fetch .* {_AN_HOUR} seconds .* {_SETTING}"):
+            await fetch
 
     group = fake_git.group
     assert group is not None
@@ -233,25 +253,42 @@ async def test_however_much_the_remote_writes_the_error_holds_the_end_of_it(
 
 @pytest.mark.asyncio
 async def test_the_error_holds_no_part_of_a_line_that_is_cut(
-    fake_git: _FakeGit, clone: Path
+    fake_git: _FakeGit, clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Redaction finds a URL's credentials by the whole URL."""
+    """Redaction finds a URL's credentials by the whole URL.
+
+    The line's start fills what is kept of git's stderr; its end comes in a later read.
+    """
+    start_read = tmp_path / "start-read"
+    wait_for_end = clone_git.wait_for_end
+
+    def reading(proc: subprocess.Popen[bytes], timeout: float, stderr: bytearray) -> bool:
+        ended = wait_for_end(proc, timeout, stderr)
+        if len(stderr) == _STDERR_TAIL_BYTES:
+            start_read.touch()
+        return ended
+
+    monkeypatch.setattr(clone_git, "wait_for_end", reading)
     fake_git.runs(
-        "head -c 20000 /dev/zero | tr '\\0' 'x' >&2\n/bin/sleep 0.2\n"
+        f"head -c {_STDERR_TAIL_BYTES} /dev/zero | tr '\\0' 'x' >&2\n"
+        f'while [ ! -e "{start_read}" ]; do /bin/sleep 0.01; done\n'
         "echo 'the-end-of-the-line' >&2\necho 'fatal: no such branch' >&2\nexit 128"
     )
     git = CloneGit(clone)
 
-    with pytest.raises(GitCommandError, match="no such branch") as failed:
-        await git.in_thread(_fetch(git))
+    async with asyncio.timeout(30):
+        with pytest.raises(GitCommandError, match="no such branch") as failed:
+            await git.in_thread(_fetch(git))
 
     assert "the-end-of-the-line" not in str(failed.value)
 
 
 @pytest.mark.asyncio
 async def test_a_git_that_is_stopped_while_the_remote_writes_takes_no_memory(
-    fake_git: _FakeGit, clone: Path, tmp_path: Path
+    fake_git: _FakeGit, clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # A guard: no SIGKILL cuts git short before it has written all of it.
+    monkeypatch.setattr(clone_git, "_TERM_GRACE_SECONDS", 30.0)
     ready = tmp_path / "ready"
     fake_git.runs(
         f'trap "{_THE_REMOTE_TALKS}; exit 1" TERM\n: > "{ready}"\nwhile :; do /bin/sleep 0.05; done'
@@ -288,12 +325,14 @@ async def test_a_process_that_outlives_the_git_that_started_it_is_killed(
 
 @pytest.mark.asyncio
 async def test_a_cancelled_caller_ends_once_its_git_is_gone(
-    fake_git: _FakeGit, clone: Path, tmp_path: Path
+    fake_git: _FakeGit, clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The clone is in use until then, also when the caller is cancelled again meanwhile.
 
     git here takes the SIGTERM, and ends only once the test lets it.
     """
+    # A guard: no SIGKILL ends git before the test lets it.
+    monkeypatch.setattr(clone_git, "_TERM_GRACE_SECONDS", 30.0)
     told, release = tmp_path / "told", tmp_path / "release"
     fake_git.runs(
         f'trap \': > "{told}"\' TERM\nwhile [ ! -e "{release}" ]; do /bin/sleep 0.05; done'
@@ -305,7 +344,7 @@ async def test_a_cancelled_caller_ends_once_its_git_is_gone(
     fetch.cancel()
     await _until(told.exists)
     fetch.cancel()
-    await asyncio.wait({fetch}, timeout=0.1)
+    await loop_turns()  # a second cancel that ended the caller would have by now
     ended_before_its_git = fetch.done()
     release.touch()
     async with asyncio.timeout(30):

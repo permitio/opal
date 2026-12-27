@@ -53,7 +53,7 @@ def _opa_protects_packages() -> bool:
     if OPA_BINARY is None:
         return False
     version = subprocess.run(
-        [OPA_BINARY, "version"], capture_output=True, text=True, timeout=10, check=True
+        [OPA_BINARY, "version"], capture_output=True, text=True, timeout=30, check=True
     )
     found = re.search(r"^Version: (\d+)\.(\d+)\.(\d+)", version.stdout, re.MULTILINE)
     return found is not None and tuple(int(part) for part in found.groups()) >= (1, 23, 3)

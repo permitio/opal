@@ -36,7 +36,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 AUTHOR = git.Actor("test", "test@example.com")
 # Reached only when the code under test is wrong.
-_GIVE_UP_SECONDS = 10
+_GIVE_UP_SECONDS = 30
 
 
 def _commit(repo: git.Repo, relpath: str, contents: str) -> str:

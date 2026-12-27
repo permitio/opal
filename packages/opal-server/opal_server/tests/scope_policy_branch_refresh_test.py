@@ -1185,7 +1185,7 @@ async def test_a_held_request_is_served_exactly_its_own_branch(
     (the scope ref, or the clone's checked-out branch) fails the content or
     hash assertions.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 20.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 30.0)
     origin, url = _shared_bed(tmp_path)
     main_head = origin.head.commit.hexsha
     warm = _git_scope("warm", url, "main")
@@ -1478,7 +1478,7 @@ async def test_a_pod_without_the_clone_requests_a_sync_and_is_served(
     Mutation: answering NoSuchPathError at once (as before) returns the 503
     with no sync requested.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 20.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 30.0)
     origin, url = _shared_bed(tmp_path)
     scopes = FakeScopeRepository([_git_scope("moved", url, "main")])
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)

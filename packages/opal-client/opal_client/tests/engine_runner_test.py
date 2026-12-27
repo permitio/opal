@@ -2,12 +2,12 @@ import asyncio
 import contextlib
 import json
 import os
+import select
 import signal
-import time
 from collections.abc import Callable, Generator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from aiohttp import web
@@ -21,13 +21,17 @@ from opal_client.engine.options import (
     OpaServerOptions,
 )
 from opal_client.engine.runner import CedarRunner, OpaRunner, PolicyEngineRunner
+from opal_client.policy.options import ConnRetryOptions
 from opal_common.tests.keyless_start import free_port
 from opal_common.tests.log_capture import (
     CapturedRecords,
     capture_records,
     starting_with,
 )
+from opal_common.tests.loop_clock import LoopClock
 from tenacity import RetryError, stop_after_attempt
+
+_AN_HOUR = 3600
 
 
 @pytest.mark.parametrize(
@@ -98,6 +102,10 @@ def _engine(
     script.write_text(f"#!/bin/sh\n{command}\n")
     script.chmod(0o700)
     monkeypatch.setattr(opal_client_config, "INLINE_OPA_EXEC_PATH", str(script))
+    # However slow the machine: every run that ends by itself is short, and a stop waits for
+    # the engine's output and end until the test moves the loop's clock on.
+    monkeypatch.setattr("opal_client.engine.runner._LONGEST_RESTART_WAIT_SECONDS", _AN_HOUR)
+    monkeypatch.setattr("opal_client.engine.runner._LONGEST_STOP_SECONDS", _AN_HOUR)
     return OpaRunner(options=OpaServerOptions(), piped_logs_format=logs_format)
 
 
@@ -117,7 +125,7 @@ async def test_an_engine_that_ends_before_it_is_healthy_logs_one_line(
     with capture_records() as records:
         with pytest.raises(RetryError):
             await run_once(runner)
-        await asyncio.wait_for(asyncio.gather(*runner._background_tasks), timeout=10)
+        await asyncio.wait_for(asyncio.gather(*runner._background_tasks), timeout=30)
 
     [failure] = starting_with(records.deployed, "Engine failed health check")
     assert failure["message"] == "Engine failed health check: it ended before it was healthy"
@@ -149,7 +157,7 @@ async def test_an_engine_that_is_slow_to_start_is_checked_until_it_is_healthy(
     runner.register_process_initial_start_callbacks([dependent_tasks])
 
     with capture_records() as records:
-        async with asyncio.timeout(10), runner:
+        async with asyncio.timeout(30), runner:
             await started.wait()
 
     [late] = [record for record in records.deployed if record["level"].name == "ERROR"]
@@ -174,6 +182,10 @@ async def test_the_error_for_an_engine_that_is_not_healthy_says_why(
         opal_client_config, "INLINE_CEDAR_EXEC_PATH", opal_client_config.INLINE_OPA_EXEC_PATH
     )
     monkeypatch.setattr("opal_client.engine.runner._HEALTH_CHECKS_BEFORE_ERROR", 1)
+    # the check's answer, not its time limit, says why
+    monkeypatch.setattr(
+        opal_client_config, "POLICY_STORE_CONN_RETRY", ConnRetryOptions(wait_time=_AN_HOUR)
+    )
 
     async def answer(_request: web.Request) -> web.Response:
         return web.Response(status=200 if status is None else status)
@@ -210,7 +222,7 @@ def _starts(tmp_path: Path) -> int:
 
 
 async def _wait_for(condition: Callable[[], bool]) -> None:
-    async with asyncio.timeout(20):
+    async with asyncio.timeout(30):
         while not condition():  # noqa: ASYNC110  # a process that starts or ends sets no event
             await asyncio.sleep(0.01)
 
@@ -237,12 +249,16 @@ async def test_the_stop_just_after_the_engine_ended_leaves_no_task(
 ) -> None:
     runner = _engine(tmp_path, monkeypatch, command)
     _never_healthy(runner, monkeypatch)
+    # However slow the machine: the output of this engine, which no other process holds, is
+    # read to its end, and no engine starts again before the stop, so none gets a SIGTERM.
+    monkeypatch.setattr("opal_client.engine.runner._LAST_OUTPUT_SECONDS", _AN_HOUR)
+    _RestartWaits(monkeypatch)
     tasks = asyncio.all_tasks()
     runner.start()
     await _wait_for(lambda: runner._process is not None and runner._process.returncode is not None)
     signalled = _stopped_groups(monkeypatch)
 
-    await runner.stop()
+    await asyncio.wait_for(runner.stop(), timeout=30)
 
     assert signalled == []
     assert asyncio.all_tasks() == tasks
@@ -273,7 +289,7 @@ async def test_an_engine_that_fails_when_it_is_stopped_is_not_started_again(
 
 
 @contextlib.contextmanager
-def _engine_processes(tmp_path: Path) -> Generator[Callable[[], bool]]:
+def _engine_processes(tmp_path: Path) -> Generator[Callable[..., bool]]:
     """Whether a process runs of an engine whose script opens the pipe ``alive`` first.
 
     Each process that the script starts holds the pipe open too.
@@ -281,7 +297,9 @@ def _engine_processes(tmp_path: Path) -> Generator[Callable[[], bool]]:
     os.mkfifo(tmp_path / "alive")
     reader = os.open(tmp_path / "alive", os.O_RDONLY | os.O_NONBLOCK)
 
-    def run() -> bool:
+    def run(wait: float = 0) -> bool:
+        """Whether one runs, after waiting up to ``wait`` seconds for none to."""
+        select.select([reader], [], [], wait)
         try:
             return os.read(reader, 1) != b""
         except BlockingIOError:
@@ -298,29 +316,37 @@ _IGNORE_SIGTERM = "trap '' TERM; echo >> {dir}/ready; while :; do sleep 0.1; don
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("command", "limit", "code"),
+    ("command", "code"),
     [
-        ("trap 'sleep 1.5; exit 3' TERM; echo >> {dir}/ready; while :; do sleep 0.1; done", 60, 3),
-        (_IGNORE_SIGTERM, 0.1, -9),
+        ("trap 'sleep 1.5; exit 3' TERM; echo >> {dir}/ready; while :; do sleep 0.1; done", 3),
+        (_IGNORE_SIGTERM, -9),
         # a start script that ends at once, and what it runs does not
-        (f"({_IGNORE_SIGTERM}) & wait", 0.1, -15),
-        (f"({_IGNORE_SIGTERM}) >/dev/null 2>&1 & wait", 0.1, -15),
+        (f"({_IGNORE_SIGTERM}) & wait", -15),
+        (f"({_IGNORE_SIGTERM}) >/dev/null 2>&1 & wait", -15),
     ],
     ids=["slow", "ignores", "child-ignores", "silent-child-ignores"],
 )
 async def test_no_process_of_the_engine_runs_once_the_runner_is_stopped(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, limit: float, code: int
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, code: int
 ) -> None:
-    monkeypatch.setattr("opal_client.engine.runner._LONGEST_STOP_SECONDS", limit)
     script = f"exec 3> {tmp_path}/alive\n{command.format(dir=tmp_path)}"
     runner = _engine(tmp_path, monkeypatch, script)
     _never_healthy(runner, monkeypatch)
+    clock = LoopClock()
 
     with _engine_processes(tmp_path) as engine_runs, capture_records() as records:
         runner.start()
         await _wait_for((tmp_path / "ready").exists)
         assert engine_runs()
-        await runner.stop()
+        stopping = asyncio.create_task(runner.stop())
+        await _wait_for(lambda: ("INFO", "Stopping policy engine") in _lines(records, "Stopping"))
+        if code == -15:  # the start script ends by its SIGTERM, before the stop's limit is over
+            process = runner._process
+            await _wait_for(lambda: process is not None and process.returncode is not None)
+        if code != 3:  # what ignores its SIGTERM ends once the stop's limit is over
+            clock.advance(_AN_HOUR)
+        async with asyncio.timeout(30):
+            await stopping
         assert _lines(records, "Policy engine exited") == [
             ("INFO", f"Policy engine exited with return code: {code}")
         ]
@@ -391,10 +417,15 @@ async def test_an_engine_whose_output_cannot_be_read_is_stopped_before_the_next_
 
     monkeypatch.setattr(runner, "pipe_logs", cannot_read)
     monkeypatch.setattr(runner, "get_executable_path", note_the_last_engine)
+    waits = _RestartWaits(monkeypatch)
 
     with capture_records() as records:
-        failures = await _run_until(runner, records, "Could not run the policy engine", count=2)
+        runner.start()
+        (await waits.next_one()).set_result(None)
+        await waits.next_one()  # after the second engine, which is not started again
+        await asyncio.wait_for(runner.stop(), timeout=30)
 
+    failures = _lines(records, "Could not run the policy engine")
     assert failures[0][1].startswith("Could not run the policy engine: OSError: no more output")
     assert codes_at_start == [-9]
 
@@ -413,7 +444,7 @@ async def test_the_engine_ends_with_the_event_loop(
     tasks = asyncio.all_tasks() - others
     for task in tasks:
         task.cancel()
-    await asyncio.wait(tasks, timeout=20)
+    await asyncio.wait(tasks, timeout=30)
 
     assert asyncio.all_tasks() == others
     assert runner._process is not None
@@ -452,7 +483,7 @@ async def test_the_stop_of_an_engine_that_is_not_healthy_yet_ends_the_wait_for_i
         use = asyncio.create_task(use_the_engine())
         await _wait_for(lambda: _starts(tmp_path) == 1)
         await runner.stop()
-        await asyncio.wait_for(use, timeout=10)
+        await asyncio.wait_for(use, timeout=30)
 
     assert starting_with(records.deployed, "Engine failed health check") == []
 
@@ -476,6 +507,31 @@ async def _run_until(
     return _lines(records, prefix)
 
 
+class _RestartWaits:
+    """Stands in for the runner's waits before it starts the engine again.
+
+    Each wait ends once the test sets the result of its future.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.asked: list[float] = []
+        self._started: asyncio.Queue[asyncio.Future[None]] = asyncio.Queue()
+        monkeypatch.setattr(
+            PolicyEngineRunner._run_process_until_terminated.retry, "sleep", self._wait
+        )
+
+    async def _wait(self, seconds: float) -> None:
+        self.asked.append(seconds)
+        end = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
+        self._started.put_nowait(end)
+        await end
+
+    async def next_one(self) -> asyncio.Future[None]:
+        """The next wait, once it has started: setting its result ends it."""
+        async with asyncio.timeout(30):
+            return await self._started.get()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("command", "code"), [("exit 3", 3), ("exit 0", 0), ("kill -9 $$", -9)], ids=str
@@ -485,15 +541,19 @@ async def test_an_engine_that_ends_by_itself_is_one_warning_and_starts_again_aft
 ) -> None:
     runner = _engine(tmp_path, monkeypatch, f"echo >> {tmp_path}/starts\n{command}")
     _never_healthy(runner, monkeypatch)
+    waits = _RestartWaits(monkeypatch)
 
     with capture_records() as records:
-        exits = await _run_until(runner, records, "Policy engine exited", count=2)
+        runner.start()
+        (await waits.next_one()).set_result(None)
+        await waits.next_one()  # after the second engine, which is not started again
+        await asyncio.wait_for(runner.stop(), timeout=30)
 
+    exits = _lines(records, "Policy engine exited")
     assert exits == [("WARNING", f"Policy engine exited with return code: {code}")] * 2
     assert _starts(tmp_path) == 2
     assert _lines(records, "Could not run the policy engine") == []
-    [first, second] = starting_with(records.deployed, "Policy engine exited")
-    assert second["time"] - first["time"] >= timedelta(seconds=0.5)
+    assert waits.asked[0] >= 0.5
 
 
 @pytest.mark.asyncio
@@ -506,9 +566,12 @@ async def test_the_end_of_an_engine_that_was_up_is_told_before_the_wait_to_start
     runner._process_was_never_up_before = False
     told: list[datetime] = []
     runner.register_before_process_restart_callbacks([lambda: told.append(datetime.now(UTC))])
+    waits = _RestartWaits(monkeypatch)
 
     with capture_records() as records:
-        await _run_until(runner, records, "Policy engine exited")
+        runner.start()
+        await waits.next_one()  # which does not end
+        await asyncio.wait_for(runner.stop(), timeout=30)
 
     assert told[-1] >= starting_with(records.deployed, "Policy engine exited")[0]["time"]
 
@@ -518,12 +581,12 @@ async def test_an_engine_that_ran_for_long_is_started_again_without_a_wait(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Its run ends with no error, which is what starts the wait."""
-    monkeypatch.setattr("opal_client.engine.runner._LONGEST_RESTART_WAIT_SECONDS", 0)
     runner = _engine(tmp_path, monkeypatch, "exit 3")
+    monkeypatch.setattr("opal_client.engine.runner._LONGEST_RESTART_WAIT_SECONDS", 0)
     _never_healthy(runner, monkeypatch)
 
     with capture_records() as records:
-        await asyncio.wait_for(runner._run_process_until_terminated(), timeout=20)
+        await asyncio.wait_for(runner._run_process_until_terminated(), timeout=30)
 
     assert _lines(records, "Policy engine exited") == [
         ("WARNING", "Policy engine exited with return code: 3")
@@ -535,23 +598,25 @@ async def test_an_engine_that_ran_for_long_is_started_again_without_a_wait(
 async def test_the_exit_of_an_engine_that_the_client_stops_is_not_a_warning(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, ends_at_once: bool
 ) -> None:
-    runner = _engine(tmp_path, monkeypatch, "echo 'error: told to stop'; exec sleep 60")
-    if ends_at_once:
-        send = os.killpg
-
-        def signal_and_let_it_end(group: int, number: int) -> None:
-            send(group, number)
-            time.sleep(0.5)  # the engine has ended before the runner sees that it is stopped
-
-        monkeypatch.setattr(os, "killpg", signal_and_let_it_end)
+    script = f"exec 3> {tmp_path}/alive\necho 'error: told to stop'; exec sleep 60"
+    runner = _engine(tmp_path, monkeypatch, script)
 
     async def healthy() -> bool:
         return True
 
     monkeypatch.setattr(runner, "health_check", healthy)
-    with capture_records() as records:
-        async with asyncio.timeout(20), runner:
-            pass
+    with _engine_processes(tmp_path) as engine_runs, capture_records() as records:
+        if ends_at_once:
+            send = os.killpg
+
+            def signal_and_let_it_end(group: int, number: int) -> None:
+                send(group, number)
+                # the engine has ended before the runner sees that it is stopped
+                assert not engine_runs(30)
+
+            monkeypatch.setattr(os, "killpg", signal_and_let_it_end)
+        async with asyncio.timeout(30), runner:
+            await _wait_for(engine_runs)  # once the script holds the pipe
         await _wait_for(lambda: len(_lines(records, "Policy engine exited")) > 0)
 
     assert _lines(records, "Policy engine exited") == [

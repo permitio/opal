@@ -141,8 +141,9 @@ Where the suite checks more than `run.sh` did:
   default SSL context, the one its HTTPS fetches use, loads the image's CA bundle.
 - `test_each_opa_answers_that_its_client_is_ready_and_healthy` queries the health check policy
   (`data.system.opal.ready` and `healthy`) in each client's OPA.
-- The startup check for client errors waits until both clients have reported their first
-  data update to a server, then watches for 15 s, the window `run.sh` gave it.
+- The startup check for client errors waits until the servers have logged every client's
+  reports of its first policy bundle and its first data update, then reads the client logs
+  once.
 
 ## Test Policy Files
 

@@ -43,6 +43,7 @@ def test_a_hung_test_fails_with_the_stack_it_hung_in(tmp_path: Path) -> None:
             str(tmp_path),
             "-p",
             "no:cacheprovider",
+            # the real per-test timeout is what is tested; the hung test hangs past any timeout
             "-o",
             "timeout=1",
             str(hung),

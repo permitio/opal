@@ -19,6 +19,7 @@ from opal_common.git_utils.branch_tracker import (
 from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
 from opal_common.monitoring import metrics
 from opal_common.sources.git_policy_source import GitPolicySource
+from opal_common.tests.loop_clock import LoopClock
 from tenacity import stop_after_attempt
 
 INVALID_REPO_REMOTE_URL = "git@github.com:permitio/no_such_repo.git"
@@ -47,7 +48,7 @@ async def test_repo_watcher_git_failed_callback(tmp_path: Path) -> None:
     await watcher.run()
 
     # assert the error callback is called
-    await asyncio.wait_for(got_error.wait(), 25)
+    await asyncio.wait_for(got_error.wait(), 30)
     assert got_error.is_set()
 
 
@@ -87,10 +88,9 @@ async def test_repo_watcher_detect_new_commits_with_manual_trigger(
     # run the watcher (without polling)
     await watcher.run()
 
-    # assert watcher will not detect new commits when forced to check
+    # assert watcher will not detect new commits when forced to check: the check tells the
+    # callbacks before it returns
     await watcher.check_for_changes()
-    with pytest.raises(TimeoutError):
-        await asyncio.wait_for(detected_new_commits.wait(), 5)
     assert not detected_new_commits.is_set()
     assert detected_commits["old"] is None
     assert detected_commits["new"] is None
@@ -109,9 +109,10 @@ async def test_repo_watcher_detect_new_commits_with_manual_trigger(
 
     new_expected_head = cast(Commit, remote_repo.head.commit)
 
-    # assert watcher *will* detect the new commits when forced to check
+    # assert watcher *will* detect the new commits when forced to check (the check may join
+    # the source's own one, which waits for the clone and starts after the commit)
     await watcher.check_for_changes()
-    await asyncio.wait_for(detected_new_commits.wait(), 5)
+    await asyncio.wait_for(detected_new_commits.wait(), 30)
     assert detected_new_commits.is_set()
     # assert the expected commits are detected and passed to the callback
     assert detected_commits["old"] == prev_head
@@ -159,12 +160,15 @@ async def test_repo_watcher_detect_new_commits_with_polling(
     # configure the error callback
     watcher.add_on_new_policy_callback(partial(new_commits_callback, detected_commits))
 
-    # run the watcher (without polling)
+    clock = LoopClock()
     await watcher.run()
 
-    # assert watcher will not detect new commits after 6 seconds (enough for first polling check)
-    with pytest.raises(TimeoutError):
-        await asyncio.wait_for(detected_new_commits.wait(), 6)
+    # assert watcher will not detect new commits by its check at the start and its first poll
+    async with asyncio.timeout(30):
+        await watcher._check_ended.wait()
+    clock.advance(3)
+    async with asyncio.timeout(30):
+        await watcher._check_ended.wait()
     assert not detected_new_commits.is_set()
     assert detected_commits["old"] is None
     assert detected_commits["new"] is None
@@ -183,8 +187,10 @@ async def test_repo_watcher_detect_new_commits_with_polling(
 
     new_expected_head = cast(Commit, remote_repo.head.commit)
 
-    # assert watcher *will* detect the new commits with a few more seconds to wait
-    await asyncio.wait_for(detected_new_commits.wait(), 6)
+    # assert watcher *will* detect the new commits by its next poll
+    clock.advance(3)
+    async with asyncio.timeout(30):
+        await detected_new_commits.wait()
     assert detected_new_commits.is_set()
     # assert the expected commits are detected and passed to the callback
     assert detected_commits["old"] == prev_head

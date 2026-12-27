@@ -14,8 +14,12 @@ from fastapi_websocket_pubsub import EventBroadcaster, PubSubEndpoint
 from fastapi_websocket_pubsub.event_notifier import EventNotifier
 from opal_server.config import opal_server_config
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
-from opal_server.tests.scope_policy_clone_wait_test import until
+from opal_server.tests.scope_policy_clone_wait_test import on_idle_clock, until
 from opal_server.tests.shared_backbone import CHANNEL, SharedBackbone
+
+# The fixture the tests with a broadcaster use, from the module that defines it. On its clock
+# the broadcaster's first subscribe, a gap once it outlasts operation_timeout, takes no time.
+__all__ = ["on_idle_clock"]
 
 
 class _Watcher(BasePolicyWatcherTask):
@@ -46,6 +50,7 @@ def _endpoint(backbone: SharedBackbone, max_retries: int = 0) -> PubSubEndpoint:
     return PubSubEndpoint(broadcaster=broadcaster, notifier=notifier)
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.parametrize("resync", [True, False])
 @pytest.mark.asyncio
 async def test_the_leader_pulls_once_after_a_backbone_gap(
@@ -63,19 +68,27 @@ async def test_the_leader_pulls_once_after_a_backbone_gap(
     broadcaster = endpoint.broadcaster
     assert broadcaster is not None
     watcher = _Watcher(endpoint)
+    hooks_ran = asyncio.Event()
+
+    async def after_the_watchers_hook() -> None:
+        hooks_ran.set()
+
     async with watcher:
         await until(lambda: broadcaster.is_connected)
         assert watcher.pulls == []
+        # The watcher added its hook before it connected: this one runs after it.
+        broadcaster.on_reconnect(after_the_watchers_hook)
 
         backbone.fault()
         await until(lambda: broadcaster.in_gap)
         backbone.recover()
 
-        await until(lambda: watcher.pulls)
-        await asyncio.sleep(0.1)
+        await asyncio.wait_for(hooks_ran.wait(), 30)
+    # Each pull the watcher's hook started ran before this test went on.
     assert watcher.pulls == [(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, None)]
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_webhook_published_on_the_topic_makes_the_leader_pull() -> None:
     endpoint = _endpoint(SharedBackbone())
@@ -87,6 +100,7 @@ async def test_a_webhook_published_on_the_topic_makes_the_leader_pull() -> None:
     assert watcher.pulls == [(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, {"repo": "x"})]
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_broadcaster_that_gives_up_stops_the_watcher() -> None:
     backbone = SharedBackbone()

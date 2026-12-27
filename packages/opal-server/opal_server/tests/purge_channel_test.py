@@ -50,6 +50,15 @@ def clear_caches() -> Iterator[None]:
     yield from cleared_fetcher_caches()
 
 
+@pytest.fixture(autouse=True)
+def store_read_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read of a test's scope store gets 30 seconds, not the default 10.
+
+    It ends at once; the wait only turns a read that never ends into a failure.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_STORE_READ_TIMEOUT", 30.0)
+
+
 def _cmd(
     sid: str = "sid-1", path: str = "/clones/sid-1", *, confirmed: bool = False
 ) -> ScopePurgeCommand:

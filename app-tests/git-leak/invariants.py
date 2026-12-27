@@ -81,7 +81,7 @@ def check_invariants(opal: OpalServerClient, exempt: Iterable[str] = frozenset()
             failures.append(f"I4: repo_locks key(s) with no live scope: {sorted(stray)[:3]}")
     if (
         "I6" not in exempt
-        and requests.get(f"{opal.base_url}/scopes", timeout=10).status_code != 200
+        and requests.get(f"{opal.base_url}/scopes", timeout=30).status_code != 200
     ):
         failures.append("I6: scopes API not answering 200")
 

@@ -244,7 +244,9 @@ async def test_run_beats_at_once_then_every_interval(
 async def test_run_goes_on_after_a_beat_that_raises(
     base: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(health, "_HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    interval = 3600.0
+    monkeypatch.setattr(health, "_HEARTBEAT_INTERVAL_SECONDS", interval)
+    clock = LoopClock()
     heartbeat = LeaderHeartbeat()
     beat = heartbeat.beat
     calls: list[int] = []
@@ -259,6 +261,8 @@ async def test_run_goes_on_after_a_beat_that_raises(
     monkeypatch.setattr(heartbeat, "beat", _first_raises)
     task = asyncio.create_task(heartbeat.run())
     try:
+        await until(lambda: calls)
+        clock.advance(interval)
         await until((base / HEARTBEAT_FILE_NAME).exists)
         assert _read(base)["pid"] == os.getpid()
         assert not task.done()
@@ -509,23 +513,26 @@ def test_the_failure_counts_survive_the_pre_fork_reset(base: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_a_real_failing_clone_is_counted_while_the_heartbeat_ticks(
-    base: Path, sink: _Sent, monkeypatch: pytest.MonkeyPatch
+    base: Path, sink: _Sent, wall: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A clone git refuses counts one failure, and the heartbeat goes on through it.
 
     A clone git refuses (no such repository) counts one failure, and the
     heartbeat goes on through it.
     """
-    monkeypatch.setattr(health, "_HEARTBEAT_INTERVAL_SECONDS", 0.02)
+    interval = 3600.0
+    monkeypatch.setattr(health, "_HEARTBEAT_INTERVAL_SECONDS", interval)
+    clock = LoopClock()
     missing = base / "no-such-repo.git"
     fetcher = GitPolicyFetcher(base, "scope", _source(url=missing.as_uri()))
     beating = asyncio.create_task(LeaderHeartbeat().run())
     try:
         await until((base / HEARTBEAT_FILE_NAME).exists)
-        first = _read(base)["at"]
         for _ in range(2):
             await fetcher.fetch_and_notify_on_changes(force_fetch=True)
-        await until(lambda: _read(base)["at"] > first)
+        wall.now += interval
+        clock.advance(interval)
+        await until(lambda: _read(base)["at"] == wall.now)
     finally:
         beating.cancel()
         await asyncio.gather(beating, return_exceptions=True)
