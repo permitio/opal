@@ -398,11 +398,20 @@ def test_an_s3_signature_covers_the_query_of_a_url_requested_as_before(tmp_path:
         ("b=2&a=1", "a=1&b=2"),
         ("key=a%2Fb", "key=a/b"),
         ("key=a%20b", "key=a b"),
+        ("key=a+b", "key=a%20b"),
         ("key=%7e", "key=~"),
         ("acl", "acl="),
         ("a=1&&b=2", "a=1&b=2"),
     ],
-    ids=["order", "encoded-slash", "encoded-space", "encoded-tilde", "no-value", "empty-pair"],
+    ids=[
+        "order",
+        "encoded-slash",
+        "encoded-space",
+        "plus",
+        "encoded-tilde",
+        "no-value",
+        "empty-pair",
+    ],
 )
 def test_an_s3_signature_reads_the_query_as_s3_does(query: str, same_as: str) -> None:
     assert _signed("/b/bundle.tar.gz", query) == _signed("/b/bundle.tar.gz", same_as)
@@ -420,13 +429,48 @@ def test_an_s3_signature_reads_the_query_as_s3_does(query: str, same_as: str) ->
         ("a=x y~z-_.", "a=x%20y~z-_."),
         ("x=€", "x=%E2%82%AC"),
         ("x=%e2%82%ac", "x=%E2%82%AC"),
+        ("a+b=x+y&c=x%2By", "a%20b=x%20y&c=x%2By"),
     ],
-    ids=["none", "sorted", "case", "same-name", "encoding", "unreserved", "utf-8", "upper-hex"],
+    ids=[
+        "none",
+        "sorted",
+        "case",
+        "same-name",
+        "encoding",
+        "unreserved",
+        "utf-8",
+        "upper-hex",
+        "plus",
+    ],
 )
 def test_the_query_an_s3_signature_covers_is_in_aws_canonical_form(
     query: str, canonical: str
 ) -> None:
     assert utils._aws_canonical_query(query) == canonical
+
+
+@pytest.mark.usefixtures("still_clock")
+@pytest.mark.parametrize(
+    ("path", "canonical"),
+    [
+        ("/env=prod/bundle.tar.gz", "/env%3Dprod/bundle.tar.gz"),
+        ("/my policies/bundle.tar.gz", "/my%20policies/bundle.tar.gz"),
+        ("/a+b/bundle.tar.gz", "/a%2Bb/bundle.tar.gz"),
+        ("/team@x/v(1)/bundle.tar.gz", "/team%40x/v%281%29/bundle.tar.gz"),
+        ("/%c3%a9/bundle.tar.gz", "/%C3%A9/bundle.tar.gz"),
+        ("/a-b_c.d~e/bundle.tar.gz", "/a-b_c.d~e/bundle.tar.gz"),
+    ],
+    ids=["equals", "space", "plus", "at-and-parentheses", "upper-hex", "unreserved"],
+)
+def test_the_path_an_s3_signature_covers_is_in_aws_canonical_form(
+    path: str, canonical: str
+) -> None:
+    """S3 encodes the path that way before it checks the signature.
+
+    Mutation: with the path signed as the URL has it, S3 refused a folder such as ``/env=prod``.
+    """
+    assert utils._aws_canonical_path(path) == canonical
+    assert _signed(path) == _signed(canonical)
 
 
 async def _fetched_by(make_source: Callable[[str], ApiPolicySource]) -> _Request:

@@ -374,7 +374,9 @@ time.
   [signed URLs](/tutorials/track_an_api_bundle_server#signed-urls). With
   `OPAL_POLICY_BUNDLE_SERVER_TYPE=AWS-S3`, the signature now covers the path and the query
   string of the URL requested; it covered no query string, and took a `;` parameter off the
-  path. `opal_common.utils.build_aws_rest_auth_headers()` takes the query string as `query=`.
+  path. It covers the path percent-encoded, as S3 does: with a folder such as `/env=prod` in
+  the URL, S3 refused every request, unless the URL had it as `/env%3Dprod`.
+  `opal_common.utils.build_aws_rest_auth_headers()` takes the query string as `query=`.
 
 - **opal-client can skip data that did not change**, off by default
   ([#990](https://github.com/permitio/opal/issues/990),
