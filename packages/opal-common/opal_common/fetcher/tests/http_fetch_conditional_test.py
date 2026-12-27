@@ -237,6 +237,22 @@ async def test_a_304_with_an_equal_etag_is_not_modified_and_brings_its_validator
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("http_client")
+@pytest.mark.parametrize("etag", [None, ETAG], ids=["no-etag", "etag-the-data-came-without"])
+async def test_a_304_with_the_last_modified_sent_alone_is_not_modified(
+    source: Source, etag: str | None
+) -> None:
+    """A proxy that compresses the data may leave the ETag out of the data's response only."""
+    source.etag = etag
+    source.goes_by_any_validator = True
+
+    result = await _fetch(source.url, _conditional(), CacheValidators(last_modified=LAST_MODIFIED))
+
+    assert result == NotModified(validators=CacheValidators(etag=etag, last_modified=LAST_MODIFIED))
+    assert len(source.received) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("http_client")
 async def test_changed_data_comes_with_its_new_validators(source: Source) -> None:
     source.etag = '"v2"'
 
