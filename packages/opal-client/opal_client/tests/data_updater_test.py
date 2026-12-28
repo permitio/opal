@@ -44,6 +44,11 @@ from pydantic_core import to_jsonable_python
 
 logger = logging.getLogger(__name__)
 
+# Above the sum of the 30-second waits of any test here (two for the server's start, one for the
+# subscription, and one for each of two updates), so that a wait that runs out fails its test
+# before pytest-timeout ends the whole run.
+pytestmark = pytest.mark.timeout(180)
+
 # A port of its own, so that another run's server cannot answer this one's.
 # Kept in the environment so that the server process, which imports this module
 # again (multiprocessing may spawn), uses the same one.
@@ -340,7 +345,7 @@ async def test_data_updater() -> None:
             procs.append(proc)
             proc.start()
             # wait until new data arrives into the store via the updater
-            async with asyncio.timeout(60):
+            async with asyncio.timeout(30):
                 await _wait_for_data(policy_store)
     # cleanup
     finally:
@@ -432,7 +437,7 @@ async def test_data_updater_with_report_callback(monkeypatch: pytest.MonkeyPatch
             procs.append(proc)
             proc.start()
             # wait until new data arrives into the store via the updater, and its report is sent
-            async with asyncio.timeout(60):
+            async with asyncio.timeout(30):
                 await _wait_for_data(policy_store)
                 await reported.get()
             # we get one callback per update

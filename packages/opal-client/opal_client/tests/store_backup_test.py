@@ -224,6 +224,30 @@ async def test_an_engine_that_restarts_during_a_backup_leaves_the_last_one(
     await running
 
 
+@pytest.mark.asyncio
+async def test_a_backup_of_an_engine_that_restarted_and_was_refilled_meanwhile_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path
+) -> None:
+    class Refilled(_Store):
+        """Its engine restarts as the export begins, and has the policy again as it ends."""
+
+        @override
+        async def full_export(self, writer: AsyncTextIOWrapper) -> None:
+            client._on_engine_restart()
+            await updater.update_policy(None, force_full_update=False)
+            await super().full_export(writer)
+
+    store = Refilled(EMPTY)
+    updater = _policy_updater(monkeypatch, store)
+    client = _client(store, good_backup, policy_updater=updater)
+
+    await client.backup_store()
+
+    assert client._may_back_up_the_engine()
+    assert _content(good_backup) == EXPORT
+    assert _files_beside(good_backup) == [good_backup.name]
+
+
 @pytest.mark.parametrize("has_backup", [True, False])
 @pytest.mark.asyncio
 async def test_a_server_url_that_is_not_valid_stops_only_a_client_without_a_backup(

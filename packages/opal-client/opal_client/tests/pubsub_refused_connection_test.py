@@ -1,12 +1,12 @@
 """The client waits before it connects again to a server that refused it.
 
 The server refuses a client it has let in (its token expired, or it named a topic it may not
-use) by closing the connection with code 1008 and a reason, or one that falls behind with 1013.
-The pub/sub library then waits a random time of up to a second, twice as long after each refusal
-that follows, 30 seconds at most. A connection that lasted a minute starts that again, and one
-that lasted and was closed with another code (as the server's resync after a backbone gap does,
-with 1012) has the client connect again at once. Each close is one WARNING with its code and
-reason. A stop ends the wait.
+use) by closing the connection with code 1008 and a reason, after it answered the subscribe or
+instead of answering it, or one that falls behind with 1013. The pub/sub library then waits a
+random time of up to a second, twice as long after each refusal that follows, 30 seconds at most.
+A connection that lasted a minute starts that again, and one that lasted and was closed with
+another code (as the server's resync after a backbone gap does, with 1012) has the client connect
+again at once. Each close is one WARNING with its code and reason. A stop ends the wait.
 """
 
 import asyncio
@@ -34,11 +34,13 @@ AGAIN = "Connecting to "
 class ClosingServer:
     """Answers each subscribe, then closes the connection with the next of ``closes``.
 
-    Once ``closes`` are used up, it keeps the connections it gets.
+    With ``answers_subscribe=False`` it closes instead of answering. Once ``closes`` are used
+    up, it keeps the connections it gets.
     """
 
-    def __init__(self, *closes: tuple[int, str]) -> None:
+    def __init__(self, *closes: tuple[int, str], answers_subscribe: bool = True) -> None:
         self._closes = list(closes)
+        self._answers_subscribe = answers_subscribe
         # when each connection came, on the event loop's clock
         self.connections: list[float] = []
         self.subscribed = asyncio.Event()
@@ -51,9 +53,11 @@ class ClosingServer:
             request = json.loads(message).get("request")
             if request is None:
                 continue
-            answer = {"call_id": request["call_id"], "result": True, "result_type": "bool"}
-            await peer.send(json.dumps({"response": answer}))
-            if request["method"] == "subscribe" and self._closes:
+            closes = request["method"] == "subscribe" and bool(self._closes)
+            if self._answers_subscribe or not closes:
+                answer = {"call_id": request["call_id"], "result": True, "result_type": "bool"}
+                await peer.send(json.dumps({"response": answer}))
+            if closes:
                 self.subscribed.set()
                 await self.may_close.wait()
                 await peer.close(*self._closes.pop(0))
@@ -121,12 +125,23 @@ def _draw(monkeypatch: pytest.MonkeyPatch, wait: float | None = None) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("code", [1008, 1013])
+@pytest.mark.parametrize(
+    "answers_subscribe",
+    [
+        pytest.param(True, id="after-the-subscribe"),
+        pytest.param(False, id="instead-of-the-answer"),
+    ],
+)
 async def test_a_refused_client_waits_twice_as_long_each_time(
-    monkeypatch: pytest.MonkeyPatch, library_logs: pytest.LogCaptureFixture, code: int
+    monkeypatch: pytest.MonkeyPatch,
+    library_logs: pytest.LogCaptureFixture,
+    code: int,
+    *,
+    answers_subscribe: bool,
 ) -> None:
     _draw(monkeypatch)
     waits = [1, 2, 4, 8, 16, 30, 30]
-    server = ClosingServer(*[(code, REASON)] * len(waits))
+    server = ClosingServer(*[(code, REASON)] * len(waits), answers_subscribe=answers_subscribe)
     clock = LoopClock()
 
     async with _connected_to(server):
