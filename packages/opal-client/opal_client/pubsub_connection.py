@@ -8,7 +8,7 @@ attempt and each close in one line.
 import asyncio
 import contextlib
 import random
-from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 import aiohttp
@@ -65,8 +65,7 @@ def warn_of_a_message_too_big(channel: RpcChannel) -> None:
 
 
 def with_extra_callbacks(
-    on_connect: Callable[[PubSubClient, RpcChannel], Coroutine[Any, Any, None]],
-    extra: Sequence[PubSubConnectCallback],
+    on_connect: PubSubConnectCallback, extra: Sequence[PubSubConnectCallback]
 ) -> PubSubConnectCallback:
     """Joins an updater's own connect callback, which loads what it keeps, and the extra ones.
 
@@ -85,7 +84,8 @@ def with_extra_callbacks(
 
     async def run(client: PubSubClient, channel: RpcChannel) -> None:
         async with asyncio.TaskGroup() as tasks:
-            loading = tasks.create_task(on_connect(client, channel))
+            # A task that only ended as cancelled would be no error to the group
+            loading = tasks.create_task(run_callback(on_connect, client, channel))
 
             async def run_extra(callback: PubSubConnectCallback) -> None:
                 [error] = await asyncio.gather(

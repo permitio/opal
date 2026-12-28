@@ -40,7 +40,7 @@ from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.schemas.data import DataSourceConfig
-from opal_common.tests.loop_clock import LoopClock
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 
 AN_HOUR = 3600
 #: How long a test waits for an event before it fails. Only a broken wait gets there.
@@ -374,10 +374,26 @@ async def test_a_connect_callback_that_always_fails_does_not_keep_the_updater_fr
         try:
             await draws.next()  # connected for the second time
             draws.delay = AN_HOUR
+            await loop_turns()  # the callback has failed, and the reload still waits
             clock.advance(5)
             await draws.next()  # and for the third
 
             assert await requests() == 2
+        finally:
+            await updater.stop()
+
+
+@pytest.mark.asyncio
+async def test_after_a_load_that_ended_as_cancelled_the_updater_connects_again(
+    draws: Draws,
+) -> None:
+    """As when something that the load awaits is cancelled: nothing was loaded."""
+    async with PubSubServer() as server:
+        updater, _, _ = _data_updater(pubsub_url=server.url)
+        updater.get_policy_data_config = AsyncMock(side_effect=asyncio.CancelledError)
+        await updater.start()
+        try:
+            await draws.next()  # connected for the second time
         finally:
             await updater.stop()
 
