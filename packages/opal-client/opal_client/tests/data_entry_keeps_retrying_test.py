@@ -1718,7 +1718,8 @@ async def test_a_source_whose_only_entry_was_given_up_is_asked_until_it_answers(
     await _until(client.has_no_retry_left)
 
     client.configuration_server.assert_awaited_once()
-    assert not client.updater._tasks._tasks
+    # a finished task leaves the pool one turn of the event loop later
+    await _until(lambda: not client.updater._tasks._tasks)
 
 
 @pytest.mark.asyncio
