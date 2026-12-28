@@ -877,9 +877,10 @@ class OpalClient:
 
         Args:
             shutdown_on_failure: If True (default, used at startup), trigger
-                SIGTERM on failure, unless the policy store has the backup. If
-                False (used from runtime enable), or with the backup loaded,
-                revert to disconnected state and let the client continue serving.
+                SIGTERM on failure, unless it is a server URL that is not valid
+                and the policy store has the backup. Then, and if False (used
+                from runtime enable), revert to disconnected state and let the
+                client continue serving.
         """
         if self.opal_server_connectivity_disabled:
             logger.debug("_start_updaters: skipping because OPAL server connectivity is disabled")
@@ -898,9 +899,10 @@ class OpalClient:
             raise
         except Exception as error:
             self._cancel_unfinished(tasks)
-            # the connectivity can be enabled again only once both updaters have stopped
-            await asyncio.gather(*tasks, return_exceptions=True)
+            runs_on = not shutdown_on_failure
             if isinstance(error, InvalidURI):
+                # a restart cannot help here, as it may after another failure
+                runs_on = runs_on or self._backup_loaded
                 logger.error(  # noqa: TRY400  # a wrong setting, which the message names
                     "The URL of the OPAL server is not valid: {reason}. OPAL_SERVER_URL has to "
                     "start with http:// or https://, and OPAL_SERVER_WS_URL and "
@@ -909,13 +911,16 @@ class OpalClient:
                 )
             else:
                 logger.exception("Failed to launch background task")
-            if shutdown_on_failure and not self._backup_loaded:
-                self._trigger_shutdown()
-            else:
+            if runs_on:
                 logger.warning(
                     "The client runs on without the OPAL server: it serves what the policy store "
                     "has, and gets no updates"
                 )
+            else:
+                self._trigger_shutdown()
+            # the connectivity can be enabled again only once both updaters have stopped
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if runs_on:
                 self.opal_server_connectivity_disabled = True
 
     @staticmethod

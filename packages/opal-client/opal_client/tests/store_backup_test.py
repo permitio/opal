@@ -280,6 +280,31 @@ async def test_a_server_url_that_is_not_valid_stops_only_a_client_without_a_back
 
 
 @pytest.mark.asyncio
+async def test_an_updater_that_fails_otherwise_stops_a_client_with_a_backup_too(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path
+) -> None:
+    """A restart may end such a failure. Without one, the client would get no more updates."""
+    store = _Store()
+    updater = _policy_updater(monkeypatch, store)
+    client = _client(store, good_backup, policy_updater=updater)
+    shutdowns: list[str] = []
+    monkeypatch.setattr(client, "_trigger_shutdown", lambda: shutdowns.append("SIGTERM"))
+
+    async def failing() -> None:
+        msg = "a fault"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(updater, "_subscriber", failing)
+
+    async with asyncio.timeout(STUCK):
+        await client.launch_policy_store_dependent_tasks()
+
+    assert client._backup_loaded
+    assert shutdowns == ["SIGTERM"]
+    await client.stop_client_background_tasks()
+
+
+@pytest.mark.asyncio
 async def test_a_backup_that_could_not_be_loaded_is_kept_until_the_server_gave_a_policy(
     monkeypatch: pytest.MonkeyPatch, good_backup: Path
 ) -> None:
