@@ -482,6 +482,7 @@ opal_server.policy.webhook.deps:validate_git_secret_or_throw attribute
 opal_server.policy.webhook.deps:validate_git_secret_or_throw_factory function (webhook_secret=..., webhook_params=..., failures_per_address=..., failures_total=..., clock=...)
 opal_server.publisher module
 opal_server.publisher:password_decodes_to_control_characters function (uri)
+opal_server.publisher:pulsar_uri_for_the_broadcaster function (uri)
 opal_server.publisher:redis_uri_for_the_broadcaster function (uri)
 opal_server.publisher:setup_broadcaster_keepalive_task function (publisher, time_interval, topic=...)
 opal_server.publisher:warn_on_unescaped_percent_in_uri function (uri)

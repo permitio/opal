@@ -383,12 +383,13 @@ opal_common.engine:is_data_module export
 opal_common.engine:is_policy_module export
 opal_common.fetcher module
 opal_common.fetcher.conditional module
-opal_common.fetcher.conditional:CacheValidators class (pydantic.BaseModel)
+opal_common.fetcher.conditional:CacheValidators class (opal_common.logging_utils.redaction.RedactedReprMixin, pydantic.BaseModel)
 opal_common.fetcher.conditional:CacheValidators.etag attribute
 opal_common.fetcher.conditional:CacheValidators.is_empty function ()
 opal_common.fetcher.conditional:CacheValidators.last_modified attribute
 opal_common.fetcher.conditional:CacheValidators.model_config attribute
 opal_common.fetcher.conditional:CacheValidators.request_headers function ()
+opal_common.fetcher.conditional:CacheValidators.url attribute
 opal_common.fetcher.conditional:NotModified class ()
 opal_common.fetcher.conditional:NotModified.__init__ function (validators)
 opal_common.fetcher.conditional:NotModified.validators attribute
