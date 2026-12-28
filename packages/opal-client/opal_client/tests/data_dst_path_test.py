@@ -48,6 +48,8 @@ REFUSED_PATHS = [
     "/a\nb",
     "/a%0ab",
     "/a\x00b",
+    "/a\x7fb",
+    "/a%7Fb",
 ]
 
 ACCEPTED_PATHS = {

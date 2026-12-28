@@ -15,8 +15,10 @@ What the client gives up on is one WARNING.
 """
 
 import asyncio
+import gc
 import logging
 import random
+import weakref
 from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from copy import deepcopy
@@ -2190,6 +2192,26 @@ async def test_a_stop_that_is_cancelled_cancels_what_is_being_saved(
     client.store.release.set()
     await loop_turns()
     assert client.store.document == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
+async def test_an_entry_that_is_late_keeps_nothing_of_the_others_of_its_update(
+    client: _Client,
+) -> None:
+    client.sources.failing[USERS] = OSError("down")
+    others = [_put(f"/log/{number}", {"line": number}) for number in range(3)]
+    references = [weakref.ref(entry) for entry in others]
+    await client.update(_entry(USERS, "/users"), *others)
+    assert client.store.document == {"log": {str(n): {"line": n} for n in range(3)}}
+    assert len(client.updater._pending) == 1
+
+    others.clear()
+    client.reports.clear()
+    await loop_turns()
+    gc.collect()
+
+    assert [reference() for reference in references] == [None, None, None]
 
 
 @pytest.mark.asyncio

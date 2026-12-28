@@ -24,7 +24,7 @@ overlap come one at a time.
 
 import asyncio
 import json
-from bisect import insort
+from bisect import bisect_left, insort
 from dataclasses import dataclass, field
 from itertools import count
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -38,6 +38,7 @@ from opal_client.policy_store.data_files import (
     wrap_root_list,
 )
 from opal_client.utils import policy_store_json
+from opal_common.synchronization._path_index import PathIndex, path_prefixes
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Sequence
@@ -90,27 +91,33 @@ class Write:
         self.text: str | None = None
         #: The older entries that are late and could undo it.
         self.older: set[PendingEntry] = set()
-        # until its data is here, all at its path may change, and for all that is known stay
-        self._set_paths([base], [] if self.is_patch or self._is_split else [base])
-        if entry.data is not None:
-            self.know(entry.data)
+        # the index that has its entry at its paths, while that is late or waits for its turn
+        self._index: PathIndex[PendingEntry] | None = None
+        if entry.data is None or not self.know(entry.data):
+            # until its data is here, all at its path may change, and for all that is known stay
+            self._set_paths([base], [] if self.is_patch or self._is_split else [base])
 
-    def know(self, data: object) -> None:
-        """Notes what of the store's data the entry's ``data`` changes."""
+    def know(self, data: object) -> bool:
+        """Notes what of the store's data the entry's ``data`` changes.
+
+        Returns:
+            Whether that can be told. It cannot when the data of a patch is not a patch, which
+            the store refuses.
+        """
         try:
             changes = list(self._changes(data))
         except KeyError, TypeError:
-            # not a patch, which the store refuses
-            return
+            return False
         if not self.is_patch:
             paths = [change.path for change in changes]
             self._set_paths(paths, paths)
-            return
+            return True
         # an item added to a list, or removed from it, moves the items after it
         lists = [change.path[:-1] for change in changes if _may_be_an_item(change.path)]
         keys = [change.path for change in changes if not _may_be_an_item(change.path)]
         self._set_paths([*lists, *keys], keys)
         self.is_repeatable = not lists and all(change.op != "remove" for change in changes)
+        return True
 
     def hold(self, data: object) -> None:
         """Keeps the entry's ``data``."""
@@ -125,7 +132,8 @@ class Write:
         """Whether nothing that ``other`` writes is left once this is written after it."""
         # the first part is quick, and answers for most
         return not self.replaced_paths.isdisjoint(other.prefixes) and all(
-            any(prefix in self.replaced_paths for prefix in _prefixes(path)) for path in other.paths
+            any(prefix in self.replaced_paths for prefix in path_prefixes(path))
+            for path in other.paths
         )
 
     def merged(self, data: object, newer: Sequence[Write]) -> Any:  # noqa: ANN401  # any JSON
@@ -157,7 +165,7 @@ class Write:
 
     def changes_around(self, path: DataPath) -> list[_Change]:
         """Its changes of what is at ``path``, above it or under it, from the data it keeps."""
-        near = path in self.prefixes or any(prefix in self.paths for prefix in _prefixes(path))
+        near = path in self.prefixes or any(prefix in self.paths for prefix in path_prefixes(path))
         if not near or self.text is None:
             return []
         return [
@@ -168,9 +176,11 @@ class Write:
 
     def _set_paths(self, paths: Sequence[DataPath], replaced: Iterable[DataPath]) -> None:
         self.paths = frozenset(paths)
-        self.prefixes = frozenset(prefix for path in paths for prefix in _prefixes(path))
+        self.prefixes = frozenset(prefix for path in paths for prefix in path_prefixes(path))
         # the paths that hold nothing older afterwards, as far as is known
         self.replaced_paths = frozenset(replaced)
+        if self._index is not None:
+            self._index.move(self.order, self)
 
     def _parts(self, data: object) -> dict[str, object]:
         """The data of each path that is written to with one request."""
@@ -201,11 +211,6 @@ class Write:
             elif merged is not None:
                 actions.append({**action, "op": merged.op, "value": merged.value})
         return actions or ABSENT
-
-
-def _prefixes(path: DataPath) -> Iterator[DataPath]:
-    """The path, and each path above it."""
-    return (path[:end] for end in range(len(path) + 1))
 
 
 def _covers(path: DataPath, other: DataPath) -> bool:
@@ -295,7 +300,7 @@ class PendingEntry:
     """An entry of an update, from its turn until it is saved, replaced or given up."""
 
     entry: DataSourceEntry
-    # the update it came in, with no other entry
+    # the update it came in, with no other entry once this one is late
     update: DataUpdate
     write: Write
     # the load of the data sources configuration it came in, if it came in one
@@ -362,23 +367,92 @@ class PendingEntry:
         )
 
 
-def _is_waited_for(late: PendingEntry) -> bool:
+def _is_waited_for(patch: PendingEntry) -> bool:
     """Whether later patches of the same data wait for it."""
-    return late.write.is_patch and not late.passed.is_set()
+    return not patch.passed.is_set()
 
 
 def _order(item: PendingEntry) -> int:
     return item.write.order
 
 
+class _NewerData:
+    """The data that was saved before older entries that would undo it, kept until none is left."""
+
+    def __init__(self) -> None:
+        self._by_path = PathIndex[Write]()
+        # what is kept for each of the older entries
+        self._for: dict[PendingEntry, dict[Write, None]] = {}
+        # for how many entries that wait for their turn each is kept
+        self._waiting: dict[Write, int] = {}
+        #: How much is kept for late entries alone.
+        self.bytes_for_late = 0
+
+    def kept_for(self, item: PendingEntry) -> list[Write]:
+        """The data that ``item`` would undo, in order."""
+        return sorted(self._for.get(item, ()), key=lambda write: write.order)
+
+    def kept_for_late(self) -> list[Write]:
+        """The data that is kept for late entries alone: it goes once they are given up."""
+        return [write for write, waiting in self._waiting.items() if not waiting]
+
+    def keep(self, write: Write, *, waiting: int) -> None:
+        """Keeps what was saved while one of ``write.older``, its older entries, is left.
+
+        It takes the place of the older data that it replaces.
+
+        Args:
+            write: what was saved.
+            waiting: how many of its older entries wait for their turn.
+        """
+        for older in self._by_path.older_under(write.order, write.replaced_paths):
+            if write.replaces(older):
+                self._forget(older)
+        self._by_path.add(write.order, write, write)
+        for item in write.older:
+            self._for.setdefault(item, {})[write] = None
+        self._waiting[write] = waiting
+        if not waiting:
+            self.bytes_for_late += self._size(write)
+
+    def turn_ended(self, item: PendingEntry) -> None:
+        """Notes that ``item`` waits for its turn no more."""
+        for write in self._for.get(item, ()):
+            self._waiting[write] -= 1
+            if not self._waiting[write]:
+                self.bytes_for_late += self._size(write)
+
+    def gone(self, item: PendingEntry) -> None:
+        """Notes that ``item`` will undo nothing: it is not late, and does not wait for its turn."""
+        for write in self._for.pop(item, {}):
+            write.older.remove(item)
+            if not write.older:
+                self._forget(write)
+
+    def _forget(self, write: Write) -> None:
+        self._by_path.remove(write.order)
+        for item in write.older:
+            del self._for[item][write]
+        if not self._waiting.pop(write):
+            self.bytes_for_late -= self._size(write)
+
+    @staticmethod
+    def _size(write: Write) -> int:
+        return len(write.text or "") + _WRITE_BYTES
+
+
 class PendingEntries:
     """The entries that are late or wait for their turn, and the newer data kept for them."""
 
     def __init__(self) -> None:
-        # all three in the order they came
+        # both in the order they came
         self._late: list[PendingEntry] = []
         self._queued: dict[PendingEntry, None] = {}
-        self._saved: list[Write] = []
+        # all of them, by their order. A burst brings thousands of entries at once, and each asks
+        # which older ones change the same data: that must not take a look at all the others
+        self._patches = PathIndex[PendingEntry]()
+        self._documents = PathIndex[PendingEntry]()
+        self._newer_data = _NewerData()
         self._orders = count()
         # how many data sources configurations were loaded
         self.config_load = 0
@@ -389,7 +463,7 @@ class PendingEntries:
 
     def __contains__(self, item: PendingEntry) -> bool:
         """Whether ``item`` is late or waits for its turn."""
-        return item in self._queued or item in self._late
+        return item.write.order in self._index_of(item)
 
     def next_order(self) -> int:
         """The order of an entry that comes now: after all that came before it."""
@@ -398,6 +472,7 @@ class PendingEntries:
     def queue(self, item: PendingEntry) -> None:
         """Has ``item``, whose order was just given, wait for its turn."""
         self._queued[item] = None
+        self._list(item)
 
     def is_queued(self, item: PendingEntry) -> bool:
         """Whether ``item`` waits for its turn."""
@@ -412,29 +487,20 @@ class PendingEntries:
 
         They are the late ones, and those that wait for their turn.
         """
-        older = [
-            late
-            for late in self._late
-            if late.write.order < item.write.order and late.write.overlaps(item.write)
-        ]
-        for queued in self._queued:
-            if queued.write.order >= item.write.order:
-                # the rest came after it as well
-                break
-            if queued.write.overlaps(item.write):
-                older.append(queued)
-        return sorted(older, key=_order)
+        write = item.write
+        documents = self._documents.older(write.order, write)
+        patches = self._patches.older(write.order, write)
+        return sorted(documents + patches, key=_order)
 
     def newer_than(self, item: PendingEntry) -> list[Write]:
         """The saved data that ``item`` would undo, in order."""
-        return [write for write in self._saved if item in write.older]
+        return self._newer_data.kept_for(item)
 
     def patch_before(self, item: PendingEntry) -> PendingEntry | None:
         """The patch not saved yet that ``item``, a patch, must come after, if there is one."""
         if not item.write.is_patch:
             return None
-        older = reversed(self.older_than(item))
-        return next((late for late in older if _is_waited_for(late)), None)
+        return self._patches.newest(item.write, before=item.write.order, matches=_is_waited_for)
 
     def keep(self, item: PendingEntry) -> bool:
         """Makes ``item`` late, unless a newer late entry makes the same fetch.
@@ -449,11 +515,13 @@ class PendingEntries:
         if same is not None and same.write.order > item.write.order:
             self.drop(item)
             return False
-        self._end_turn({item})
+        self._end_turn(item)
         if same is not None:
             item.retries, item.announced = same.retries, same.announced
             self.drop(same)
         insort(self._late, item, key=_order)
+        if item not in self:
+            self._list(item)
         return True
 
     def prepare(self, item: PendingEntry, data: object) -> None:
@@ -476,12 +544,8 @@ class PendingEntries:
         self.drop(item, *replaced)
         write.older = set(older).difference(replaced)
         if write.older:
-            self._saved = [
-                other
-                for other in self._saved
-                if other.order > write.order or not write.replaces(other)
-            ]
-            insort(self._saved, write, key=lambda saved: saved.order)
+            waiting = sum(late in self._queued for late in write.older)
+            self._newer_data.keep(write, waiting=waiting)
         return replaced
 
     def drop(self, *items: PendingEntry) -> None:
@@ -512,25 +576,40 @@ class PendingEntries:
         item.refused = False
         item.passed.set()
         self._late.append(item)
+        self._list(item)
 
-    def _end_turn(self, items: set[PendingEntry]) -> None:
-        for item in items:
-            if item in self._queued:
-                del self._queued[item]
-                item.turn_over.set()
+    def _index_of(self, item: PendingEntry) -> PathIndex[PendingEntry]:
+        return self._patches if item.write.is_patch else self._documents
+
+    def _list(self, item: PendingEntry) -> None:
+        index = self._index_of(item)
+        index.add(item.write.order, item, item.write)
+        item.write._index = index  # noqa: SLF001  # it moves the item when its paths change
+
+    def _unlist(self, item: PendingEntry) -> None:
+        self._index_of(item).remove(item.write.order)
+        item.write._index = None  # noqa: SLF001  # see _list
+
+    def _end_turn(self, item: PendingEntry) -> None:
+        if item in self._queued:
+            del self._queued[item]
+            self._newer_data.turn_ended(item)
+            item.turn_over.set()
 
     def _take_out(self, items: set[PendingEntry]) -> None:
-        self._end_turn(items)
-        self._late = [late for late in self._late if late not in items]
+        for item in items:
+            if item in self._queued:
+                self._end_turn(item)
+            else:
+                del self._late[bisect_left(self._late, item.write.order, key=_order)]
+            self._unlist(item)
+            self._newer_data.gone(item)
         for late in self._late:
             if late.refused and any(
                 item.write.order < late.write.order and item.write.overlaps(late.write)
                 for item in items
             ):
                 late.older_gone.set()
-        for write in self._saved:
-            write.older -= items
-        self._saved = [write for write in self._saved if write.older]
 
     def one_too_many(self) -> PendingEntry | None:
         """The entry that too much is kept for, when more is kept than may be.
@@ -542,13 +621,10 @@ class PendingEntries:
         late entries would not free it, and that entry's update brings its turn soon.
         """
         counted = [late for late in self._late if late.config_load is None]
-        kept_for_late = self._kept_for_late()
-        kept_bytes = sum(late.kept_bytes for late in self._late) + sum(
-            len(write.text or "") + _WRITE_BYTES for write in kept_for_late
-        )
+        kept_bytes = sum(late.kept_bytes for late in self._late) + self._newer_data.bytes_for_late
         candidates = counted if len(counted) > MAX_LATE_ENTRIES else []
         if kept_bytes > MAX_KEPT_BYTES:
-            candidates = [*candidates, *self._late_with_data(kept_for_late)]
+            candidates = [*candidates, *self._late_with_data()]
         for late in candidates:
             if not late.is_fetched:
                 return late
@@ -558,19 +634,9 @@ class PendingEntries:
         )
         return candidates[0] if is_far_too_much and candidates else None
 
-    def _kept_for_late(self) -> list[Write]:
-        """The newer data that is kept for late entries alone: it goes once they are given up."""
-        # asked of the queue, as a set would go over all of it for each write
-        queued = self._queued.keys()
-        return [write for write in self._saved if queued.isdisjoint(write.older)]
-
-    def _late_with_data(self, kept_for_late: Sequence[Write]) -> list[PendingEntry]:
-        """The late entries that data is kept for: their own, newer data, or later patches.
-
-        Args:
-            kept_for_late: the newer data that is kept for late entries alone.
-        """
-        with_newer = set[PendingEntry]().union(*(write.older for write in kept_for_late))
+    def _late_with_data(self) -> list[PendingEntry]:
+        """The late entries that data is kept for: their own, newer data, or later patches."""
+        with_newer = {late for write in self._newer_data.kept_for_late() for late in write.older}
         waited_for = {self.patch_before(late) for late in self._late if late.kept_bytes}
         return [
             late

@@ -934,7 +934,7 @@ class DataUpdater:
             )
             item = PendingEntry(
                 entry=entry,
-                update=update.model_copy(update={"entries": [entry]}),
+                update=update,
                 write=write,
                 config_load=config_load,
                 reported=reported,
@@ -1368,6 +1368,8 @@ class DataUpdater:
             item.write.hold(item.entry.data)
         if not self._pending.keep(item):
             return
+        # its report is of this entry alone, and the data of the others need not be kept for it
+        item.update = item.update.model_copy(update={"entries": [item.entry]})
         if not item.announced:
             item.announced = True
             older = self._pending.patch_before(item)

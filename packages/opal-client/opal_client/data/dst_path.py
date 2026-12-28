@@ -8,12 +8,7 @@ _PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
 _URL_DELIMITERS = ("?", "#", "\\")
 _ENCODED_SEPARATORS = ("/", "\\")
 # ASCII control characters: everything below the space character, and DEL
-_FIRST_PRINTABLE_CODE = 0x20
-_DELETE_CODE = 0x7F
-
-
-def _has_control_character(text: str) -> bool:
-    return any(ord(char) < _FIRST_PRINTABLE_CODE or ord(char) == _DELETE_CODE for char in text)
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x1F\x7F]")
 
 
 def _check_segment(path: str, segment: str) -> None:
@@ -28,7 +23,7 @@ def _check_segment(path: str, segment: str) -> None:
     decoded = unquote(segment)
     if decoded in (".", ".."):
         refuse("has a '.' or '..' segment")
-    if _has_control_character(decoded):
+    if _CONTROL_CHARACTER.search(decoded):
         refuse("contains a control character")
     for separator in _ENCODED_SEPARATORS:
         if separator in decoded:
