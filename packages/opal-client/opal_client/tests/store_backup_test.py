@@ -125,6 +125,18 @@ def _policy_updater(
     return updater
 
 
+def _failing_policy_updater(monkeypatch: pytest.MonkeyPatch, store: _Store) -> PolicyUpdater:
+    """One whose connection to the server ends with an error."""
+    updater = _policy_updater(monkeypatch, store)
+
+    async def failing() -> None:
+        msg = "a fault"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(updater, "_subscriber", failing)
+    return updater
+
+
 def _content(backup: Path) -> object:
     return json.loads(backup.read_text())
 
@@ -285,22 +297,48 @@ async def test_an_updater_that_fails_otherwise_stops_a_client_with_a_backup_too(
 ) -> None:
     """A restart may end such a failure. Without one, the client would get no more updates."""
     store = _Store()
-    updater = _policy_updater(monkeypatch, store)
+    updater = _failing_policy_updater(monkeypatch, store)
     client = _client(store, good_backup, policy_updater=updater)
     shutdowns: list[str] = []
     monkeypatch.setattr(client, "_trigger_shutdown", lambda: shutdowns.append("SIGTERM"))
-
-    async def failing() -> None:
-        msg = "a fault"
-        raise RuntimeError(msg)
-
-    monkeypatch.setattr(updater, "_subscriber", failing)
 
     async with asyncio.timeout(STUCK):
         await client.launch_policy_store_dependent_tasks()
 
     assert client._backup_loaded
     assert shutdowns == ["SIGTERM"]
+    await client.stop_client_background_tasks()
+
+
+@pytest.mark.asyncio
+async def test_an_updater_that_fails_stops_the_client_while_the_other_one_still_ends(
+    monkeypatch: pytest.MonkeyPatch, backup: Path
+) -> None:
+    shutdown = asyncio.Event()
+
+    class EndsLate(DataUpdater):
+        """Takes its time to stop, as when the policy store does not answer."""
+
+        @override
+        async def stop(self) -> None:
+            await shutdown.wait()
+            await super().stop()
+
+    store = _Store()
+    client = _client(
+        store,
+        backup,
+        policy_updater=_failing_policy_updater(monkeypatch, store),
+        data_updater=EndsLate(
+            token="client-token", pubsub_url="ws://127.0.0.1:1/ws", policy_store=store
+        ),
+    )
+    monkeypatch.setattr(client, "_trigger_shutdown", shutdown.set)
+
+    async with asyncio.timeout(STUCK):
+        await client.launch_policy_store_dependent_tasks()
+
+    assert shutdown.is_set()
     await client.stop_client_background_tasks()
 
 
