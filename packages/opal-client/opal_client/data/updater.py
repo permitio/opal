@@ -266,18 +266,10 @@ class DataUpdater:
         # Lock to prevent multiple concurrent writes to the same path
         self._dst_lock = HierarchicalLock()
 
-        # Bound how many data update entries may fetch+write concurrently. Updates
-        # are triggered fire-and-forget into an unbounded task pool, so without this
-        # gate a burst (reconnect storm, frequent periodic updates, slow store) could
-        # stack an unbounded number of in-flight datasets in memory. 0 or less turns
-        # the gate off: asyncio.Semaphore(0) would hold every update for good.
         if max_concurrent_data_updates is None:
             max_concurrent_data_updates = opal_client_config.DATA_UPDATER_MAX_CONCURRENT_UPDATES
-        self._update_slot: AbstractAsyncContextManager[None] = (
-            asyncio.Semaphore(max_concurrent_data_updates)
-            if max_concurrent_data_updates > 0
-            else nullcontext()
-        )
+        self._max_concurrent_data_updates = max_concurrent_data_updates
+        self._make_slots()
 
         # References to repeated polling tasks (periodic data fetch)
         self._polling_update_tasks: list[asyncio.Task[None]] = []
@@ -290,9 +282,6 @@ class DataUpdater:
         # The entries that were not saved. Each has a task that tries again, and takes
         # a slot for it: whoever waits longest goes first.
         self._pending = PendingEntries()
-        self._retry_slots = asyncio.Semaphore(_RETRIES_AT_ONCE)
-        # by host and port, while a retry there runs or waits
-        self._host_slots = WeakValueDictionary[str, asyncio.Semaphore]()
         # What updates were given up for since the data sources configuration was loaded: the
         # store, or a source, with the task that asks it. Once it is back, all is loaded again
         self._lost: dict[tuple[str, str], asyncio.Task[object] | None] = {}
@@ -635,10 +624,29 @@ class DataUpdater:
         """Resets internal state so the updater can be started again after being stopped."""
         self._stopping = False
         self._has_connected = False
-        # A new one: it belongs to the event loop it was awaited in, and the updater may be
+        # New ones: each belongs to the event loop it was awaited in, and the updater may be
         # started in another one
         self._stop_requested = asyncio.Event()
+        self._make_slots()
+        if not self._base_data_lock.locked():  # a load that a caller awaits outlives the stop
+            self._base_data_lock = asyncio.Lock()
         self._tasks.restart()
+
+    def _make_slots(self) -> None:
+        # Bound how many data update entries may fetch+write concurrently. Updates
+        # are triggered fire-and-forget into an unbounded task pool, so without this
+        # gate a burst (reconnect storm, frequent periodic updates, slow store) could
+        # stack an unbounded number of in-flight datasets in memory. 0 or less turns
+        # the gate off: asyncio.Semaphore(0) would hold every update for good.
+        self._update_slot: AbstractAsyncContextManager[None] = (
+            asyncio.Semaphore(self._max_concurrent_data_updates)
+            if self._max_concurrent_data_updates > 0
+            else nullcontext()
+        )
+        # For the tasks that fetch the entries that were not saved again (see _retry_slot)
+        self._retry_slots = asyncio.Semaphore(_RETRIES_AT_ONCE)
+        # by host and port, while a retry there runs or waits
+        self._host_slots = WeakValueDictionary[str, asyncio.Semaphore]()
 
     async def start(self) -> None:
         """Starts the DataUpdater.

@@ -14,8 +14,9 @@ is removed: peak concurrent writes then equals the burst size.
 It also checks that updates waiting for one path's lock are saved in the order
 they arrived, so the newest of them is the value the store keeps, that with
 one update slot, updates over a parent path and its children all finish, with
-the store as if they were saved in the order they arrived, and that an update
-gives its slot back when its fetch or save fails or it is cancelled.
+the store as if they were saved in the order they arrived, that an update
+gives its slot back when its fetch or save fails or it is cancelled, and that the
+cap holds back no update for good after the updater starts in another event loop.
 """
 
 import asyncio
@@ -197,6 +198,25 @@ async def test_concurrent_data_updates_are_bounded_by_cap() -> None:
     assert store.peak_active <= cap
     # Sanity: the burst really was larger than the cap, so this is a meaningful bound.
     assert burst > cap
+
+
+def test_updates_past_the_cap_are_applied_after_a_start_in_another_event_loop() -> None:
+    """As when the app of the client starts again, and each time updates wait for a slot."""
+    store = _SlowConcurrencyTrackingStore()
+    updater = _make_updater(store, cap=1)
+
+    async def apply_two() -> None:
+        for name in ("one", "two"):
+            await updater.trigger_data_update(_data_update(name, f"/{name}"))
+        await asyncio.wait_for(updater._tasks.shutdown(), timeout=30)
+
+    asyncio.run(apply_two())
+    assert store.writes == 2
+    updater.reset()
+    asyncio.run(apply_two())
+
+    assert store.writes == 4
+    assert store.peak_active == 1
 
 
 class _PathGatedStore(_SlowConcurrencyTrackingStore):
