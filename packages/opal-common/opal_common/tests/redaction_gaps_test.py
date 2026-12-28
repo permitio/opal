@@ -5,6 +5,7 @@ or an SSH key, passwords holding ``/``, ``?`` or ``#``, credential-named keys in
 dict reprs, and loguru's report of a failing sink.
 """
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -150,13 +151,55 @@ def test_a_credential_named_key_in_a_dict_repr_or_json_is_masked(rendered: str) 
     assert redact_sensitive_text(scrubbed) == scrubbed
 
 
-@pytest.mark.parametrize("name", PASSPHRASE_AND_KEY_NAMES)
+# A quoted key is not percent-encoded, and the value of one named ``key`` is kept (see the tests
+# below).
+SENSITIVE_QUOTED_KEYS = [
+    *(name for name in SENSITIVE_PARAMS if name not in {"access%5Ftoken", "key"}),
+    "api-key",
+    "password",
+    "private_token",
+    "secret",
+    "signature",
+    "x-api-key",
+    "Proxy-Authorization",
+    "Cookie",
+    "Set-Cookie",
+]
+
+
+@pytest.mark.parametrize("name", SENSITIVE_QUOTED_KEYS)
 def test_its_value_is_masked_in_a_dict_repr_and_in_json(name: str) -> None:
     as_repr = f"{{'{name}': '{SECRET}', 'user': 'git'}}"
     as_json = f'{{"{name}": "{SECRET}", "user": "git"}}'
 
     assert redact_sensitive_text(as_repr) == f"{{'{name}': '***', 'user': 'git'}}"
     assert redact_sensitive_text(as_json) == f'{{"{name}": "***", "user": "git"}}'
+
+
+def test_a_decision_log_line_keeps_the_keys_of_its_user_and_resource() -> None:
+    """``?key=`` in a URL is an API key, but ``"key"`` in data says which user or resource."""
+    line = {
+        "msg": "Decision Log",
+        "input": {
+            "user": {"key": "jane", "attributes": {"api_key": SECRET}},
+            "action": "read",
+            "resource": {"type": "doc", "key": "doc-12", "tenant": "acme"},
+        },
+        "result": {"allow": True},
+    }
+
+    # The last is a sink with serialize=True: the line is JSON in a JSON string.
+    for text in (json.dumps(line), repr(line), json.dumps({"text": json.dumps(line)})):
+        assert redact_sensitive_text(text) == text.replace(SECRET, "***")
+
+
+@pytest.mark.parametrize("name", ["url", "key"])
+def test_an_api_key_in_a_url_is_masked_in_json(name: str) -> None:
+    text = f'{{"{name}": "https://api.example.com/v1/data?key={SECRET}&page=2"}}'
+
+    assert redact_sensitive_text(text) == (
+        f'{{"{name}": "https://api.example.com/v1/data?key=***&page=2"}}'
+    )
 
 
 def test_other_keys_in_a_dict_repr_are_kept() -> None:

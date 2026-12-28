@@ -122,7 +122,8 @@ _PARAM_RE = re.compile(
 
 #: A quoted key and its quoted value, as a dict repr or JSON renders them
 #: (including JSON embedded in a JSON string, hence the optional backslash);
-#: the value is masked when ``is_sensitive_name(key)``.
+#: the value is masked when ``is_sensitive_name(key)``, except that of a key
+#: named ``key`` (see ``_mask_sensitive_pair``).
 _QUOTED_PAIR_RE = re.compile(
     r"(?P<prefix>(?P<q>\\?[\"'])(?P<name>[A-Za-z0-9_.\-]{1,128})(?P=q)\s*:\s*"
     r"(?P<vq>\\?[\"']))(?P<value>.*?)(?P=vq)"
@@ -205,6 +206,10 @@ def _mask_sensitive_param(match: re.Match[str]) -> str:
 
 def _mask_sensitive_pair(match: re.Match[str]) -> str:
     name = match.group("name")
+    # In a URL, ``key`` is an API key. In data it is what identifies a thing, such as the user and
+    # the resource in the input of OPA's decision log.
+    if name.lower() == "key":
+        return match.group(0)
     if is_sensitive_name(name) or name.lower() in _COOKIE_HEADERS:
         return f"{match.group('prefix')}***{match.group('vq')}"
     return match.group(0)
