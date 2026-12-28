@@ -143,9 +143,9 @@ What changes:
   connection that lasted less than a minute: the client keeps counting across such connections,
   where 0.10.0 counted again from each connection and reconnected at once after a close that was
   no refusal. So a server that keeps closing connections soon after they open is tried again
-  after up to 120 seconds. The failed attempts of an outage count too: a client whose first
-  connection after the outage is closed within a minute, as by the server's resync, waits up to
-  120 seconds before it connects again. A connection that lasted a minute starts the count again, and after
+  after up to 120 seconds. Failed attempts while the server is away count too: a client
+  whose next connection the server closes within a minute, as its resync does, waits up to 120
+  seconds before it connects again. A connection that lasted a minute starts the count again, and after
   its close the client reconnects at once, unless the server refused it.
 - **A server URL that is not valid stops opal-client.** Such a URL, for example from
   `OPAL_SERVER_URL=opal-server:7002` without `http://`, cannot start to work, and 0.10.0 tried it
