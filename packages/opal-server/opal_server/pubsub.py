@@ -58,6 +58,7 @@ from opal_server.data.data_update_publisher import (
     refuse_too_big_for_the_backbone,
 )
 from opal_server.publisher import (
+    pulsar_uri_for_the_broadcaster,
     redis_uri_for_the_broadcaster,
     warn_on_unescaped_percent_in_uri,
 )
@@ -1239,7 +1240,7 @@ class PubSub:
         buffer_max_bytes = opal_server_config.BROADCAST_REPLAY_BUFFER_MAX_BYTES
         try:
             return EventBroadcaster(
-                redis_uri_for_the_broadcaster(broadcaster_uri),
+                pulsar_uri_for_the_broadcaster(redis_uri_for_the_broadcaster(broadcaster_uri)),
                 self.notifier,
                 channel=opal_server_config.BROADCAST_CHANNEL_NAME,
                 max_retries=opal_server_config.BROADCAST_RECONNECT_MAX_RETRIES,

@@ -124,8 +124,8 @@ What changes:
   value of `OPAL_BROADCAST_CHANNEL_NAME`), stays on the broker and keeps every new broadcast, until
   the broker refuses new ones or its disk is full. Delete it as soon as the last 0.10.0 worker has
   stopped: see [Upgrading to 0.10.1](/tutorials/run_opal_with_pulsar#upgrading-to-0101). A
-  `pulsar://` URI with credentials, a query or a fragment, which 0.10.0 ignored, stops the server
-  at start.
+  `pulsar://` URI with credentials, a query or a fragment, which 0.10.0 ignored, now gets a warning
+  at startup too.
 - **Close codes.** The server closes a `/ws` peer with 1008 and a reason when it refuses the
   peer (a topic it may not use, too many topics, too much data in a publish), with 1013 when the
   peer falls behind or the broadcaster gave up, and with 1012 for the resync after a backbone

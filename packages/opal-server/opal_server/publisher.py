@@ -194,6 +194,40 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
     return urlunsplit((parts.scheme, netloc, path, urlencode(kept), ""))
 
 
+def pulsar_uri_for_the_broadcaster(uri: str) -> str:
+    """``uri``, with only the scheme, host, port and path of a Pulsar URI.
+
+    OPAL 0.10.0 connected to the host and port of a ``pulsar://`` URI and ignored its
+    credentials, query and fragment. The Pulsar backend of the broadcaster refuses a URI that has
+    one, which would stop the server at start: they are dropped, with a warning that shows none of
+    them. A URI with an ``@`` after its host, as when a ``/`` in a password ends the host early,
+    is left to the backend, which refuses it. Other URIs, and one that is not a valid URL, are
+    returned as they are.
+
+    Args:
+        uri: The broadcast URI.
+
+    Returns:
+        The URI to give the broadcaster.
+    """
+    try:
+        parts = urlsplit(uri)
+    except ValueError:
+        return uri
+    credentials, _, address = parts.netloc.rpartition("@")
+    if (
+        parts.scheme != "pulsar"
+        or not (credentials or parts.query or parts.fragment)
+        or "@" in parts.path + parts.query + parts.fragment
+    ):
+        return uri
+    logger.warning(
+        "OPAL_BROADCAST_URI has credentials, a query or a fragment, and the Pulsar broadcaster "
+        "uses none of them: it connects to the host and port of the URI. Remove them from the URI."
+    )
+    return urlunsplit((parts.scheme, address, parts.path, "", ""))
+
+
 def _refuse_an_at_after_the_host(parts: SplitResult, options: list[tuple[str, str]]) -> None:
     """Refuse a Redis URI with an ``@`` after its host, but for one in the value of an option.
 

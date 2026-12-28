@@ -30,6 +30,7 @@ from opal_common.authentication.signer import JWTSigner
 from opal_server import pubsub as pubsub_module
 from opal_server.publisher import (
     password_decodes_to_control_characters,
+    pulsar_uri_for_the_broadcaster,
     redis_uri_for_the_broadcaster,
 )
 from opal_server.pubsub import PubSub
@@ -614,3 +615,55 @@ def test_the_broadcaster_the_server_builds_gets_the_password_of_the_query(
     assert connection_options(url)["password"] == "s3cr%t"
     assert not [r for r in captured_warnings if r["level"].name == "WARNING"]
     assert all("s3cr" not in str(r["message"]) for r in captured_warnings)
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "pulsar://opal:s3cret@pulsar:6650",
+        "pulsar://pulsar:6650?token=s3cret",
+        "pulsar://pulsar:6650#s3cret",
+    ],
+    ids=["credentials", "query", "fragment"],
+)
+def test_what_0_10_0_ignored_in_a_pulsar_uri_is_dropped_with_a_warning(
+    uri: str, captured_warnings: list[Record]
+) -> None:
+    """The Pulsar backend would refuse the URI, and the server would not start."""
+    assert pulsar_uri_for_the_broadcaster(uri) == "pulsar://pulsar:6650"
+    (warning,) = captured_warnings
+    assert warning["level"].name == "WARNING"
+    assert "OPAL_BROADCAST_URI has credentials, a query or a fragment" in warning["message"]
+    assert "s3cret" not in warning["message"]
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "pulsar://pulsar:6650",
+        "pulsar://opal:s3/cret@pulsar:6650",
+        "pulsar://[pulsar:6650?token=s3cret",
+        "postgres://opal:s3cret@db/opal?sslmode=require",
+    ],
+    ids=["plain", "slash-in-the-password", "not-a-valid-url", "another-backbone"],
+)
+def test_other_uris_reach_the_broadcaster_as_written(
+    uri: str, captured_warnings: list[Record]
+) -> None:
+    """The broadcaster refuses the ones it cannot use, without showing the password."""
+    assert pulsar_uri_for_the_broadcaster(uri) == uri
+    assert captured_warnings == []
+
+
+def test_the_broadcaster_the_server_builds_gets_a_pulsar_uri_it_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The driver is not installed here, so the URI is taken where the server hands it over."""
+    given: list[str] = []
+
+    def broadcaster(uri: str, *_args: object, **_kwargs: object) -> None:
+        given.append(uri)
+
+    monkeypatch.setattr(pubsub_module, "EventBroadcaster", broadcaster)
+    PubSub(signer=_signer(), broadcaster_uri="pulsar://opal:s3cret@pulsar:6650")
+    assert given == ["pulsar://pulsar:6650"]

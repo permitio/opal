@@ -40,7 +40,7 @@ To use Apache Pulsar as the backbone, set the `OPAL_BROADCAST_URI` environment v
 OPAL_BROADCAST_URI=pulsar://pulsar-host-name:6650
 ```
 
-The "pulsar://" prefix tells OPAL-server to use Apache Pulsar. The URI takes only a host and a port. Since 0.10.1 the server does not start with one that has credentials, a query or a fragment, which earlier versions ignored.
+The "pulsar://" prefix tells OPAL-server to use Apache Pulsar. The URI takes only a host and a port. The server ignores credentials, a query and a fragment, and since 0.10.1 it logs a warning at startup when the URI has one.
 
 ### Pulsar Topic
 

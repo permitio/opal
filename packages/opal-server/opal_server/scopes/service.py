@@ -647,8 +647,8 @@ class ScopesService:
                 # traceback is still there at DEBUG for anyone chasing a
                 # specific source; the source, scope and reason are in the
                 # line. At ERROR, but at DEBUG for a failed fetch of a source
-                # whose failure was logged at ERROR already and that has not
-                # worked since: opal_server.scopes.git_op_failures counts
+                # whose failure was logged at ERROR already for the same reason
+                # and that has not worked since: opal_server.scopes.git_op_failures counts
                 # every one.
                 logger.log(
                     "DEBUG" if fetcher.repeats_logged_failure(e) else "ERROR",

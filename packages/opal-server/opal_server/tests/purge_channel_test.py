@@ -167,7 +167,7 @@ async def test_handle_purge_message_tolerates_garbage_payload() -> None:
     await handle_purge_message(None, "not-a-dict")
 
 
-# --- F1: SCOPES_PURGE_CHANNEL is server-internal; external RPC peers (clients/
+# --- SCOPES_PURGE_CHANNEL is server-internal; external RPC peers (clients/
 # PDPs) must not be able to publish or subscribe to it (a forged purge would
 # churn the whole fleet's caches). The restriction runs only when a channel is
 # present (external peer); legitimate server/broadcaster traffic is channel=None
@@ -687,8 +687,7 @@ async def test_recreate_after_delete_serializes_and_sees_clean_caches(
     assert order == ["purge-done", ("recreate-in", False)]
 
 
-# --- Round-3 review: the guards above ship green when mutated away. Each test
-# below fails under exactly one mutation of the fix it pins. ---
+# --- Each test below fails when one guard of the purge is taken out. ---
 
 
 @pytest.mark.asyncio
