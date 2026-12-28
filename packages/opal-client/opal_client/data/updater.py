@@ -635,7 +635,9 @@ class DataUpdater:
         """Resets internal state so the updater can be started again after being stopped."""
         self._stopping = False
         self._has_connected = False
-        self._stop_requested.clear()
+        # A new one: it belongs to the event loop it was awaited in, and the updater may be
+        # started in another one
+        self._stop_requested = asyncio.Event()
         self._tasks.restart()
 
     async def start(self) -> None:

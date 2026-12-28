@@ -279,7 +279,12 @@ class PolicyUpdater:
         """Resets internal state so the updater can be started again after being stopped."""
         self._stopping = False
         self._has_connected = False
-        self._stop_requested.clear()
+        # New ones: they belong to the event loop they were awaited in, and the updater may be
+        # started in another one. An update can be queued while the updater is stopped.
+        self._stop_requested = asyncio.Event()
+        queued, self._policy_update_queue = self._policy_update_queue, asyncio.Queue()
+        while not queued.empty():
+            self._policy_update_queue.put_nowait(queued.get_nowait())
         self._tasks.restart()
 
     async def start(self) -> None:

@@ -288,6 +288,9 @@ time.
   handlers after the client stopped, as before. Code that started the client's app by running
   its router's startup handlers itself, such as a parent app that mounts it, now starts nothing
   that way: enter `app.router.lifespan_context(app)` instead.
+- **The client's app can start again in the same process**, as in tests that use Starlette's
+  `TestClient`: the client then loads the policy and the data again, where in 0.10.0 it connected
+  and loaded neither. An inline engine still starts only once per process.
 - **A policy store can tell its instance id.** `get_instance_id()` of a policy store client raises
   `NotImplementedError`, unless the store overrides it, as `OpaClient` does with OPA's
   `labels.id`. A store of your own that restarts empty can return an id that each restart

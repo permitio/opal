@@ -671,7 +671,9 @@ class OpalClient:
         embeds the client adds its own to this app: the lifespan runs them, where the client's
         own handlers ran before.
         """
-        self._stop_requested.clear()
+        if self._stop_requested.is_set():  # the app ran before, and its stop ended the updaters
+            self._stop_requested.clear()
+            self._reset_updaters()
         self._start_background_task(self.start_client_background_tasks())
         try:
             for hook in self._start_hooks:
@@ -907,6 +909,13 @@ class OpalClient:
             if not task.done():
                 task.cancel()
 
+    def _reset_updaters(self) -> None:
+        """Lets the updaters start again after they were stopped."""
+        if self.policy_updater is not None and self.policy_updater:
+            self.policy_updater.reset()
+        if self.data_updater is not None and self.data_updater:
+            self.data_updater.reset()
+
     async def _stop_updaters(self) -> None:
         """Stop running updaters and cancel their tasks."""
         tasks = []
@@ -980,10 +989,7 @@ class OpalClient:
                 return False
             logger.warning("Enabling OPAL server connectivity at runtime")
             self.opal_server_connectivity_disabled = False
-            if self.policy_updater is not None and self.policy_updater:
-                self.policy_updater.reset()
-            if self.data_updater is not None and self.data_updater:
-                self.data_updater.reset()
+            self._reset_updaters()
             self._enable_task = asyncio.create_task(self._start_updaters(shutdown_on_failure=False))
             return True
 

@@ -2,12 +2,14 @@
 
 A stop can come while the client still starts, when the updaters were stopped before, as by turning
 the server connection off, or after the connection to the server failed for good. The server here is
-not reachable, so the pub/sub clients keep trying to connect.
+not reachable, so the pub/sub clients keep trying to connect, except in the test of an app that
+starts again.
 """
 
 import asyncio
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, override
 
@@ -15,6 +17,7 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from loguru import logger
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.client import _LONGEST_LAST_WRITES_SECONDS, OpalClient
 from opal_client.config import opal_client_config
@@ -23,6 +26,7 @@ from opal_client.engine.runner import _LONGEST_STOP_SECONDS
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.schemas.data import DataUpdateReport
+from opal_common.tests.keyless_start import free_port
 
 if TYPE_CHECKING:
     from aiofiles.threadpool.text import AsyncTextIOWrapper
@@ -141,14 +145,74 @@ async def test_a_stop_before_the_updaters_start_keeps_them_from_starting(
     assert _runs_nothing(client)
 
 
-@pytest.mark.asyncio
-async def test_an_app_that_starts_again_starts_its_updaters_again(client: OpalClient) -> None:
-    policy_updater = _policy_updater(client)
-    for _ in range(2):
-        async with asyncio.timeout(STUCK), client.app.router.lifespan_context(client.app):
-            while policy_updater._subscriber_task is None:  # noqa: ASYNC110  # no event is set
-                await asyncio.sleep(0.005)
+@asynccontextmanager
+async def _server(port: int) -> AsyncGenerator[asyncio.Queue[str]]:
+    """An OPAL server without policy and data, and the paths it is asked for."""
+    asked: asyncio.Queue[str] = asyncio.Queue()
+
+    async def pubsub(request: web.Request) -> web.WebSocketResponse:
+        websocket = web.WebSocketResponse()
+        await websocket.prepare(request)
+        async for message in websocket:
+            if call := message.json().get("request"):
+                answer = {"call_id": call["call_id"], "result": True, "result_type": "bool"}
+                await websocket.send_json({"response": answer})
+        return websocket
+
+    async def policy(request: web.Request) -> web.Response:
+        asked.put_nowait(request.path)
+        return web.json_response(
+            {"manifest": [], "hash": "b" * 40, "data_modules": [], "policy_modules": []}
+        )
+
+    async def data_config(request: web.Request) -> web.Response:
+        asked.put_nowait(request.path)
+        return web.json_response({"entries": []})
+
+    app = web.Application()
+    app.router.add_get("/ws", pubsub)
+    app.router.add_get("/policy", policy)
+    app.router.add_get("/data/config", data_config)
+    async with TestServer(app, port=port):
+        yield asked
+
+
+def test_an_app_that_starts_again_loads_policy_and_data_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In an event loop of its own each time, as Starlette's TestClient runs the app.
+
+    Nothing logs an ERROR. One raises where it is logged, which ends an updater that would log it
+    again and again without a pause.
+    """
+    port = free_port()
+    url = f"http://127.0.0.1:{port}"
+    monkeypatch.setattr(opal_client_config, "SERVER_URL", url)
+    monkeypatch.setattr(opal_client_config, "SERVER_PUBSUB_URL", f"ws://127.0.0.1:{port}/ws")
+    monkeypatch.setattr(opal_client_config, "DEFAULT_DATA_SOURCES_CONFIG_URL", f"{url}/data/config")
+    monkeypatch.setattr(opal_client_config, "INLINE_OPA_ENABLED", False)
+    client = OpalClient(policy_store=MockPolicyStoreClient())
+
+    def fail(message: str) -> None:
+        raise AssertionError(message)
+
+    async def start_and_stop() -> None:
+        missing = {"/policy", "/data/config"}
+        async with (
+            _server(port) as asked,
+            asyncio.timeout(STUCK),
+            client.app.router.lifespan_context(client.app),
+        ):
+            while missing:
+                missing.discard(await asked.get())
         assert _runs_nothing(client)
+
+    sink = logger.add(fail, level="ERROR", catch=False)
+    try:
+        for _ in range(2):
+            asyncio.run(start_and_stop())
+    finally:
+        logger.remove(sink)
 
 
 @pytest.mark.asyncio

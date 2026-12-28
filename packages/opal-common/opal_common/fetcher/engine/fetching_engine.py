@@ -138,6 +138,7 @@ class FetchingEngine(BaseFetchingEngine):
             task.cancel()
         # Wait until all worker tasks are cancelled.
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks = []
         # reset queue
         self._queue = None
 
