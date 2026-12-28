@@ -37,6 +37,7 @@ from opal_client.pubsub_connection import (
     pubsub_connect_kwargs,
     wait_before_reconnect_reload,
     warn_of_a_message_too_big,
+    with_extra_callbacks,
 )
 from opal_client.update_retry import retry_may_help, store_may_have_it, store_may_recover
 from opal_common.async_utils import TasksPool, repeated_call
@@ -181,7 +182,9 @@ class DataUpdater:
             callbacks_register (CallbacksRegister, optional): Manages user-defined callbacks.
             opal_client_id (str, optional): A unique identifier for this OPAL client.
             shard_id (str, optional): A partition/shard identifier. Translates to an HTTP header.
-            on_connect (List[PubSubOnConnectCallback], optional): Extra on-connect callbacks.
+            on_connect (List[PubSubOnConnectCallback], optional): Extra on-connect callbacks. They
+                run while the updater loads the data. After one that raises, the updater connects
+                again, once that load has ended.
             on_disconnect (List[OnDisconnectCallback], optional): Extra on-disconnect callbacks.
             max_concurrent_data_updates (int, optional): Max data update entries that may
                 fetch+write concurrently; 0 or less sets no limit. Defaults to
@@ -605,9 +608,7 @@ class DataUpdater:
         reconnected = self._has_connected
         self._has_connected = True
         if self._fetch_on_connect:
-            if reconnected and not await wait_before_reconnect_reload(
-                self._stop_requested, channel
-            ):
+            if reconnected and not await wait_before_reconnect_reload(self._stop_requested):
                 return
             await self.get_base_policy_data()
         if opal_common_config.STATISTICS_ENABLED:
@@ -664,7 +665,7 @@ class DataUpdater:
             self._data_topics,
             self._update_policy_data_callback,
             methods_class=TenantAwareRpcEventClientMethods,
-            on_connect=[self.on_connect, *self._on_connect_callbacks],
+            on_connect=[with_extra_callbacks(self.on_connect, self._on_connect_callbacks)],
             on_disconnect=[self.on_disconnect, *self._on_disconnect_callbacks],
             additional_headers=self._extra_headers,
             keep_alive=opal_client_config.KEEP_ALIVE_INTERVAL,

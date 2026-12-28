@@ -20,6 +20,7 @@ from opal_client.pubsub_connection import (
     pubsub_connect_kwargs,
     wait_before_reconnect_reload,
     warn_of_a_message_too_big,
+    with_extra_callbacks,
 )
 from opal_client.update_retry import retry_may_help, run_to_end, store_may_recover
 from opal_common.async_utils import TasksPool
@@ -91,7 +92,8 @@ class PolicyUpdater:
             callbacks_register (CallbacksRegister, optional): The callbacks the policy updates
                 are reported to. Defaults to an empty register.
             opal_client_id (str, optional): The client's id in the statistics the server keeps.
-            on_connect (list, optional): Extra on-connect callbacks.
+            on_connect (list, optional): Extra on-connect callbacks. After one that raises, the
+                updater connects again, once it has asked for the policy.
             on_disconnect (list, optional): Extra on-disconnect callbacks.
         """
         # defaults
@@ -249,7 +251,7 @@ class PolicyUpdater:
         logger.info("Connected to server")
         reconnected = self._has_connected
         self._has_connected = True
-        if reconnected and not await wait_before_reconnect_reload(self._stop_requested, channel):
+        if reconnected and not await wait_before_reconnect_reload(self._stop_requested):
             return
         await self.trigger_update_policy()
         if opal_common_config.STATISTICS_ENABLED:
@@ -348,7 +350,7 @@ class PolicyUpdater:
         self._client = PubSubClient(
             topics=self._topics,
             callback=self._update_policy_callback,
-            on_connect=[self._on_connect, *self._on_connect_callbacks],
+            on_connect=[with_extra_callbacks(self._on_connect, self._on_connect_callbacks)],
             on_disconnect=[self._on_disconnect, *self._on_disconnect_callbacks],
             additional_headers=self._extra_headers,
             keep_alive=opal_client_config.KEEP_ALIVE_INTERVAL,

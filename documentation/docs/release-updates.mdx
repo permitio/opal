@@ -181,7 +181,9 @@ What changes:
   the library's `PubSubClient` with `pubsub_connect_kwargs()`, which takes no argument now.
   `handshake_refused_status`, `HANDSHAKE_REFUSED_STATUSES` and `CLOSE_MESSAGE_TOO_BIG` are
   removed. A call that the server does not answer in time raises `TimeoutError`, not
-  `RpcChannelClosedException`.
+  `RpcChannelClosedException`. `ClosedBeforeReloadError` is removed too, and
+  `wait_before_reconnect_reload()` takes only the `stopping` event: the library ends the wait when
+  the connection closes.
 
 #### Scopes
 

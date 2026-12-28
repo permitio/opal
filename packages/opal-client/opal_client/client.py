@@ -142,9 +142,12 @@ class OpalClient:
             store_backup_interval: Defaults to STORE_BACKUP_INTERVAL.
             offline_mode_enabled: Defaults to OFFLINE_MODE_ENABLED.
             shard_id: The shard a new data updater asks for (the X-Shard-ID header).
-            on_data_updater_connect: Extra on-connect callbacks of a new data updater.
+            on_data_updater_connect: Extra on-connect callbacks of a new data updater. They run
+                while the updater loads the data. After one that raises, the updater connects
+                again, once that load has ended.
             on_data_updater_disconnect: Extra on-disconnect callbacks of a new data updater.
-            on_policy_updater_connect: Extra on-connect callbacks of a new policy updater.
+            on_policy_updater_connect: Extra on-connect callbacks of a new policy updater. After
+                one that raises, the updater connects again, once it has asked for the policy.
             on_policy_updater_disconnect: Extra on-disconnect callbacks of a new policy updater.
         """
         self._shard_id = shard_id

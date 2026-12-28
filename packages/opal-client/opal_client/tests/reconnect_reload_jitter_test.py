@@ -9,7 +9,9 @@ updater starts (or is reset, as when connectivity is enabled again)
 reloads at once, and 0 turns the wait off.
 
 A stop, or the new connection closing, ends the wait at once: no reload
-follows, and after a close the updater connects again.
+follows, and after a close the updater connects again. After a connect
+callback of the code that embeds the client raised, it connects again too, but
+only once it has reloaded.
 
 The tests choose the time drawn: an hour, a wait only an event can end, or
 none. Each then follows the updater from event to event.
@@ -38,6 +40,7 @@ from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.schemas.data import DataSourceConfig
+from opal_common.tests.loop_clock import LoopClock
 
 AN_HOUR = 3600
 #: How long a test waits for an event before it fails. Only a broken wait gets there.
@@ -130,13 +133,15 @@ def _policy_updater(
     async def requests() -> int:
         policy_server.asked_last.clear()
         await updater.trigger_update_policy([LAST])
-        fetching = asyncio.create_task(updater.handle_policy_updates())
+        started = updater._policy_update_task is not None
+        fetching = None if started else asyncio.create_task(updater.handle_policy_updates())
         try:
             async with asyncio.timeout(STUCK):
                 await policy_server.asked_last.wait()
         finally:
-            fetching.cancel()
-            await fetching
+            if fetching is not None:
+                fetching.cancel()
+                await fetching
         return policy_server.requests
 
     return updater, updater._on_connect, requests
@@ -280,24 +285,6 @@ async def test_stop_ends_the_wait_and_skips_the_reload(
     assert await requests() == 1
 
 
-@pytest.mark.asyncio
-@UPDATERS
-async def test_the_connection_closing_ends_the_wait_and_skips_the_reload(
-    make_updater: _MakeUpdater, policy_server: PolicyServer, draws: Draws
-) -> None:
-    _, on_connect, requests = make_updater(policy_server)
-    await _connect(on_connect)
-    channel = _channel()
-    reconnect = asyncio.create_task(on_connect(MagicMock(), channel))
-    await draws.next()
-
-    await channel.close()
-
-    await _ended(reconnect)
-    assert isinstance(reconnect.exception(), pubsub_connection.ClosedBeforeReloadError)
-    assert await requests() == 1
-
-
 class PubSubServer:
     """A pub/sub server that can close its clients' connections.
 
@@ -366,6 +353,33 @@ async def test_a_connection_closed_during_the_wait_is_made_again(
             await updater.stop()
     errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
     assert errors == []
+
+
+@pytest.mark.asyncio
+@UPDATERS
+async def test_a_connect_callback_that_always_fails_does_not_keep_the_updater_from_reloading(
+    make_updater: _MakeUpdater, policy_server: PolicyServer, draws: Draws
+) -> None:
+    async def on_connect(_client: PubSubClient, _channel: RpcChannel) -> None:
+        msg = "a fault"
+        raise RuntimeError(msg)
+
+    draws.delay = 5
+    clock = LoopClock()
+    async with PubSubServer() as server:
+        updater, _, requests = make_updater(
+            policy_server, pubsub_url=server.url, on_connect=[on_connect]
+        )
+        await updater.start()
+        try:
+            await draws.next()  # connected for the second time
+            draws.delay = AN_HOUR
+            clock.advance(5)
+            await draws.next()  # and for the third
+
+            assert await requests() == 2
+        finally:
+            await updater.stop()
 
 
 @pytest.mark.asyncio
