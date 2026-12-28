@@ -48,6 +48,7 @@ from opal_common.middleware import configure_middleware
 from opal_common.schemas.security import PeerType
 from opal_common.security.sslcontext import get_custom_ssl_context
 from tenacity import RetryError
+from websockets.exceptions import InvalidURI
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
@@ -876,8 +877,9 @@ class OpalClient:
 
         Args:
             shutdown_on_failure: If True (default, used at startup), trigger
-                SIGTERM on failure. If False (used from runtime enable), revert
-                to disconnected state and let the client continue serving.
+                SIGTERM on failure, unless the policy store has the backup. If
+                False (used from runtime enable), or with the backup loaded,
+                revert to disconnected state and let the client continue serving.
         """
         if self.opal_server_connectivity_disabled:
             logger.debug("_start_updaters: skipping because OPAL server connectivity is disabled")
@@ -894,13 +896,26 @@ class OpalClient:
         except asyncio.CancelledError:
             self._cancel_unfinished(tasks)
             raise
-        except Exception:
+        except Exception as error:
             self._cancel_unfinished(tasks)
-            if shutdown_on_failure:
+            # the connectivity can be enabled again only once both updaters have stopped
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if isinstance(error, InvalidURI):
+                logger.error(  # noqa: TRY400  # a wrong setting, which the message names
+                    "The URL of the OPAL server is not valid: {reason}. OPAL_SERVER_URL has to "
+                    "start with http:// or https://, and OPAL_SERVER_WS_URL and "
+                    "OPAL_SERVER_PUBSUB_URL, when they are set, with ws:// or wss://",
+                    reason=error.msg,
+                )
+            else:
                 logger.exception("Failed to launch background task")
+            if shutdown_on_failure and not self._backup_loaded:
                 self._trigger_shutdown()
             else:
-                logger.exception("Runtime enable failed, reverting to disconnected state")
+                logger.warning(
+                    "The client runs on without the OPAL server: it serves what the policy store "
+                    "has, and gets no updates"
+                )
                 self.opal_server_connectivity_disabled = True
 
     @staticmethod

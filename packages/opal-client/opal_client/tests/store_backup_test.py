@@ -117,10 +117,10 @@ def _client(
     )
 
 
-def _policy_updater(monkeypatch: pytest.MonkeyPatch, store: _Store) -> PolicyUpdater:
-    updater = PolicyUpdater(
-        token="client-token", pubsub_url="ws://127.0.0.1:1/ws", policy_store=store
-    )
+def _policy_updater(
+    monkeypatch: pytest.MonkeyPatch, store: _Store, pubsub_url: str = "ws://127.0.0.1:1/ws"
+) -> PolicyUpdater:
+    updater = PolicyUpdater(token="client-token", pubsub_url=pubsub_url, policy_store=store)
     monkeypatch.setattr(updater, "_policy_fetcher", _Fetcher())
     return updater
 
@@ -222,6 +222,37 @@ async def test_an_engine_that_restarts_during_a_backup_leaves_the_last_one(
     assert _files_beside(good_backup) == [good_backup.name]
     await client.stop_client_background_tasks()
     await running
+
+
+@pytest.mark.parametrize("has_backup", [True, False])
+@pytest.mark.asyncio
+async def test_a_server_url_that_is_not_valid_stops_only_a_client_without_a_backup(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    backup: Path,
+    *,
+    has_backup: bool,
+) -> None:
+    """With the backup in the policy store, the client serves it, as without a server."""
+    if has_backup:
+        request.getfixturevalue("good_backup")
+    store = _Store()
+    updater = _policy_updater(monkeypatch, store, pubsub_url="opal-server:7002/ws")
+    client = _client(store, backup, policy_updater=updater)
+    shutdowns: list[str] = []
+    monkeypatch.setattr(client, "_trigger_shutdown", lambda: shutdowns.append("SIGTERM"))
+
+    with capture_logs() as logs:
+        async with asyncio.timeout(STUCK):
+            await client.launch_policy_store_dependent_tasks()
+    runs_without_server = client.opal_server_connectivity_disabled
+    await client.stop_client_background_tasks()
+
+    assert shutdowns == ([] if has_backup else ["SIGTERM"])
+    assert runs_without_server is has_backup
+    [error] = [line for line in logs.text if "The URL of the OPAL server is not valid" in line]
+    assert "| ERROR" in error
+    assert not [line for line in logs.text if "Traceback" in line]
 
 
 @pytest.mark.asyncio

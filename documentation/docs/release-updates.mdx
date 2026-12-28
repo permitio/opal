@@ -131,6 +131,12 @@ What changes:
   no refusal. So a server that keeps closing connections soon after they open is tried again
   after up to 120 seconds. A connection that lasted a minute starts the count again, and after
   its close the client reconnects at once, unless the server refused it.
+- **A server URL that is not valid stops opal-client.** Such a URL, for example from
+  `OPAL_SERVER_URL=opal-server:7002` without `http://`, cannot start to work, and 0.10.0 tried it
+  again and again. The client now logs `The URL of the OPAL server is not valid` (ERROR) with the
+  settings to check, and stops. In offline mode, once the backup is loaded, it runs on without the
+  server instead, as with its connection to the server turned off: it serves the backup and gets no
+  updates.
 - **Slow peers.** [`OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT`](/getting-started/configuration#opal_pubsub_client_reply_timeout)
   is now the time a peer may go without acknowledging any message while it has some pending;
   each acknowledgement starts it again. `OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES` counts each
