@@ -351,9 +351,9 @@ async def test_an_outage_that_flaps_before_it_settles_resyncs_the_clients_once(
                 await _gap(pubsub, backbone)
                 await _wait_for(lambda: broadcaster.is_connected)
                 clock.advance(_TEN_MINUTES / 2)
-                # A resync that did not wait for the settle time would start within these turns.
+                # A resync that did not wait for the settle time would close it within these turns.
                 await loop_turns()
-                assert starting_with(logs.emitted, "Broadcaster recovered after a gap") == []
+                assert client.close_codes == []
             clock.advance(_TEN_MINUTES / 2)
             await _wait_for(lambda: client.close_codes)
             # The recovery of the outage has ended: a second resync would have come before.
@@ -376,8 +376,10 @@ async def test_a_publish_in_an_outage_reaches_the_other_worker_once_the_backbone
     """
     monkeypatch.setattr(opal_server_config, "BROADCAST_REPLAY_BUFFER_MAX_BYTES", max_bytes)
     monkeypatch.setattr(opal_server_config, "BROADCAST_FREEZE_ON_DISCONNECT", False)
+    clock = LoopClock()
     backbone = SharedBackbone()
-    publisher, other = _worker(backbone), _worker(backbone)
+    publisher = _slow_to_settle(backbone, monkeypatch)
+    other = _slow_to_settle(backbone, monkeypatch)
     sender, receiver = publisher.broadcaster, other.broadcaster
     assert sender is not None
     assert receiver is not None
@@ -390,6 +392,9 @@ async def test_a_publish_in_an_outage_reaches_the_other_worker_once_the_backbone
         await _wait_for(lambda: sender.in_gap and receiver.in_gap)
         await publisher.endpoint.publish([A_DATA], {"update": 2})
         backbone.recover()
+        # The backbone keeps nothing for a worker that is not subscribed again yet.
+        await _wait_for(lambda: sender.is_connected and receiver.is_connected)
+        clock.advance(_TEN_MINUTES)
         await _wait_for(lambda: len(received) == 2)
     assert received == [{"update": 1}, {"update": 2}]
 

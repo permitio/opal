@@ -316,7 +316,8 @@ def _restarting_broadcaster(
         max_retries=max_retries,
         backoff_min=0.01,
         backoff_max=0.02,
-        operation_timeout=1.0,
+        # Only ends an operation that hangs: with one retry, a slow first connect would count.
+        operation_timeout=30.0,
     )
     _swap_broadcaster(server, broadcaster, monkeypatch)
     server._wire_broadcaster_give_up()
