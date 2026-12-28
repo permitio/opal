@@ -110,7 +110,8 @@ class FreezingPubSubEndpoint(PubSubEndpoint):
 
     A worker freezes in every gap: before its first subscription too, and when the other workers
     kept theirs. Those workers' clients are not resynced then, and get a frozen update only once
-    it is published again.
+    it is published again. A worker whose broadcaster runs no reader, as one without clients may
+    be outside scopes mode, has no gap: the library holds its publish for the other workers.
 
     Topics prefixed ``__`` and ``freeze_exempt_topics`` are never frozen: they carry the
     coordination of the servers (statistics, keepalive, the git webhook trigger, the scopes'

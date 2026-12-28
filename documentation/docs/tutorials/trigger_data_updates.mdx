@@ -187,5 +187,7 @@ While the gap lasts, a resend is answered `"delivered": false` again.
 
 Each such update counts [`opal_server.broadcast.frozen_publishes`](/tutorials/monitoring_opal#pubsub-metrics) with `kind:data`, once for each group of its topics that are sent the same entries (once when all its entries are on the same topics), and the first of a gap logs a WARNING on the server (`Broadcaster backbone gap; freezing publish`).
 The route checks for a gap before it publishes: an update caught by a gap that opens in between is counted and logged as frozen, but its answer has no `delivered` field.
-A worker that has not connected to the backbone since it started, as when it starts while the backbone is down, freezes in the same way since 0.10.1 and answers `"delivered": false`.
+A worker that has not been able to reach the backbone since it started, as when it starts while the backbone is down, freezes in the same way since 0.10.1 and answers `"delivered": false`.
 0.10.0 sent the update to that worker's own clients and kept it for the other workers.
+Outside scopes mode, with [`OPAL_STATISTICS_ENABLED`](/getting-started/configuration#opal_statistics_enabled) off, a worker without clients may not listen to the backbone at all.
+Such a worker does not freeze: during an outage it holds the update (up to [`OPAL_BROADCAST_REPLAY_BUFFER_SIZE`](/getting-started/configuration#opal_broadcast_replay_buffer_size)), sends it to the other workers once the backbone is back, and answers without `delivered`.

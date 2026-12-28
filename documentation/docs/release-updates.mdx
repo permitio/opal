@@ -42,11 +42,11 @@ setting must change at once.
   again. It then closes its clients with code 1012 so they fetch their policy and data again,
   as before. A broadcast that the backbone takes longer than 10 seconds to accept is held too.
   With [`OPAL_BROADCAST_FREEZE_ON_DISCONNECT`](/getting-started/configuration#opal_broadcast_freeze_on_disconnect)
-  on, a worker that has not reached the backbone since it started now freezes its publishes as
-  well: it sends an update to no client and answers a data update with `"delivered": false`,
-  where 0.10.0 sent it to its own clients and held it for the other workers. Send such a data
-  update again. Outside scopes mode, the policy watcher's leader now pulls the policy repository
-  once after each outage, for the webhooks it missed, whatever
+  on, a worker that has not been able to reach the backbone since it started now freezes its
+  publishes as well: it sends an update to no client and answers a data update with
+  `"delivered": false`, where 0.10.0 sent it to its own clients and held it for the other
+  workers. Send such a data update again. Outside scopes mode, the policy watcher's leader
+  now pulls the policy repository once after each outage, for the webhooks it missed, whatever
   [`OPAL_BROADCAST_RESYNC_ON_RECONNECT`](/getting-started/configuration#opal_broadcast_resync_on_reconnect)
   is set to. In scopes mode the leader runs one sync pass of every scope after an outage, as in
   0.10.0: only with `OPAL_BROADCAST_RESYNC_ON_RECONNECT` on, and a source in backoff waits for
