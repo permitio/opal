@@ -88,6 +88,12 @@ _SCOPES_DRAIN_TIMEOUT = 5.0
 _GIVE_UP_CLOSE_WAIT_SECONDS = 11.0
 # How often it looks whether they are closed.
 _GIVE_UP_CLOSE_POLL_SECONDS = 0.05
+# The shortest time between two restarts of a worker whose broadcaster gives up, counted
+# from when the worker began reading the backbone. A restart costs a worker's start and a
+# reconnect and reload of each of its clients, far more than an attempt to reach the
+# backbone, so this does not get shorter with BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS. A
+# longer value of that setting takes its place.
+_GIVE_UP_RESTART_INTERVAL_SECONDS = 30.0
 
 # Parent of every stdlib logger fastapi_websocket_rpc and fastapi_websocket_pubsub
 # create (e.g. ``fastapi_ws_rpc.RPC_CHANNEL``, ``fastapi_ws_rpc.pubsub.EventNotifier``).
@@ -778,8 +784,10 @@ class OpalServer:
         The new worker counts its attempts from 0 and makes the first at once, so with few
         retries and the backbone down, restarting at once restarted each worker several times
         a second. A worker that began reading the backbone less than
-        ``BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`` ago waits out the rest first: at most one
-        restart per worker per maximum backoff. One that read it longer restarts at once.
+        ``_GIVE_UP_RESTART_INTERVAL_SECONDS`` ago, or less than
+        ``BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`` when that is longer, waits out the rest
+        first: at most one restart per worker in that time. One that read it longer restarts
+        at once.
 
         The wait is in the hook, so the reader still runs meanwhile and the worker stays
         alive on ``/healthz/live``. The restart itself comes once the hook returned and the
@@ -799,15 +807,19 @@ class OpalServer:
                 return
             restarting = True
             logger.error("Broadcaster gave up reconnecting to the backbone; restarting this worker")
-            interval = opal_server_config.BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS
+            interval = max(
+                opal_server_config.BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS,
+                _GIVE_UP_RESTART_INTERVAL_SECONDS,
+            )
             wait = interval - (time.monotonic() - self._backbone_reading_since)
             if wait > 0:
                 logger.info(
                     "Restarting the worker in {wait:.1f}s: while the backbone is down, "
-                    "a worker restarts at most once every {interval:g}s "
-                    "(OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS)",
+                    "a worker restarts at most once every {interval:g}s (the longer of "
+                    "{shortest:g}s and OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS)",
                     wait=wait,
                     interval=interval,
+                    shortest=_GIVE_UP_RESTART_INTERVAL_SECONDS,
                 )
                 await asyncio.sleep(wait)
             reader = broadcaster.get_reader_task()

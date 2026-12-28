@@ -28,7 +28,7 @@ from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_common.utils import get_authorization_header
 from opal_server import pubsub as pubsub_module
-from opal_server.config import opal_server_config
+from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.pubsub import NOTIFY_CHANNEL_CLOSED_METRIC, PubSub
 from opal_server.tests.pubsub_reply_timeout_test import _NeverAcknowledges, _scoped_peer
 from opal_server.tests.scoped_topic_subscriptions_test import (
@@ -108,6 +108,25 @@ async def _received_by_the_clients_of(pubsub: PubSub) -> list[object]:
 
     await pubsub.notifier.subscribe("clients", [A_DATA], record)
     return received
+
+
+_WAIT_SETTINGS = (
+    "BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS",
+    "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS",
+    "BROADCAST_RESYNC_SETTLE_SECONDS",
+)
+# Failed attempts after which the waits between them have reached their maximum: 0.5 seconds
+# doubles to 5 by the fifth.
+_ATTEMPTS_OF_A_LONG_OUTAGE = 6
+
+
+def _default_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Undo ``quick_broadcaster``: the waits of a server whose operator set none of them."""
+    for name in _WAIT_SETTINGS:
+        monkeypatch.delenv(f"OPAL_{name}", raising=False)
+    unset = OpalServerConfig(prefix="OPAL_")
+    for name in _WAIT_SETTINGS:
+        monkeypatch.setattr(opal_server_config, name, getattr(unset, name))
 
 
 class _LaterHook:
@@ -552,3 +571,76 @@ async def test_the_servers_own_topics_reach_the_other_worker_after_an_outage_by_
         await _wait_for(lambda: len(received) == len(topics))
     # Each broadcast is delivered in a task of its own, so in any order.
     assert sorted(received) == sorted(topics)
+
+
+@pytest.mark.asyncio
+async def test_with_the_default_settings_an_update_waits_5_seconds_at_most_after_a_long_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An update a worker takes once it is subscribed again reaches the other worker's clients.
+
+    Within 5 seconds, the default OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS, also after an
+    outage long enough for the waits between the attempts to reach that maximum.
+    """
+    _default_waits(monkeypatch)
+    longest = opal_server_config.BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS
+    clock = LoopClock()
+    backbone = SharedBackbone()
+    publisher, other = _worker(backbone), _worker(backbone)
+    # The broadcasters have read the settings; the resync reads its random wait when it runs.
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_SETTLE_SECONDS", 0.0)
+    sender, receiver = publisher.broadcaster, other.broadcaster
+    assert sender is not None
+    assert receiver is not None
+    received = await _received_by_the_clients_of(other)
+    async with sender.get_listening_context(), receiver.get_listening_context():
+        await _wait_for(lambda: backbone.subscriber_count() == 2)
+        backbone.fault()
+        await _wait_for(lambda: sender.in_gap and receiver.in_gap)
+        # Each move of the clock ends the wait of both workers, and each then fails an attempt.
+        for _ in range(_ATTEMPTS_OF_A_LONG_OUTAGE):
+            attempts = backbone.opened + 2
+            clock.advance(longest)
+            await _wait_for(lambda attempts=attempts: backbone.opened >= attempts)
+        backbone.recover()
+        clock.advance(longest)
+        await _wait_for(lambda: sender.is_connected and receiver.is_connected)
+        # The clock runs on real time, so a longer wait would only make the lines below slow.
+        assert sender._settled_at - clock.time() <= 5.0
+        await publisher.endpoint.publish([A_DATA], {"update": 1})
+        clock.advance(5.0)
+        await _wait_for(lambda: received == [{"update": 1}])
+
+
+@pytest.mark.asyncio
+async def test_a_worker_holds_its_broadcasts_as_long_as_a_peer_may_take_to_come_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After an outage, and not only for the settle time: the waits between attempts are random.
+
+    A worker whose waits are ten minutes long may subscribe again ten minutes after another.
+    The update that one took meanwhile is held until then, and reaches a worker that came back
+    five minutes later. Sent after the settle time alone, it would reach no one.
+    """
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS", _TEN_MINUTES)
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", _TEN_MINUTES)
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_SETTLE_SECONDS", 0.0)
+    clock = LoopClock()
+    backbone = SharedBackbone()
+    publisher, other = _worker(backbone), _worker(backbone)
+    sender, receiver = publisher.broadcaster, other.broadcaster
+    assert sender is not None
+    assert receiver is not None
+    received = await _received_by_the_clients_of(other)
+    async with sender.get_listening_context():
+        await _gap(publisher, backbone)
+        clock.advance(_TEN_MINUTES)
+        await _wait_for(lambda: sender.is_connected)
+        await publisher.endpoint.publish([A_DATA], {"update": 1})
+        clock.advance(_TEN_MINUTES / 2)
+        # A broadcaster that waited the settle time alone would send it within these turns.
+        await loop_turns()
+        async with receiver.get_listening_context():
+            await _wait_for(lambda: backbone.subscriber_count() == 2)
+            clock.advance(_TEN_MINUTES / 2)
+            await _wait_for(lambda: received == [{"update": 1}])

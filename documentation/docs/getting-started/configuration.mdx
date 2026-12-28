@@ -966,7 +966,7 @@ No effect since 0.10.1: the broadcaster always reconnects to the backbone, and k
 
 Default: `0`
 
-Failed attempts in a row to reach the backbone before the broadcaster gives up (`0` = retry forever). The worker then closes its clients with code 1013 and restarts. An attempt that fails to connect or subscribe counts, and so does a subscription lost before it carried a broadcast or held for `OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS` (and at least a second); a subscription that did either starts the count, and the backoff, over. A worker restarts no sooner than [`OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`](#opal_broadcast_reconnect_backoff_max_seconds) after it began reading the backbone: one that gives up earlier logs when it restarts and waits until then, so while the backbone stays down each worker restarts at most once in that time.
+Failed attempts in a row to reach the backbone before the broadcaster gives up (`0` = retry forever). The worker then closes its clients with code 1013 and restarts. An attempt that fails to connect or subscribe counts, and so does a subscription lost before it carried a broadcast or held for `OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS` (and at least a second); a subscription that did either starts the count, and the backoff, over. A worker restarts no sooner than 30 seconds after it began reading the backbone, or [`OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`](#opal_broadcast_reconnect_backoff_max_seconds) when that is longer: one that gives up earlier logs when it restarts and waits until then, so while the backbone stays down each worker restarts at most once in that time.
 
 #### OPAL_BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS
 
@@ -976,9 +976,9 @@ Longest wait in seconds after the broadcaster's first failed attempt to reach th
 
 #### OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS
 
-Default: `30.0`
+Default: `5.0`
 
-Longest wait in seconds between two of the broadcaster's attempts to reach the backbone.
+Longest wait in seconds between two of the broadcaster's attempts to reach the backbone. It is also the longest a worker that is subscribed again waits, after an outage, before it sends the broadcasts it held, unless [`OPAL_BROADCAST_RESYNC_SETTLE_SECONDS`](#opal_broadcast_resync_settle_seconds) is longer. A lower value sends updates to the other workers' clients sooner after an outage, and makes more attempts and log lines during one: with the default, a worker tries every 2.5 to 5 seconds in a long outage and logs a WARNING for each failed attempt. The default was `30.0` before 0.10.1.
 
 #### OPAL_BROADCAST_REPLAY_BUFFER_SIZE
 

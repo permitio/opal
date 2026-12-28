@@ -18,7 +18,7 @@ from opal_common.http_utils import redact_sensitive_text
 from opal_common.tests.keyless_start import error_lines, free_port, keyless_env, run
 from opal_common.tests.log_capture import capture_records
 from opal_server import pubsub as pubsub_module
-from opal_server.config import opal_server_config
+from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.server import OpalServer
 from opal_server.tests.scoped_topic_subscriptions_test import _peer, _publish, _pubsub, _serving
 from opal_server.tests.webhook_secret_required_test import key_files
@@ -66,6 +66,14 @@ def test_the_broadcaster_gets_the_broadcast_settings(built: list[dict[str, Any]]
             "buffer_max_bytes": 4567,
         }
     ]
+
+
+def test_the_longest_wait_between_reconnect_attempts_is_5_seconds_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", raising=False)
+
+    assert OpalServerConfig(prefix="OPAL_").BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS == 5.0
 
 
 @pytest.mark.parametrize(

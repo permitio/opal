@@ -148,7 +148,7 @@ services:
       OPAL_REDIS_URL: "redis://redis:6379"
       OPAL_BROADCAST_URI: "postgres://opal:opal@postgres:5432/opal"
       # Make the broadcaster reconnect fast + deterministic for the postgres-
-      # bounce test (defaults are 30s max backoff / 2s settle). Harmless to the
+      # bounce test (defaults are 5s max backoff / 2s settle). Harmless to the
       # single-worker tests, which don't exercise cross-worker fan-out.
       OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS: "2"
       OPAL_BROADCAST_RESYNC_SETTLE_SECONDS: "2"

@@ -36,7 +36,7 @@ from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import health
 from opal_server import server as server_module
-from opal_server.config import opal_server_config
+from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_fetcher import (
     SOURCE_ID_RE,
     GitPolicyFetcher,
@@ -327,6 +327,7 @@ def _restarting_broadcaster(
 def _giving_up_broadcaster(server: OpalServer, monkeypatch: pytest.MonkeyPatch) -> EventBroadcaster:
     """A broadcaster that gives up on its second attempt, wired to restart ``server`` at once."""
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", 0.0)
+    monkeypatch.setattr(server_module, "_GIVE_UP_RESTART_INTERVAL_SECONDS", 0.0)
     backbone = SharedBackbone()
     backbone.fault()
     return _restarting_broadcaster(server, backbone, monkeypatch, max_retries=2)
@@ -415,50 +416,90 @@ async def test_a_client_that_is_never_closed_holds_the_restart_only_so_long(
 
 
 @pytest.mark.asyncio
-async def test_a_worker_that_gives_up_soon_after_it_started_waits_out_the_backoff(
-    scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("shortest", "backoff_max"),
+    [(3600.0, 5.0), (30.0, 3600.0)],
+    ids=["the shortest time between two restarts", "a longer maximum backoff"],
+)
+async def test_a_worker_that_gives_up_soon_after_it_started_waits_out_the_longer_of_the_two(
+    scopes_server: OpalServer,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    shortest: float,
+    backoff_max: float,
 ) -> None:
-    """A worker that gives up at once restarts only after the maximum backoff.
+    """A worker that gives up at once restarts only an hour after it began reading.
 
-    With the backbone down and one retry, a new worker gives up at once. It restarts once
-    BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS have passed since it began reading, and stays
-    alive meanwhile, so gunicorn does not restart it several times a second.
+    With the backbone down and one retry, a new worker gives up at once. It restarts once the
+    shortest time between two restarts has passed since it began reading the backbone, or
+    BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS when that is longer, and stays alive meanwhile, so
+    gunicorn does not restart it several times a second.
     """
     interval = 3600.0
     clock = LoopClock()
     monkeypatch.setattr(server_module, "time", TimeWith(clock.time))
     shutdowns: list[float] = []
     monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(clock.time()))
-    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", interval)
-    lines: list[str] = []
-    sink = logger.add(lambda m: lines.append(m.record["message"]), level="INFO")
+    monkeypatch.setattr(server_module, "_GIVE_UP_RESTART_INTERVAL_SECONDS", shortest)
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", backoff_max)
     backbone = SharedBackbone()
     backbone.fault()
     started = clock.time()
     broadcaster = _restarting_broadcaster(scopes_server, backbone, monkeypatch, max_retries=1)
-    try:
+    with capture_records() as logs:
         async with broadcaster.get_listening_context():
-            await until(lambda: any(x.startswith("Restarting the worker in") for x in lines))
+            await until(lambda: starting_with(logs.emitted, "Restarting the worker in"))
             # A restart that did not wait for the clock would come within these turns.
             await loop_turns()
             assert shutdowns == []
             assert broadcaster.is_healthy
-            clock.advance(interval)
+            clock.advance(interval / 2)
+            # So would one that waited the shorter of the two.
+            await loop_turns()
+            assert shutdowns == []
+            clock.advance(interval / 2)
             await until(lambda: shutdowns)
-    finally:
-        logger.remove(sink)
     assert len(shutdowns) == 1
     assert shutdowns[0] - started >= interval
-    assert (
-        lines.count("Broadcaster gave up reconnecting to the backbone; restarting this worker") == 1
+    [waiting] = starting_with(logs.emitted, "Restarting the worker in")
+    assert "at most once every 3600s" in waiting["message"]
+    [gave_up] = starting_with(logs.emitted, "Broadcaster gave up reconnecting to the backbone")
+    assert gave_up["message"].endswith("restarting this worker")
+
+
+@pytest.mark.asyncio
+async def test_with_the_default_settings_a_worker_that_gives_up_at_once_restarts_after_30_seconds(
+    scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not after 5, the default maximum backoff: a restart costs more than an attempt."""
+    clock = LoopClock()
+    monkeypatch.setattr(server_module, "time", TimeWith(clock.time))
+    shutdowns: list[int] = []
+    monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1))
+    monkeypatch.delenv("OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", raising=False)
+    monkeypatch.setattr(
+        opal_server_config,
+        "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS",
+        OpalServerConfig(prefix="OPAL_").BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS,
     )
+    backbone = SharedBackbone()
+    backbone.fault()
+    broadcaster = _restarting_broadcaster(scopes_server, backbone, monkeypatch, max_retries=1)
+    with capture_records() as logs:
+        async with broadcaster.get_listening_context():
+            await until(lambda: starting_with(logs.emitted, "Restarting the worker in"))
+            [waiting] = starting_with(logs.emitted, "Restarting the worker in")
+            assert "at most once every 30s" in waiting["message"]
+            clock.advance(30.0)
+            await until(lambda: shutdowns)
+    assert shutdowns == [1]
 
 
 @pytest.mark.asyncio
 async def test_a_worker_up_longer_than_the_backoff_restarts_as_soon_as_it_gives_up(
     scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The time it has read the backbone counts: it has waited out the maximum backoff already."""
+    """The time it has read the backbone counts: it has waited out that time already."""
     interval = 3600.0
     clock = LoopClock()
     monkeypatch.setattr(server_module, "time", TimeWith(clock.time))
