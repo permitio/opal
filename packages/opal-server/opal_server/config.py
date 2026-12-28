@@ -133,7 +133,10 @@ class OpalServerConfig(Confi):
         "again. After an outage with longer waits between the attempts it waits up to "
         "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS. The worker then waits a random time up to "
         "this before it resyncs its clients, so that the workers do not resync theirs at "
-        "once. 0 or less: no wait. inf, -inf or nan stops the server at start.",
+        "once. 0 or less removes this setting's part of both waits: the wait before the held "
+        "broadcasts are sent is then still as long as the longest wait between the attempts in "
+        "that outage, BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS at least. inf, -inf or nan stops "
+        "the server at start.",
         finite=True,
     )
     BROADCAST_HEALTHCHECK_ENABLED = confi.bool(

@@ -57,6 +57,11 @@ What changes:
   and `OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES`) and sends them in order once it is subscribed
   again. It then closes its clients with code 1012 so they fetch their policy and data again,
   as before. A broadcast that the backbone takes longer than 10 seconds to accept is held too.
+  After an outage of more than a few seconds, a worker that is subscribed again now waits up to
+  `OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS` (30 by default) before it sends its broadcasts,
+  those published meanwhile included, and closes its clients; 0.10.0 waited
+  `OPAL_BROADCAST_RESYNC_SETTLE_SECONDS` (2). In that time an update reaches the clients of the
+  worker that took it at once, and the other workers' clients after the wait.
   With [`OPAL_BROADCAST_FREEZE_ON_DISCONNECT`](/getting-started/configuration#opal_broadcast_freeze_on_disconnect)
   on, a worker that has not been able to reach the backbone since it started now freezes its
   publishes as well: it sends an update to no client and answers a data update with
@@ -138,7 +143,9 @@ What changes:
   connection that lasted less than a minute: the client keeps counting across such connections,
   where 0.10.0 counted again from each connection and reconnected at once after a close that was
   no refusal. So a server that keeps closing connections soon after they open is tried again
-  after up to 120 seconds. A connection that lasted a minute starts the count again, and after
+  after up to 120 seconds. The failed attempts of an outage count too: a client whose first
+  connection after the outage is closed within a minute, as by the server's resync, waits up to
+  120 seconds before it connects again. A connection that lasted a minute starts the count again, and after
   its close the client reconnects at once, unless the server refused it.
 - **A server URL that is not valid stops opal-client.** Such a URL, for example from
   `OPAL_SERVER_URL=opal-server:7002` without `http://`, cannot start to work, and 0.10.0 tried it

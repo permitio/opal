@@ -1002,7 +1002,7 @@ After a backbone gap that may have lost updates, force this worker's connected c
 
 Default: `2.0`
 
-How long a worker waits, at least, after its broadcaster subscribed again, before it sends the broadcasts it held: time for peer servers to subscribe again. After an outage with longer waits between the attempts it waits up to `OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`. The worker then waits a random time up to this before it resyncs its clients, so that the workers do not resync theirs at once. `0` or less: no wait. `inf`, `-inf` or `nan` stops the server at startup.
+How long a worker waits, at least, after its broadcaster subscribed again, before it sends the broadcasts it held: time for peer servers to subscribe again. After an outage with longer waits between the attempts it waits up to `OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`. The worker then waits a random time up to this before it resyncs its clients, so that the workers do not resync theirs at once. `0` or less removes this setting's part of both waits: the wait before the held broadcasts are sent is then still as long as the longest wait between the attempts in that outage, `OPAL_BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS` at least. `inf`, `-inf` or `nan` stops the server at startup.
 
 #### OPAL_BROADCAST_FREEZE_ON_DISCONNECT
 
