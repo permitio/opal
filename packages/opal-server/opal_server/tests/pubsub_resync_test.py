@@ -289,14 +289,18 @@ async def test_a_publish_in_an_outage_reaches_the_other_worker_once_the_backbone
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("alone", [False, True], ids=["whole fleet", "publisher alone"])
+@pytest.mark.parametrize(
+    ("alone", "since_start"),
+    [(False, False), (True, False), (True, True)],
+    ids=["whole fleet", "publisher alone", "publisher alone since its start"],
+)
 async def test_a_publish_frozen_in_an_outage_reaches_no_worker_after_it_either(
-    *, alone: bool
+    *, alone: bool, since_start: bool
 ) -> None:
     """Its caller was told so and sends it again: a late copy could undo a newer update.
 
-    That holds for every worker's clients, also when only the publisher lost the backbone and
-    the other worker had no gap.
+    That holds for every worker's clients, also when only the publisher lost the backbone, or
+    could not reach it when it started, and the other worker had no gap.
     """
     backbone = SharedBackbone()
     # The publisher's way to the backbone: its own when it alone loses it.
@@ -307,9 +311,12 @@ async def test_a_publish_frozen_in_an_outage_reaches_no_worker_after_it_either(
     assert receiver is not None
     own_clients = await _received_by_the_clients_of(publisher)
     others_clients = await _received_by_the_clients_of(other)
-    async with sender.get_listening_context(), receiver.get_listening_context():
-        await _wait_for(lambda: sender.is_connected and receiver.is_connected)
+    if since_start:
         lost.fault()
+    async with sender.get_listening_context(), receiver.get_listening_context():
+        if not since_start:
+            await _wait_for(lambda: sender.is_connected and receiver.is_connected)
+            lost.fault()
         await _wait_for(lambda: sender.in_gap and (alone or receiver.in_gap))
         await publisher.endpoint.publish([A_DATA], {"update": 1})
         sender._broadcast_type = backbone.factory
@@ -326,6 +333,29 @@ async def test_a_publish_frozen_in_an_outage_reaches_no_worker_after_it_either(
     assert own_clients == [{"update": 2}]
     assert others_clients == [{"update": 2}]
     assert receiver.gap_count == (0 if alone else 1)
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_does_not_listen_holds_a_publish_in_an_outage() -> None:
+    """A worker without clients may not listen: it has no gap, so nothing freezes.
+
+    The other worker gets the publish once the publisher reaches the backbone.
+    """
+    backbone, lost = SharedBackbone(), SharedBackbone()
+    publisher, other = _worker(lost), _worker(backbone)
+    sender, receiver = publisher.broadcaster, other.broadcaster
+    assert sender is not None
+    assert receiver is not None
+    received = await _received_by_the_clients_of(other)
+    lost.fault()
+    async with receiver.get_listening_context():
+        await _wait_for(lambda: receiver.is_connected)
+        assert publisher.endpoint.would_freeze([A_DATA]) is False
+        await publisher.endpoint.publish([A_DATA], {"update": 1})
+        assert received == []
+        sender._broadcast_type = backbone.factory
+        await _wait_for(lambda: received)
+    assert received == [{"update": 1}]
 
 
 @pytest.mark.asyncio
