@@ -5,6 +5,7 @@ or an SSH key, passwords holding ``/``, ``?`` or ``#``, credential-named keys in
 dict reprs, and loguru's report of a failing sink.
 """
 
+import ast
 import json
 import sys
 import time
@@ -200,6 +201,69 @@ def test_an_api_key_in_a_url_is_masked_in_json(name: str) -> None:
     assert redact_sensitive_text(text) == (
         f'{{"{name}": "https://api.example.com/v1/data?key=***&page=2"}}'
     )
+
+
+@pytest.mark.parametrize("name", ["msg", "key"])
+@pytest.mark.parametrize("levels", [1, 2, 3, 4])
+def test_every_credential_of_json_in_a_json_string_is_masked(name: str, levels: int) -> None:
+    """The first pair too, which follows the quote that opens the string."""
+    text = json.dumps({"token": SECRET, "user": "git", "password": SECRET})
+    for _ in range(levels):
+        text = json.dumps({name: text, "client_secret": SECRET})
+
+    assert redact_sensitive_text(text) == text.replace(SECRET, "***")
+
+
+def test_every_credential_of_json_in_a_dict_repr_is_masked() -> None:
+    body = json.dumps({"token": SECRET, "user": "git", "password": SECRET})
+    text = repr({"body": body, "nested": json.dumps({"body": body})})
+
+    assert redact_sensitive_text(text) == text.replace(SECRET, "***")
+
+
+def test_json_that_is_a_credential_is_masked_in_json_in_a_dict_repr() -> None:
+    credentials = json.dumps({"password": SECRET, "user": "git", "id": SECRET})
+    text = repr({"body": json.dumps({"token": credentials, "user": "git"})})
+
+    scrubbed = redact_sensitive_text(text)
+
+    assert SECRET not in scrubbed
+    assert scrubbed.endswith('"user": "git"}\'}')
+
+
+@pytest.mark.parametrize("name", ["token", "Authorization", "Proxy-Authorization", "Cookie"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        json.dumps({"password": SECRET}),
+        f'Token token="{SECRET}"',
+        f'pa"ss{SECRET}',
+        f"pa'ss{SECRET}",
+        f"pa'ss\"{SECRET}",
+        f'pa\\"ss{SECRET}',
+        f"{SECRET}\\",
+        f'{SECRET}\\"',
+    ],
+)
+def test_a_value_with_quotes_or_backslashes_is_masked_whole(name: str, value: str) -> None:
+    line = {name: value, "user": "git", "password": SECRET}
+    masked = {name: "***", "user": "git", "password": "***"}
+    as_json, masked_json = json.dumps(line), json.dumps(masked)
+
+    assert redact_sensitive_text(as_json) == masked_json
+    assert redact_sensitive_text(json.dumps({"text": as_json})) == json.dumps({"text": masked_json})
+    assert ast.literal_eval(redact_sensitive_text(repr(line))) == masked
+
+
+@pytest.mark.parametrize("text", ['{"token": "%s', '{"token": "%s\\"', "{'a': '{\"token\": \"%s"])
+def test_a_value_that_is_cut_off_is_masked_to_the_end_of_its_line(text: str) -> None:
+    text = text % f"{SECRET} {SECRET}"
+
+    scrubbed = redact_sensitive_text(f"{text}\nnext line")
+
+    assert SECRET not in scrubbed
+    assert scrubbed.endswith("***\nnext line")
+    assert redact_sensitive_text(scrubbed) == scrubbed
 
 
 def test_other_keys_in_a_dict_repr_are_kept() -> None:

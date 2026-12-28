@@ -120,21 +120,35 @@ _PARAM_RE = re.compile(
     r"(?:\*\*\*|[^\s&#;'\"<>\\)\]}]*)"
 )
 
-#: A quoted key and its quoted value, as a dict repr or JSON renders them
-#: (including JSON embedded in a JSON string, hence the optional backslash);
-#: the value is masked when ``is_sensitive_name(key)``, except that of a key
-#: named ``key`` (see ``_mask_sensitive_pair``).
-_QUOTED_PAIR_RE = re.compile(
-    r"(?P<prefix>(?P<q>\\?[\"'])(?P<name>[A-Za-z0-9_.\-]{1,128})(?P=q)\s*:\s*"
-    r"(?P<vq>\\?[\"']))(?P<value>.*?)(?P=vq)"
+#: The backslashes before a quote: none, or 1, 3, 7 or 15 in JSON that is in up to four JSON
+#: strings, one in the other. Bounded, so a long run of backslashes is scanned in linear time.
+_QUOTE_ESCAPE = r"\\{0,15}+"
+
+#: A quoted key up to its quoted value, as a dict repr or JSON renders them, including JSON in a
+#: JSON string. The value is not part of the match, since it can hold pairs of its own.
+_QUOTED_KEY_RE = re.compile(
+    rf"(?P<quote>{_QUOTE_ESCAPE}[\"'])(?P<name>[A-Za-z0-9_.\-]{{1,128}})(?P=quote)\s*:\s*"
+    rf"(?={_QUOTE_ESCAPE}[\"'])"
 )
 
-#: An Authorization header value as rendered by a dict/multidict repr or JSON
-#: (including JSON embedded in a JSON string, hence the optional backslash).
-_QUOTED_AUTH_HEADER_RE = re.compile(
-    r"(?P<prefix>(?P<q>\\?[\"'])(?:proxy-)?authorization(?P=q)\s*:\s*(?P<vq>\\?[\"']))"
-    r".*?(?P=vq)",
-    re.IGNORECASE,
+#: A backslash at the end of a value whose quotes have the backslashes ``escape`` before them: JSON
+#: writes it as twice ``escape`` and two more. A quote in the value has ``escape`` and one more
+#: before the closing quote, so it does not end the value.
+_VALUE_BACKSLASH = r"(?:(?P=escape)(?P=escape)\\\\)"
+
+#: Where a value ends: its closing quote, after the backslashes the value itself ends with. In the
+#: repr of JSON a quote in a value looks like that too, so the next key or an end has to follow.
+_VALUE_END = (
+    r"(?:(?P=escape)(?P=mark)"
+    rf"|{_VALUE_BACKSLASH}++(?P=escape)(?P=mark)"
+    r"(?=\s*(?:,\s*(?P=escape)[\"']|[}\])\\\"']|$)))"
+)
+
+#: A quoted value without its closing quote. One that is cut off runs to the end of its line.
+_QUOTED_VALUE_RE = re.compile(
+    rf"(?P<open>(?P<escape>{_QUOTE_ESCAPE})(?P<mark>[\"']))"
+    rf"(?:[^\\\"'\n]++|(?!{_VALUE_END})(?:\\++[\"']?|[\"']))*+"
+    rf"(?:{_VALUE_BACKSLASH}*+(?=(?P=escape)(?P=mark)))?"
 )
 
 #: A credential in a header's value: an optional auth scheme plus one token.
@@ -169,10 +183,10 @@ _HEADER_CREDENTIAL_RE = re.compile(
     re.IGNORECASE,
 )
 
-#: The headers that carry cookies, which are masked whole.
-_COOKIE_HEADERS = frozenset({"cookie", "set-cookie"})
+#: The headers, next to those ``is_sensitive_name`` knows, whose quoted values are masked.
+_CREDENTIAL_HEADERS = frozenset({"proxy-authorization", "cookie", "set-cookie"})
 
-#: A header of ``_COOKIE_HEADERS`` in ``name: value`` form; its value starts with
+#: A header that carries cookies in ``name: value`` form; its value starts with
 #: a ``name=`` and runs to the end of the line or to a quote.
 _HEADER_COOKIE_RE = re.compile(
     r"(?P<prefix>(?:set-)?cookie[ \t]*:[ \t]*)[^\s=;,'\"\\]{1,256}=[^\r\n'\"\\]*",
@@ -204,15 +218,30 @@ def _mask_sensitive_param(match: re.Match[str]) -> str:
     return match.group(0)
 
 
-def _mask_sensitive_pair(match: re.Match[str]) -> str:
-    name = match.group("name")
+def _is_sensitive_key(name: str) -> bool:
+    """Whether the quoted value of a key named ``name`` may carry a credential."""
     # In a URL, ``key`` is an API key. In data it is what identifies a thing, such as the user and
     # the resource in the input of OPA's decision log.
     if name.lower() == "key":
-        return match.group(0)
-    if is_sensitive_name(name) or name.lower() in _COOKIE_HEADERS:
-        return f"{match.group('prefix')}***{match.group('vq')}"
-    return match.group(0)
+        return False
+    return is_sensitive_name(name) or name.lower() in _CREDENTIAL_HEADERS
+
+
+def _mask_quoted_values(text: str) -> str:
+    """Mask the quoted values of the credential-named keys of dict reprs and JSON in ``text``.
+
+    The value of another key is searched too, since it can be JSON itself.
+    """
+    out = []
+    copied = searched = 0
+    while key := _QUOTED_KEY_RE.search(text, searched):
+        searched = key.end()
+        if _is_sensitive_key(key.group("name")) and (
+            value := _QUOTED_VALUE_RE.match(text, searched)
+        ):
+            out += [text[copied : value.end("open")], "***"]
+            copied = searched = value.end()
+    return "".join([*out, text[copied:]])
 
 
 def _mask_auth_scheme_token(match: re.Match[str]) -> str:
@@ -410,10 +439,7 @@ def redact_sensitive_text(text: str, url: str = "") -> str:
     if not text or not isinstance(text, str):  # ty: ignore[redundant-condition-strict]  # see above
         return text
     scrubbed = redact_url_in_text(text, url)
-    scrubbed = _QUOTED_AUTH_HEADER_RE.sub(
-        lambda m: f"{m.group('prefix')}***{m.group('vq')}", scrubbed
-    )
-    scrubbed = _QUOTED_PAIR_RE.sub(_mask_sensitive_pair, scrubbed)
+    scrubbed = _mask_quoted_values(scrubbed)
     scrubbed = _HEADER_AUTH_RE.sub(lambda m: f"{m.group('prefix')}***", scrubbed)
     scrubbed = _HEADER_COOKIE_RE.sub(lambda m: f"{m.group('prefix')}***", scrubbed)
     scrubbed = _HEADER_CREDENTIAL_RE.sub(_mask_auth_scheme_token, scrubbed)

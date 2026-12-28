@@ -527,6 +527,9 @@ time.
 - **Log lines keep the value of a JSON or dict key named `key`**, such as the key of a user or a
   resource in the input of OPA's decision log. Since 0.10.0 the value was `***`. A URL's `key`
   parameter is still masked, and so are keys named like a credential, such as `api_key`.
+- **Log lines mask every credential of JSON that is in a JSON string**, up to four strings deep,
+  the first key included. A credential is masked whole when it holds quotes or backslashes, and to
+  the end of its line when it is cut off.
 - **Cedar: the log says why the data files of the policy repository are ignored, and why the
   client is not ready without a data source**
   ([#506](https://github.com/permitio/opal/issues/506)). A WARNING names the `data.json` files that
