@@ -450,6 +450,7 @@ def test_a_stalled_marker_write_never_holds_up_process_exit(tmp_path: Path) -> N
         text=True,
         timeout=50,
         check=False,
+        env={**os.environ, "OPAL_SCOPES_GIT_FIRST_TRY_SHARE": "0"},
     )
     assert proc.returncode == 0, proc.stderr
     assert "done" in proc.stdout, proc.stderr

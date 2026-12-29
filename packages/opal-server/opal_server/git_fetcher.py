@@ -2039,7 +2039,7 @@ class _HungOpMarker:
     """One git op's hung-op marker (see run_git_cli_op).
 
     ``timed_out`` is called on the event loop when the op passes its
-    timeout, ``returned`` on it too once the op has actually returned (its
+    timeout or says so (once counts), ``returned`` on it too once the op has actually returned (its
     on_gone); the file I/O runs on threads of its own. The lock guards only
     the flags, never file I/O, so no thread ever waits on another's disk
     access.
@@ -2057,6 +2057,8 @@ class _HungOpMarker:
 
     def timed_out(self) -> None:
         with self._lock:
+            if self._timed_out or self._returned:
+                return
             self._timed_out = True
         if self._marker is not None:
             # On a thread of its own, never awaited: the marker sits on the
@@ -2152,10 +2154,17 @@ def cli_op_bound(timeout: float) -> float:
     """
     if not (math.isfinite(timeout) and timeout > 0):
         return timeout
-    stop = git_cli.kill_grace_seconds() + git_cli.KILL_WAIT_SECONDS + _CLI_OP_BOUND_SLACK_SECONDS
+    return _first_try_bound(timeout) + timeout + _cli_stop_bound()
+
+
+def _cli_stop_bound() -> float:
+    return git_cli.kill_grace_seconds() + git_cli.KILL_WAIT_SECONDS + _CLI_OP_BOUND_SLACK_SECONDS
+
+
+def _first_try_bound(timeout: float) -> float:
+    """Return how long an op's first try and its stop may take, 0 when it has none."""
     first_try = git_cli.first_try_seconds(timeout)
-    before = 0.0 if first_try is None else first_try + stop
-    return before + timeout + stop
+    return 0.0 if first_try is None else first_try + _cli_stop_bound()
 
 
 def cli_ops_past_bound(now: float | None = None) -> int:
@@ -2264,9 +2273,10 @@ async def run_git_cli_op(
 class _CliOpClock:
     """What a git op awaited here is timed by: its timeout, and the bound past which it is stuck.
 
-    The timeout counts from git's last start, the bound (cli_op_bound, which covers a
-    first try and the second) from the op's start, then from git's first start. An op with
-    no timeout has neither.
+    The timeout counts from git's last start; it does not run out while a first try and its
+    stop take no longer than they may (_first_try_bound). The bound (cli_op_bound, which
+    covers both tries) counts from the op's start, then from git's first start. An op with no
+    timeout has neither.
     """
 
     def __init__(self, timeout: float, bound: float, timed_out: Callable[[], None]) -> None:
@@ -2286,11 +2296,13 @@ class _CliOpClock:
     def git_started(self) -> None:
         if not self._limited:
             return
+        limit = self._timeout
         if self._timer is None:
             self._count_from_now()
+            limit = max(limit, _first_try_bound(limit))
         else:
             self._timer.cancel()
-        self._timer = asyncio.get_running_loop().call_later(self._timeout, self._timed_out)
+        self._timer = asyncio.get_running_loop().call_later(limit, self._timed_out)
 
     def gone(self) -> None:
         """Nothing of the op is left: it no longer times out."""
@@ -2333,7 +2345,8 @@ async def _await_cli_op(
     try:
         await op(on_gone=_gone, on_started=clock.git_started)
     except TimeoutError:
-        host_op.timed_out()
+        # Before the timer, when a first try's git outlived its stop.
+        _timed_out()
         raise
     except GitCliLocalError:
         raise

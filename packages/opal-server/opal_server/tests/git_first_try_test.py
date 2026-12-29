@@ -30,7 +30,6 @@ from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
     GitCliBusyError,
-    GitCliLocalError,
     GitCliTimeoutError,
     cli_clone,
     cli_fetch,
@@ -181,6 +180,43 @@ def start(remote: _Remote, git_origin: GitOrigin, tmp_path: Path) -> _Start:
 _KINDS = pytest.mark.parametrize("kind", ["fetch", "clone"])
 
 
+class _Removal:
+    """The removal between an op's two gits, held on its thread until ``go`` is set."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.begun, self.go = threading.Event(), threading.Event()
+        # Whether a clone of the path was seen to be under way as the removal ended.
+        self.clone_under_way: bool | None = None
+        real = git_cli._left_to_start_over
+
+        async def _held_back(op: git_cli._Op) -> bool:
+            op.clean_to_start_over = partial(self._hold, op, op.clean_to_start_over)
+            return await real(op)
+
+        monkeypatch.setattr(git_cli, "_left_to_start_over", _held_back)
+
+    def _hold(self, op: git_cli._Op, clean: Callable[[], bool] | None) -> bool:
+        assert clean is not None
+        self.begun.set()
+        assert self.go.wait(30)
+        clean_now = clean()
+        self.clone_under_way = git_cli.clone_under_way(op.repo_path)
+        return clean_now
+
+
+@pytest.fixture
+def removal(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Removal]:
+    held = _Removal(monkeypatch)
+    yield held
+    held.go.set()
+
+
+def _end_the_stops() -> None:
+    """Cancel every stop that runs, as the end of the event loop does."""
+    for stop in tuple(git_cli._background):
+        stop.cancel()
+
+
 @pytest.mark.asyncio
 @_KINDS
 async def test_a_git_past_its_first_try_starts_over_as_the_same_op(
@@ -299,34 +335,161 @@ async def test_an_op_cancelled_in_its_first_try_starts_no_other_git(
 @pytest.mark.asyncio
 @_KINDS
 async def test_an_op_cancelled_between_its_two_gits_starts_no_other_git(
-    kind: str, start: _Start, remote: _Remote, monkeypatch: pytest.MonkeyPatch
+    kind: str, start: _Start, remote: _Remote, removal: _Removal
 ) -> None:
     """The cancel comes while what the first git left is removed: the op ends there.
 
     Mutation: leaving the op to its cancelled caller keeps the clone's lock for good.
     """
-    removing, go = threading.Event(), threading.Event()
-    real = git_cli._Op.remove_left
-
-    def _held(op: git_cli._Op, status: int | None) -> None:
-        removing.set()
-        assert go.wait(30)
-        real(op, status)
-
-    monkeypatch.setattr(git_cli._Op, "remove_left", _held)
     clock = LoopClock()
     op = start(kind)
     await remote.stalled()
     clock.advance(_FIRST_TRY)
-    await _until(removing.is_set)
+    await _until(removal.begun.is_set)
     op.task.cancel()
-    await asyncio.sleep(0)
-    go.set()
     with pytest.raises(asyncio.CancelledError):
         await op.end()
+    assert op.gone == []
+    assert op.locked()
+    removal.go.set()
     await _until(lambda: git_cli.background_ops() == 0)
 
     assert op.started == 1
+    assert op.gone == [False]
+    assert not op.locked()
+    assert op.beside() == []
+
+
+@pytest.mark.asyncio
+@_KINDS
+async def test_an_op_cancelled_as_its_removal_ends_starts_no_other_git(
+    kind: str, start: _Start, remote: _Remote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop has just left the op with its caller, which the cancel ends.
+
+    Mutation: not finishing the op there keeps the clone's lock for good.
+    """
+    clock = LoopClock()
+    op = start(kind)
+    real = git_cli._left_to_start_over
+
+    async def _cancelled_after(git_op: git_cli._Op) -> bool:
+        kept = await real(git_op)
+        op.task.cancel()
+        return kept
+
+    monkeypatch.setattr(git_cli, "_left_to_start_over", _cancelled_after)
+    await remote.stalled()
+    clock.advance(_FIRST_TRY)
+    with pytest.raises(asyncio.CancelledError):
+        await op.end()
+
+    assert op.started == 1
+    assert op.gone == [False]
+    assert not op.locked()
+    assert op.beside() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("share", [0.25, 0.0])
+@_KINDS
+async def test_a_loop_that_ends_as_git_is_stopped_ends_the_op(
+    kind: str,
+    share: float,
+    start: _Start,
+    remote: _Remote,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The end of the loop cancels the stop before its first step: git is killed all the same.
+
+    Mutation: seeing to it in the stop's own task leaves git running, the lock held and
+    the op's caller waiting for good.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FIRST_TRY_SHARE", share)
+    real = git_cli._background_stop
+
+    def _cut_off(group: git_cli._Group, op: git_cli._Op) -> asyncio.Future[bool]:
+        stopped = real(group, op)
+        _end_the_stops()
+        return stopped
+
+    clock = LoopClock()
+    op = start(kind)
+    await remote.stalled()
+    monkeypatch.setattr(git_cli, "_background_stop", _cut_off)
+    clock.advance(_FIRST_TRY if share else _TIMEOUT)
+    with pytest.raises(asyncio.CancelledError):
+        await op.end()
+
+    assert op.started == 1
+    assert op.gone == [None]
+    # git holds the lock too, for as long as it lives.
+    await _until(lambda: not op.locked())
+
+
+@pytest.mark.asyncio
+@_KINDS
+async def test_a_loop_that_ends_between_the_two_gits_keeps_the_lock_for_the_removal(
+    kind: str, start: _Start, remote: _Remote, removal: _Removal
+) -> None:
+    """Another process may take the clone only once nothing removes files in it any more."""
+    clock = LoopClock()
+    op = start(kind)
+    await remote.stalled()
+    clock.advance(_FIRST_TRY)
+    await _until(removal.begun.is_set)
+    _end_the_stops()
+    with pytest.raises(asyncio.CancelledError):
+        await op.end()
+
+    assert op.gone == [None]
+    assert op.locked()
+    removal.go.set()
+    await _until(lambda: not op.locked())
+
+
+@pytest.mark.asyncio
+async def test_a_clone_is_under_way_all_through_its_start_over(
+    start: _Start, remote: _Remote, removal: _Removal
+) -> None:
+    """A bundle request held for the clone goes on waiting for it."""
+    clock = LoopClock()
+    op = start("clone")
+    await remote.stalled()
+    remote.answer()
+    clock.advance(_FIRST_TRY)
+    removal.go.set()
+    await op.end()
+
+    assert op.started == 2
+    assert removal.clone_under_way is True
+
+
+@pytest.mark.asyncio
+async def test_a_clone_cancelled_as_its_directory_is_made_leaves_none(
+    start: _Start, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lock is held until the directory is there, and gone again."""
+    making, go = threading.Event(), threading.Event()
+    real = git_cli._make_clone_dir
+
+    def _held(repo_path: Path, new_dir: Path) -> None:
+        making.set()
+        assert go.wait(30)
+        real(repo_path, new_dir)
+
+    monkeypatch.setattr(git_cli, "_make_clone_dir", _held)
+    op = start("clone")
+    await _until(making.is_set)
+    op.task.cancel()
+    await asyncio.sleep(0.05)
+    assert op.gone == []
+    assert op.locked()
+    go.set()
+    with pytest.raises(asyncio.CancelledError):
+        await op.end()
+
+    assert op.started == 0
     assert op.gone == [False]
     assert not op.locked()
     assert op.beside() == []
@@ -379,11 +542,11 @@ async def test_no_other_git_starts_over_what_the_first_one_left(
     kind: str, start: _Start, remote: _Remote, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """What git left could not be removed: the op ends, for the next one to clean up."""
+    monkeypatch.setattr(git_cli, "_empty_dir", lambda _path: False)
+    monkeypatch.setattr(git_cli, "remove_kill_leftovers", lambda _path: False)
     clock = LoopClock()
     op = start(kind)
     await remote.stalled()
-    monkeypatch.setattr(git_cli, "remove_tree", lambda _path: False)
-    monkeypatch.setattr(git_cli, "remove_kill_leftovers", lambda _path: False)
     clock.advance(_FIRST_TRY)
     with pytest.raises(GitCliTimeoutError, match=f"exceeded {_FIRST_TRY}s$"):
         await op.end()
@@ -393,27 +556,25 @@ async def test_no_other_git_starts_over_what_the_first_one_left(
     assert not op.locked()
 
 
-@pytest.mark.asyncio
-async def test_a_clone_whose_new_directory_cannot_be_made_again_ends_its_op(
-    start: _Start, remote: _Remote, monkeypatch: pytest.MonkeyPatch
+def test_a_clone_directory_is_emptied_and_kept(tmp_path: Path) -> None:
+    clone = tmp_path / "clone"
+    (clone / ".git" / "objects").mkdir(parents=True)
+    (clone / ".git" / "HEAD").touch()
+    (clone / "file").touch()
+    (clone / "link").symlink_to(tmp_path)
+
+    assert git_cli._empty_dir(clone)
+    assert list(clone.iterdir()) == []
+    assert tmp_path.is_dir()
+
+
+def test_a_clone_directory_that_is_not_empty_afterwards_is_said_to_be_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock = LoopClock()
-    op = start("clone")
-    await remote.stalled()
-
-    def _disk_full(self: Path, *args: object, **kwargs: object) -> None:
-        del args, kwargs
-        raise OSError(28, "No space left on device", str(self))
-
-    monkeypatch.setattr(Path, "mkdir", _disk_full)
-    clock.advance(_FIRST_TRY)
-    with pytest.raises((GitCliLocalError, OSError), match="No space left on device"):
-        await op.end()
-
-    assert op.started == 1
-    assert op.gone == [False]
-    assert not op.locked()
-    assert op.beside() == []
+    assert not git_cli._empty_dir(tmp_path / "none")
+    (tmp_path / "clone" / ".git").mkdir(parents=True)
+    monkeypatch.setattr(git_cli, "remove_tree", lambda _path: False)
+    assert not git_cli._empty_dir(tmp_path / "clone")
 
 
 @pytest.mark.asyncio
@@ -449,6 +610,60 @@ async def test_a_sync_whose_fetch_started_over_is_neither_a_failure_nor_a_hang(
     assert fetcher.make_bundle().hash == remote.head
     assert git_op_failures(emitted) == []
     assert fetcher.clone_source_id not in GitPolicyFetcher.source_backoff
+
+
+@pytest.mark.asyncio
+async def test_a_first_try_that_ends_near_the_timeout_times_no_host_out(
+    remote: _Remote, tmp_path: Path, removal: _Removal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop of a long first try runs past the timeout, counted from the first git."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FIRST_TRY_SHARE", 0.99)
+    remote.answer()
+    fetcher = GitPolicyFetcher(tmp_path / "base", "scope-1", git_source(remote.url))
+    await fetcher.fetch_and_notify_on_changes()
+    remote.head = remote._origin.commit("master", {"big.bin": os.urandom(1024 * 1024)})
+    remote.stall()
+    clock = LoopClock()
+
+    sync = asyncio.ensure_future(fetcher.fetch_and_notify_on_changes(force_fetch=True))
+    await remote.stalled()
+    remote.answer()
+    clock.advance(0.99 * _TIMEOUT)
+    await _until(removal.begun.is_set)
+    clock.advance(0.01 * _TIMEOUT + 1)
+    await asyncio.sleep(0.05)
+    assert [host for host, ops in git_fetcher._host_ops.items() if ops.unanswered] == []
+    assert not hung_marker_dir(fetcher._repo_path).exists()
+
+    removal.go.set()
+    await sync
+    assert fetcher.make_bundle().hash == remote.head
+
+
+@pytest.mark.asyncio
+async def test_an_op_whose_first_git_outlives_its_stop_is_marked_as_hung(tmp_path: Path) -> None:
+    """Long before its timeout, and until that git is gone."""
+    gone: list[Callable[[bool | None], None]] = []
+
+    async def _op(
+        *, on_gone: Callable[[bool | None], None], on_started: Callable[[], None]
+    ) -> None:
+        gone.append(on_gone)
+        on_started()
+        raise GitCliTimeoutError
+
+    markers = tmp_path / "src.hung"
+    with pytest.raises(GitCliTimeoutError):
+        await run_git_cli_op(
+            _op,
+            timeout=_TIMEOUT,
+            busy_key=f"hung-{time.monotonic_ns()}",
+            marker_dir=markers,
+            mark_when_hung=True,
+        )
+    await _until(lambda: markers.is_dir() and list(markers.iterdir()))
+    gone[0](False)  # noqa: FBT003  # as git_cli calls it
+    await _until(lambda: not markers.is_dir() or not list(markers.iterdir()))
 
 
 @pytest.mark.asyncio

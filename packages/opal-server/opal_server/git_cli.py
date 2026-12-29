@@ -1965,7 +1965,7 @@ async def _fetch_past_a_clash(
     # What the first git left goes even when the second never starts.
     op.on_unstarted = functools.partial(op.clean_up, failed.returncode)
     # This fetch is the op's last, within what is left of its timeout.
-    op.start_over = None
+    op.clean_to_start_over = None
     # A tip must name a ref the clone has, and a first fetch that pruned can
     # have removed one.
     tips = [tip for tip in tips if tip in clash.before]
@@ -2098,7 +2098,7 @@ async def cli_fetch(
         on_gone,
         clean_up=_clean_up,
         objects_dir=repo_path / ".git" / "objects",
-        start_over=_nothing_to_ready,
+        clean_to_start_over=functools.partial(_clean_up, None),
     )
     try:
         _check_remote(remote)
@@ -2218,14 +2218,14 @@ async def cli_clone(
         clean_up=lambda _status: remove_tree(new_dir),
         on_unstarted=lambda: remove_tree(new_dir),
         objects_dir=new_dir / ".git" / "objects",
-        start_over=functools.partial(_make_clone_dir, repo_path, new_dir),
+        clean_to_start_over=functools.partial(_empty_dir, new_dir),
     )
     try:
         _check_remote(remote)
         remote_for_git = _remote_for_git(url, source)
         await _run_local(_make_parent, repo_path)
         await op.start()
-        await _run_local(_make_clone_dir, repo_path, new_dir)
+        await op.make_ready(functools.partial(_make_clone_dir, repo_path, new_dir))
     except BaseException:
         await op.not_started()
         raise
@@ -2797,10 +2797,6 @@ def _drop_taken_lock(work: asyncio.Future[int | None]) -> None:
         drop_clone_lock(fd)
 
 
-def _nothing_to_ready() -> None:
-    pass
-
-
 def _nothing_left() -> bool:
     return True
 
@@ -2833,9 +2829,11 @@ class _Op:
     # An exit status of git's that leaves the op, and so its clone's lock, with
     # its caller (_OpHeldError), which runs git again or finishes it.
     held_at: int | None = None
-    # What readies the clone for a second git once a first one that ran past its
-    # first try is gone, with what it left. None: git runs once.
-    start_over: Callable[[], None] | None = None
+    # What removes what a first git that ran past its first try left, for a second
+    # one to start in its place; whether all of it is gone. None: git runs once.
+    clean_to_start_over: Callable[[], bool] | None = None
+    # That removal, on its thread: the lock is held until it is over (abandon).
+    removal: asyncio.Future[bool] | None = None
     # Set while a git is stopped for another to start (_stop_to_start_over): the
     # stop then leaves the op, and so its clone's lock, with its caller.
     starting_over: bool = False
@@ -2843,7 +2841,8 @@ class _Op:
     first_try: float | None = None
     lock_fd: int | None = None
     _done: bool = False
-    _starting: asyncio.Future[bool] | None = None
+    # The work before git starts, on its thread, which not_started waits for.
+    _starting: asyncio.Future[Any] | None = None
     left_behind: bool = False
 
     async def start(self) -> None:
@@ -2863,6 +2862,18 @@ class _Op:
                 f"fatal: another git op holds {self.repo_path}: one of another "
                 "process, or one whose process died and whose git has not exited",
             )
+
+    async def make_ready(self, ready: Callable[[], None]) -> None:
+        """Run ``ready`` off the event loop, under the lock, which is held until it is over.
+
+        Raises:
+            GitCliLocalError: it failed with an OSError, or as it says itself.
+        """
+        self._starting = _off_loop(ready)
+        try:
+            await asyncio.shield(self._starting)
+        except OSError as e:
+            raise GitCliLocalError(128, f"fatal: {e}") from None
 
     def _take_lock(self) -> bool:
         fd, unfinished = _take_and_record(self.repo_path)
@@ -2904,7 +2915,7 @@ class _Op:
     async def not_started(self) -> None:
         """Clean up after an op whose git did not run.
 
-        Git did not run: once ``start``'s work is over, remove what
+        Git did not run: once the work of ``start`` or ``make_ready`` is over, remove what
         ``on_unstarted`` names and release the lock if it is held, then tell
         the caller. Seen through even when the caller is cancelled
         meanwhile.
@@ -2918,7 +2929,8 @@ class _Op:
 
     async def _release_unstarted(self) -> None:
         if self._starting is not None:
-            # Done or not, start's work sets lock_fd (or not) before it ends.
+            # Done or not, start's work sets lock_fd (or not) before it ends, and
+            # make_ready's has made what on_unstarted removes.
             await asyncio.wait({self._starting})
         fd, self.lock_fd = self.lock_fd, None
         if fd is not None:
@@ -2984,14 +2996,18 @@ class _Op:
 
         The event loop is ending: close the lock fd (git, if still alive,
         holds its own copy), and leave the op recorded in the lock file, so
-        that the next op on the clone removes what this one left. on_gone is
-        told None: nothing says the group is gone.
+        that the next op on the clone removes what this one left. A removal still
+        on its thread keeps the lock until it is over, so that it touches nothing of
+        the next op's. on_gone is told None: nothing says the group is gone.
         """
         if self._done:
             return
-        if self.lock_fd is not None:
-            drop_clone_lock(self.lock_fd)
-            self.lock_fd = None
+        fd, self.lock_fd = self.lock_fd, None
+        if fd is not None:
+            if self.removal is None or self.removal.done():
+                drop_clone_lock(fd)
+            else:
+                self.removal.add_done_callback(lambda _removal: drop_clone_lock(fd))
         self._call_on_gone(how=None)
 
     async def finish_once_unlocked(self) -> None:
@@ -3223,6 +3239,25 @@ def remove_tree(path: Path) -> bool:
         pass
     except OSError as e:
         logger.warning("Could not remove {path}: {err!r}", path=path, err=e)
+        return False
+    return True
+
+
+def _empty_dir(path: Path) -> bool:
+    """Remove what is in the directory ``path``, and keep it; whether it is there and empty.
+
+    Logged, never raised.
+    """
+    try:
+        with os.scandir(path) as entries:
+            left = [(Path(e.path), e.is_dir(follow_symlinks=False)) for e in entries]
+        for entry, is_dir in left:
+            if not is_dir:
+                entry.unlink()
+            elif not remove_tree(entry):
+                return False
+    except OSError as e:
+        logger.warning("Could not empty {path}: {err!r}", path=path, err=e)
         return False
     return True
 
@@ -4361,7 +4396,7 @@ async def _run_git(
     clone lock; return once git exited 0 and the group is gone, with the op
     still to finish. ``on_started`` is called as git's group starts, which
     ``timeout`` counts from; one that raises stops it. A git that can start
-    over (_Op.start_over) and is not done within its first try
+    over (_Op.clean_to_start_over) and is not done within its first try
     (first_try_seconds) is stopped, and git runs once more, with the whole
     ``timeout``.
 
@@ -4392,7 +4427,7 @@ async def _run_git(
     )
     wait = functools.partial(_wait_for_group, op=op, watch=watch, on_started=on_started)
     group = await start()
-    first_try = None if op.start_over is None else first_try_seconds(timeout)
+    first_try = None if op.clean_to_start_over is None else first_try_seconds(timeout)
     if first_try is not None:
         if await wait(group, limit=first_try, start_over=True):
             await _end_git_op(group, op, redact)
@@ -4561,36 +4596,25 @@ async def _wait_for_group(
 
 
 async def _stop_to_start_over(group: _Group, op: _Op) -> bool:
-    """Stop the group and ready the clone for another git of the same op; whether one may start.
+    """Stop the group and remove what it left; whether another git of the same op may start.
 
-    The op keeps its clone's lock, and what git left is removed. False when
+    The op keeps its clone's lock. False when
     the group outlived SIGKILL (it holds the op's lock as another git would, so
     the lock keeps neither from the other), its stop failed, or some of what git
-    left could not be removed: the op then ends as at its timeout.
-
-    Raises:
-        GitCliLocalError: the clone could not be made ready; the op is finished.
+    left could not be removed: the op then ends as at its timeout. Cancelled, the
+    stop goes on, and finishes the op.
     """
     op.starting_over = True
     stopped = _background_stop(group, op)
     try:
-        kept = await asyncio.shield(stopped)
+        return await asyncio.shield(stopped)
     except BaseException:
-        op.starting_over = False
-        if not stopped.done():
-            await asyncio.shield(stopped)
-        elif not stopped.cancelled() and stopped.result():
+        # The stop was over, and had left the op here, as the cancel came.
+        if stopped.done() and not stopped.cancelled() and stopped.result():
             await op.finish(succeeded=False, status=None)
         raise
-    op.starting_over = False
-    if not kept:
-        return False
-    try:
-        await _run_local(cast("Callable[[], None]", op.start_over))
-    except BaseException:
-        await op.finish(succeeded=False, status=None)
-        raise
-    return True
+    finally:
+        op.starting_over = False
 
 
 async def _end_git_op(group: _Group, op: _Op, redact: Callable[[str], str]) -> None:
@@ -4868,10 +4892,25 @@ def _background_stop(group: _Group, op: _Op) -> asyncio.Future[bool]:
     future done once the op is finished (False), or left to start over
     (_Op.starting_over) with what git left removed (True), or once the stop
     is over with a member that outlived SIGKILL (False), when the task
-    finishes the op after it exits.
+    finishes the op after it exits. Cancelled when the event loop ends first.
     """
     stopped = cast("asyncio.Future[bool]", asyncio.get_running_loop().create_future())
-    _keep(_stop_then_finish(group, op, stopped))
+
+    def _over(stop: asyncio.Task[None]) -> None:
+        # Here and not in the task, which the end of the loop can cancel before its
+        # first step.
+        if not stop.cancelled():
+            return
+        # The event loop is ending, and will not run the stop to its end: no
+        # waiting, then. SIGKILL now, and leave the op recorded in its lock
+        # file for the next op on the clone to clean up after.
+        group.signal(signal.SIGKILL)
+        group.abandon()
+        op.abandon()
+        if not stopped.done():
+            stopped.cancel()
+
+    _keep(_stop_then_finish(group, op, stopped)).add_done_callback(_over)
     return stopped
 
 
@@ -4888,9 +4927,11 @@ async def _left_to_start_over(op: _Op) -> bool:
     None may once the op was cancelled meanwhile, or when some of what git left could
     not be removed: the op then ends.
     """
-    if not op.starting_over:
+    if op.clean_to_start_over is None or not op.starting_over:
         return False
-    await _off_loop(op.remove_left, None)
+    op.removal = _off_loop(op.clean_to_start_over)
+    if not await asyncio.shield(op.removal):
+        op.left_behind = True
     return op.starting_over and not op.left_behind
 
 
@@ -4909,18 +4950,8 @@ async def _stop_then_finish(group: _Group, op: _Op, stopped: asyncio.Future[bool
         finally:
             if not stopped.done():
                 stopped.set_result(False)
-    except asyncio.CancelledError:
-        # The event loop is ending, and will not run this to its end: no
-        # waiting, then. SIGKILL now, and leave the op recorded in its lock
-        # file for the next op on the clone to clean up after.
-        group.signal(signal.SIGKILL)
-        group.abandon()
-        op.abandon()
-        if not stopped.done():
-            stopped.cancel()
-        raise
     except Exception as e:
-        # Anything else that broke the stop would leave the op, its clone's
+        # Anything that broke the stop would leave the op, its clone's
         # lock and its caller waiting for good: SIGKILL the group (and close
         # sh's stdin, which nothing else closes now) and finish the op
         # without waiting for the group.
