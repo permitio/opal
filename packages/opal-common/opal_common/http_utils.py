@@ -61,7 +61,8 @@ def is_sensitive_name(name: str) -> bool:
 
     It may when its name, percent-decoded, in any case and with ``-`` read as ``_``, is
     one of ``SENSITIVE_QUERY_PARAMS`` or ends with one of
-    ``SENSITIVE_NAME_SUFFIXES``.
+    ``SENSITIVE_NAME_SUFFIXES``. ``key`` is one of ``SENSITIVE_QUERY_PARAMS``, since in a URL
+    it is an API key; ``_is_sensitive_key`` leaves it out for quoted keys.
     """
     normalized = unquote(name).lower().replace("-", "_")
     return normalized in SENSITIVE_QUERY_PARAMS or normalized.endswith(SENSITIVE_NAME_SUFFIXES)
@@ -75,12 +76,14 @@ _HOST = r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_][A-Za-z0-9_.\-]*)"
 #: a quote, a bracket, whitespace or the end follow, so a password holding
 #: ``/``, ``?``, ``#`` or ``@`` goes whole (an ``@`` in the path of such a URL
 #: takes the host with it). A userinfo without ``:`` (a token) ends at the
-#: first ``/`` or ``@``.
+#: first ``/`` or ``@``. A quote that ends a string of compact JSON, with the
+#: next string after it, ends the URL too, so an ``@`` in a later value
+#: (``{"url":"https://host","user":"a@b"}``) does not take what is between.
 _USERINFO_RE = re.compile(
     r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.\-]{0,31}://)"
     r"(?:[^\s/@:'\"<>]{1,256}:[^\s'\"<>]{0,512}@"
     rf"(?={_HOST}(?:[/:?#'\"<>)\]}}\s]|$))"
-    r"|[^/@\s]+@)"
+    r"|(?:[^/@\s\"]|\"(?!(?:[}\]]*,|:)\\*[\"{\[]))+@)"
 )
 
 #: The ``user:password@`` of git's scp-like ``user:password@host:path`` or of
@@ -127,28 +130,39 @@ _QUOTE_ESCAPE = r"\\{0,15}+"
 #: A quoted key up to its quoted value, as a dict repr or JSON renders them, including JSON in a
 #: JSON string. The value is not part of the match, since it can hold pairs of its own.
 _QUOTED_KEY_RE = re.compile(
-    rf"(?P<quote>{_QUOTE_ESCAPE}[\"'])(?P<name>[A-Za-z0-9_.\-]{{1,128}})(?P=quote)\s*:\s*"
+    rf"(?P<quote>{_QUOTE_ESCAPE}[\"'])(?P<name>[A-Za-z0-9_.\-]{{1,128}}+)(?P=quote)\s*:\s*"
     rf"(?={_QUOTE_ESCAPE}[\"'])"
 )
 
 #: A backslash at the end of a value whose quotes have the backslashes ``escape`` before them: JSON
-#: writes it as twice ``escape`` and two more. A quote in the value has ``escape`` and one more
-#: before the closing quote, so it does not end the value.
+#: writes it as twice ``escape`` and two more. A quote in the value has twice ``escape`` and one
+#: more before it, so it does not end the value.
 _VALUE_BACKSLASH = r"(?:(?P=escape)(?P=escape)\\\\)"
+
+#: What is between a string and the next key, also where a line break is written as ``\n``.
+_NEXT_KEY = r",(?:\s|\\++[nrt])*+"
 
 #: Where a value ends: its closing quote, after the backslashes the value itself ends with. In the
 #: repr of JSON a quote in a value looks like that too, so the next key or an end has to follow.
+#: The same quote with fewer backslashes ends the string around a value that is cut off.
 _VALUE_END = (
     r"(?:(?P=escape)(?P=mark)"
     rf"|{_VALUE_BACKSLASH}++(?P=escape)(?P=mark)"
-    r"(?=\s*(?:,\s*(?P=escape)[\"']|[}\])\\\"']|$)))"
+    rf"(?=\s*(?:{_NEXT_KEY}(?P=escape)[\"']|[}}\])\\\"']|$))"
+    r"|(?!(?P=escape))\\*+(?P=mark))"
 )
 
-#: A quoted value without its closing quote. One that is cut off runs to the end of its line.
+#: A quoted value without its closing quote. One that is cut off runs to the end of its line, or
+#: of the string around it.
 _QUOTED_VALUE_RE = re.compile(
     rf"(?P<open>(?P<escape>{_QUOTE_ESCAPE})(?P<mark>[\"']))"
     rf"(?:[^\\\"'\n]++|(?!{_VALUE_END})(?:\\++[\"']?|[\"']))*+"
     rf"(?:{_VALUE_BACKSLASH}*+(?=(?P=escape)(?P=mark)))?"
+)
+
+#: What follows the value of a key that is whole: its closing quote, then the next key or an end.
+_VALUE_IS_WHOLE_RE = re.compile(
+    rf"{_QUOTE_ESCAPE}[\"']\s*(?:{_NEXT_KEY}{_QUOTE_ESCAPE}[\"']|[}}\]]|$)"
 )
 
 #: A credential in a header's value: an optional auth scheme plus one token.
@@ -230,17 +244,43 @@ def _is_sensitive_key(name: str) -> bool:
 def _mask_quoted_values(text: str) -> str:
     """Mask the quoted values of the credential-named keys of dict reprs and JSON in ``text``.
 
-    The value of another key is searched too, since it can be JSON itself.
+    Every value is searched too, since it can be JSON itself, or run past its own end where its
+    closing quote is missing. A value that is cut off gets a closing quote: a log record is masked
+    again once it is JSON, and the text after the value must stay then.
     """
     out = []
     copied = searched = 0
+    closing = ""
+    # Where the value of the last key that is in no other value ends: a value in it that is cut
+    # off ends there too, so that the rest of the record stays.
+    string_end = 0
+    # An end after a backslash may be a quote in the value (see _VALUE_END).
+    end_is_sure = True
     while key := _QUOTED_KEY_RE.search(text, searched):
         searched = key.end()
-        if _is_sensitive_key(key.group("name")) and (
-            value := _QUOTED_VALUE_RE.match(text, searched)
-        ):
-            out += [text[copied : value.end("open")], "***"]
-            copied = searched = value.end()
+        in_string = key.start() < string_end
+        is_sensitive = _is_sensitive_key(key.group("name"))
+        if (in_string or key.start() < copied) and not is_sensitive:
+            continue
+        value = _QUOTED_VALUE_RE.match(text, searched)
+        if value is None or (in_string and value.end("open") > string_end):
+            continue
+        if not is_sensitive:
+            if _VALUE_IS_WHOLE_RE.match(text, value.end()):
+                string_end = value.end()
+                end_is_sure = text[string_end - 1] != "\\"
+            continue
+        end = value.end()
+        if in_string and (end_is_sure or not _VALUE_IS_WHOLE_RE.match(text, end)):
+            end = min(end, string_end)
+        if end <= copied:
+            continue
+        start = value.end("open")
+        # A value that starts in the one before and ends after it is masked to its own end.
+        out += [text[copied:start] if start > copied else closing, "***"]
+        copied, closing = end, value.group("open")
+        if not text.startswith(closing, copied):
+            out.append(closing)
     return "".join([*out, text[copied:]])
 
 
@@ -412,8 +452,9 @@ def redact_url_in_text(text: str, url: str = "") -> str:
     scrubbed = text
     if url:
         scrubbed = scrubbed.replace(url, redact_url(url))
-    scrubbed = _USERINFO_RE.sub(lambda m: f"{m.group('scheme')}***@", scrubbed)
-    scrubbed = _SCP_USERINFO_RE.sub(lambda m: f"{m.group('prefix')}***@", scrubbed)
+    if "@" in scrubbed:
+        scrubbed = _USERINFO_RE.sub(lambda m: f"{m.group('scheme')}***@", scrubbed)
+        scrubbed = _SCP_USERINFO_RE.sub(lambda m: f"{m.group('prefix')}***@", scrubbed)
     scrubbed = _ENCODED_URL_RE.sub(_mask_encoded_url, scrubbed)
     return _PARAM_RE.sub(_mask_sensitive_param, scrubbed)
 
@@ -425,7 +466,10 @@ def redact_sensitive_text(text: str, url: str = "") -> str:
     Proxy-Authorization header values - as rendered in dict and multidict
     reprs (``'Authorization': '...'``), JSON (``"Authorization": "..."``) and
     header form (``Authorization: ...``) - the values of the other headers that
-    carry a credential (``X-Api-Key``, ``Cookie``) in the same forms,
+    carry a credential (``X-Api-Key``, ``Cookie``) in the same forms, the quoted
+    values of all other credential-named keys but ``key``, also in JSON in a JSON
+    string (one that is cut off is masked to the end of its line or of the string
+    around it),
     ``Bearer``/``Basic`` credentials wherever they appear, and the signature and
     access key ID that an Amazon S3 error echoes (``<SignatureProvided>``,
     ``<AWSAccessKeyId>``). Matching is case-insensitive and the result is

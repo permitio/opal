@@ -9,9 +9,10 @@ import ast
 import json
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from typing import Never
+from typing import Any, Never
 
 import pytest
 from loguru import logger
@@ -262,8 +263,152 @@ def test_a_value_that_is_cut_off_is_masked_to_the_end_of_its_line(text: str) -> 
     scrubbed = redact_sensitive_text(f"{text}\nnext line")
 
     assert SECRET not in scrubbed
-    assert scrubbed.endswith("***\nnext line")
+    assert scrubbed.endswith('***"\nnext line')
     assert redact_sensitive_text(scrubbed) == scrubbed
+
+
+@pytest.mark.parametrize("value", [SECRET, f"{SECRET}\\", f"{SECRET}\\\\"])
+@pytest.mark.parametrize(
+    "layout", [{}, {"separators": (",", ":")}, {"separators": (" , ", " : ")}, {"indent": 1}]
+)
+def test_a_credential_is_masked_in_every_layout_of_json(layout: dict[str, Any], value: str) -> None:
+    def line(shown: str) -> str:
+        name = "my.oauth2.service_account.client_secret"
+        sources = [{name: shown, "id": 1}, {"password": shown}]
+        return json.dumps({"Key": "jane", "sources": sources}, **layout)
+
+    assert redact_sensitive_text(line(value)) == line("***")
+    assert redact_sensitive_text(json.dumps([line(value)])) == json.dumps([line("***")])
+
+
+@pytest.mark.parametrize(
+    "around",
+    [
+        str,
+        repr,
+        json.dumps,
+        "<CIMultiDictProxy({})>".format,
+        lambda text: json.dumps([json.dumps(text)]),
+    ],
+    ids=["nothing", "repr", "JSON", "multidict", "JSON in JSON"],
+)
+def test_a_credential_that_ends_in_a_backslash_ends_at_its_quote(
+    around: Callable[[str], str],
+) -> None:
+    assert redact_sensitive_text(around(f'"token": "{SECRET}\\\\"')) == around('"token": "***"')
+
+
+@pytest.mark.parametrize("levels", [1, 2, 3])
+@pytest.mark.parametrize(
+    "cut",
+    ['{"user": "git", "token": "%s', "{'user': 'git', 'token': '%s", '{"token": "%s\\'],
+    ids=["JSON", "dict repr", "JSON, after a backslash"],
+)
+def test_a_record_with_a_credential_that_is_cut_off_stays_json(cut: str, levels: int) -> None:
+    """The record repeats its message, so the quote that closes the first is not the last one."""
+    line = cut % SECRET
+    for _ in range(levels):
+        line = json.dumps({"text": line, "record": {"message": line, "level": "INFO"}})
+
+    scrubbed = redact_sensitive_text(line)
+
+    assert SECRET not in scrubbed
+    record = json.loads(scrubbed)
+    assert record["record"]["level"] == "INFO"
+    assert "***" in record["text"]
+    assert "***" in record["record"]["message"]
+    assert redact_sensitive_text(scrubbed) == scrubbed
+
+
+@pytest.mark.parametrize("levels", [1, 2, 3])
+def test_each_record_around_json_that_is_cut_off_keeps_its_other_fields(levels: int) -> None:
+    def line(shown: str) -> str:
+        text = f'{{"user": "git", "token": "{shown}'
+        for _ in range(levels):
+            text = json.dumps({"text": text, "level": "INFO"})
+        return text
+
+    assert redact_sensitive_text(line(SECRET)) == line('***"')
+
+
+def test_a_credential_that_is_cut_off_does_not_run_into_the_next_field() -> None:
+    def line(shown: str) -> str:
+        return json.dumps({"text": f"got {{'token': '{shown}", "extra": "a'}", "level": "INFO"})
+
+    assert redact_sensitive_text(line(SECRET)) == line("***'")
+
+
+def test_a_credential_after_another_value_that_is_cut_off_is_masked_whole() -> None:
+    text = f"got {{'user': 'half and {{\"token\": \"a'{SECRET}\"}}"
+
+    assert redact_sensitive_text(text) == 'got {\'user\': \'half and {"token": "***"}'
+
+
+@pytest.mark.parametrize("text", ["missing 'token': ", 'default "token": ', "a 'password':"])
+def test_a_message_that_ends_in_a_key_is_kept_in_a_record(text: str) -> None:
+    line = json.dumps({"message": text, "level": "INFO"})
+
+    assert redact_sensitive_text(line) == line
+
+
+def test_the_lines_after_a_credential_that_is_cut_off_stay_once_they_are_escaped() -> None:
+    """The message is masked, its line breaks are escaped, and the sink masks the record again."""
+    message = redact_sensitive_text(f'refused: {{"token": "{SECRET}\nretry 3').replace("\n", "\\n")
+
+    assert message == 'refused: {"token": "***"\\nretry 3'
+    assert redact_sensitive_text(message) == message
+    record = json.dumps({"message": message, "level": "INFO"})
+    assert redact_sensitive_text(record) == record
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        json.dumps({"text": repr({"client_secret": f"it's-{SECRET}\\", "api_key": f'a"{SECRET}'})}),
+        json.dumps({"err": f"got {{'token': '{SECRET}", "password": f"a'{SECRET}"}),
+    ],
+    ids=["ends in a backslash", "cut off"],
+)
+def test_a_credential_after_one_that_runs_into_it_is_masked_whole(line: str) -> None:
+    scrubbed = redact_sensitive_text(line)
+
+    assert SECRET not in scrubbed
+    json.loads(scrubbed)
+    assert redact_sensitive_text(scrubbed) == scrubbed
+
+
+def test_a_pair_in_a_masked_value_does_not_end_the_next_credential() -> None:
+    headers = {"Cookie": 'p={"id": "x', "Authorization": f'a"}}{SECRET}'}
+
+    assert redact_sensitive_text(repr(headers)) == repr(dict.fromkeys(headers, "***"))
+
+
+def test_an_end_after_a_backslash_may_be_a_quote_in_the_credential() -> None:
+    def line(shown: str) -> str:
+        return f"""b'{{"msg": "{{\\'Authorization\\': \\'{shown}\\'}}"}}'"""
+
+    assert redact_sensitive_text(line(f'a\\\\"}}{SECRET}')) == line("***")
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_url_in_compact_json_does_not_take_a_later_at_sign(*, nested: bool) -> None:
+    def line(url: str) -> str:
+        data = {"url": url, "user": "jane@acme.example", "urls": [url, "a@b"]}
+        text = json.dumps(data, separators=(",", ":"))
+        return json.dumps({"text": text}, separators=(",", ":")) if nested else text
+
+    plain = line("https://idp.example.com")
+    assert redact_sensitive_text(plain) == plain
+    assert redact_sensitive_text(line(f"https://{SECRET}@idp.example.com")) == line(
+        "https://***@idp.example.com"
+    )
+
+
+@pytest.mark.parametrize("userinfo", [f'a"{SECRET}', f'git:a"{SECRET}', f'git:a",{SECRET}'])
+def test_a_quote_in_the_userinfo_of_a_url_does_not_end_it(userinfo: str) -> None:
+    text = f"cannot clone https://{userinfo}@git.example.com/repo"
+
+    assert redact_sensitive_text(text) == "cannot clone https://***@git.example.com/repo"
 
 
 def test_other_keys_in_a_dict_repr_are_kept() -> None:

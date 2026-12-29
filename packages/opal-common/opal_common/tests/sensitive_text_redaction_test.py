@@ -115,6 +115,8 @@ def test_free_text_that_almost_holds_a_credential_is_redacted_in_linear_time(
         '"token": "\\\\"a',
         '\\"token\\": \\"a\\\\\\"',
         '"token": "\'token\': \'\\"token\\": \\"',
+        '"a": "',
+        "\"a\": \"'a':\\''token':\\\"",
     ],
 )
 def test_quoted_credentials_are_redacted_in_linear_time(repeated: str) -> None:

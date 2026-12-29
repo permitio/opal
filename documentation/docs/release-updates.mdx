@@ -525,11 +525,17 @@ time.
   The signature was a pre-signed URL's own when the request differed from the URL that was
   signed. Every log record is masked the same way.
 - **Log lines keep the value of a JSON or dict key named `key`**, such as the key of a user or a
-  resource in the input of OPA's decision log. Since 0.10.0 the value was `***`. A URL's `key`
-  parameter is still masked, and so are keys named like a credential, such as `api_key`.
-- **Log lines mask every credential of JSON that is in a JSON string**, up to four strings deep,
-  the first key included. A credential is masked whole when it holds quotes or backslashes, and to
-  the end of its line when it is cut off.
+  resource in the input of OPA's decision log. In 0.10.0 the value was `***`. A URL's `key`
+  parameter is still masked, and so are keys named like a credential, such as `api_key`. A secret
+  that your data holds under the name `key` is readable in the log now: give it a name such as
+  `api_key`.
+- **Log lines mask every credential of JSON that is in a JSON string**, up to four strings deep.
+  The first one, or the part of one after a quote in it, could stay readable. One that is cut off
+  is masked to the end of its line, or of the string that holds it, so a serialized record
+  (`OPAL_LOG_SERIALIZE`) whose message is cut off stays JSON.
+- **Log lines keep what is between a URL and a later `@` in compact JSON.** In
+  `{"url":"https://idp.example.com","user":"jane@example.com"}`, all from the URL's host to the `@`
+  was `***`.
 - **Cedar: the log says why the data files of the policy repository are ignored, and why the
   client is not ready without a data source**
   ([#506](https://github.com/permitio/opal/issues/506)). A WARNING names the `data.json` files that
