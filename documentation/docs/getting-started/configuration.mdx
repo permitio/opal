@@ -1120,6 +1120,8 @@ Default: `redis://localhost`
 
 In scopes mode (`OPAL_SCOPES=true`), the Redis server that stores the scopes. Outside scopes mode it is not used. It is not the broadcast backbone: that is `OPAL_BROADCAST_URI`.
 
+A worker opens as many connections to it as it has reads and writes under way at once, a few hundred when a sync pass runs or many clients reconnect, and keeps them for later ones. A `max_connections` in the URL's query (`redis://localhost?max_connections=500`) limits them for each worker; a read or write past the limit fails at once. 0.10.0 had a limit of 100 unless the URL set one.
+
 ### Authentication Configuration
 
 #### OPAL_AUTH_PRIVATE_KEY_FORMAT

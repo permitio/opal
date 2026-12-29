@@ -34,6 +34,7 @@ from opal_server.redis_utils import RedisDB
 from opal_server.tests.preload_reset_test import _read_command
 from pydantic import BaseModel
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import MaxConnectionsError
 
 REDIS_HOST = "127.0.0.1"
 REDIS_PORT = 6379
@@ -356,6 +357,61 @@ async def test_a_command_whose_connection_closes_unanswered_is_sent_once_more(
         server.close()
         await server.wait_closed()
     assert sent == 2
+
+
+@pytest.mark.asyncio
+async def test_more_commands_at_once_than_redis_pys_own_limit_all_get_their_answer() -> None:
+    """Redis answers none of them until it has them all, so each has a connection of its own.
+
+    Mutation: with redis-py 8's limit of 100 connections, every command past it fails.
+    """
+    commands = 160
+    arrived = 0
+    all_arrived = asyncio.Event()
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal arrived
+        try:
+            while (command := await _read_command(reader)) is not None:
+                if command[0].upper() == b"GET":
+                    arrived += 1
+                    if arrived == commands:
+                        all_arrived.set()
+                    await all_arrived.wait()
+                writer.write(_ANSWERS.get(command[0].upper(), b"+OK\r\n"))
+                await writer.drain()
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0, backlog=commands)
+    port = server.sockets[0].getsockname()[1]
+    # No time limit of its own: what is tested is the number of connections.
+    db = RedisDB(f"redis://127.0.0.1:{port}?socket_timeout=3600&socket_connect_timeout=3600")
+    gets = [asyncio.ensure_future(db.get("key")) for _ in range(commands)]
+    try:
+        await asyncio.wait(gets, return_when=asyncio.FIRST_EXCEPTION)
+        all_arrived.set()  # after a failure, for the others to end
+        values = await asyncio.gather(*gets, return_exceptions=True)
+    finally:
+        await db.close()
+        server.close()
+        await server.wait_closed()
+    assert values == [b"value"] * commands
+
+
+@pytest.mark.asyncio
+async def test_the_url_limits_the_stores_connections() -> None:
+    server = await asyncio.start_server(_answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    db = RedisDB(f"redis://127.0.0.1:{port}?max_connections=1")
+    try:
+        first, second = await asyncio.gather(db.get("key"), db.get("key"), return_exceptions=True)
+    finally:
+        await db.close()
+        server.close()
+        await server.wait_closed()
+    assert first == b"value"
+    assert isinstance(second, MaxConnectionsError)
 
 
 @pytest.mark.asyncio

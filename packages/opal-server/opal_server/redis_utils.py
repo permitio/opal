@@ -28,6 +28,10 @@ end
 return 0
 """
 
+# How many connections the client's pool may open: no limit in practice, as in every
+# redis-py before 8, whose limit of 100 fails each command past it at once.
+_MAX_CONNECTIONS = 2**31
+
 #: A key, the value read from it, and the value to store in its place.
 Replacement = tuple[bytes | str, bytes, bytes | str]
 
@@ -65,9 +69,14 @@ class RedisDB:
         # until the system gives up on the connection, about 15 minutes on
         # Linux. Passing socket_keepalive here would break a unix:// URL:
         # redis-py's Unix socket connection does not take it.
+        #
+        # One sync pass reads more than 100 scopes at the same time, and so can
+        # the policy requests of clients that reconnect together. A
+        # max_connections in the URL's query limits the pool.
         self._redis = redis.Redis.from_url(
             self._url,
             protocol=2,
+            max_connections=_MAX_CONNECTIONS,
             retry=Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
         )
 

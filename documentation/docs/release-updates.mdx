@@ -237,6 +237,15 @@ What changes:
   refuses it as before. A service that writes such a scope again and again now gets 422 instead
   of 201. See [A scope's source URL](/overview/scopes#a-scopes-source-url).
 
+- **More than 100 scope reads at once no longer fail.** 0.10.0 moved to redis-py 8, which opens at
+  most 100 connections per worker and fails every command past that with `MaxConnectionsError:
+  Too many connections`. A sync pass over many scopes that share repositories reads more than
+  that at once, so 0.10.0 could skip some of the scopes in each pass, with an ERROR
+  `sync_scope failed for <id>`, and many policy requests at once could fail too. The limit is
+  gone, as before 0.10.0. On 0.10.0, set it higher in the URL:
+  `OPAL_REDIS_URL=redis://<host>?max_connections=10000`. See
+  [`OPAL_REDIS_URL`](/getting-started/configuration#opal_redis_url).
+
 - **A scope fetch or clone on a slow connection starts over on a new one.** Now and then a
   connection to a git host crawls, and git goes on with it until its timeout, while the scopes of
   that repository wait. git now gets a share of the timeout first
