@@ -521,6 +521,15 @@ time.
   `OPAL_POLICY_STORE_AUTH_TYPE=oauth`, a token request that the OAuth server refuses (such as 400
   or 401 for client credentials it does not take) is made once too, and raises `OAuthTokenError`
   (`opal_client.policy_store.opa_client`) instead of a `RetryError`.
+- **OPA: a data update under the folder of a data file waits until the file is written, also while a
+  failed write of it waits for its next attempt.** Made between two attempts, it could be erased.
+  Such an update keeps its slot of
+  [`OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES`](/getting-started/configuration#opal_data_updater_max_concurrent_updates)
+  (10 by default) while it waits, so ten of them hold back the updates of every other path
+  too: by default for up to 2 seconds and one attempt longer than before. More attempts or
+  longer waits in
+  [`OPAL_POLICY_STORE_CONN_RETRY`](/getting-started/configuration#opal_policy_store_conn_retry)
+  make it longer.
 - **A `~/.netrc` entry for the policy store's host no longer fails every request that carries a
   token.** aiohttp refuses to send a request with both an `Authorization` header and
   credentials from `~/.netrc` (or the file `NETRC` names), and a `default` entry matches every

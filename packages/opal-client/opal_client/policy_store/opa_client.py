@@ -1246,32 +1246,40 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         # parsing large files takes long: not on the event loop, nor while data updates wait
         files = await asyncio.to_thread(read_data_files, bundle)
         updates = self._data_files.take(bundle, files)
-        while (update := await asyncio.to_thread(next, updates, None)) is not None:
+        while (update := await asyncio.to_thread(lambda: next(updates, None))) is not None:
             await self._store_data_files_at(update)
         self._data_files.data_stored()
 
-    @retry(**RETRY_CONFIG)
     async def _store_data_files_at(self, update: DataFilesUpdate) -> None:
+        """Writes the data files of one folder, and holds its lock until the last attempt.
+
+        Between two attempts a data update could be erased by the next one, or leave OPA and the
+        client's copy with different data.
+        """
+        async with self._lock_data(update.path):
+            await self._write_data_files(update)
+
+    @retry(**RETRY_CONFIG)
+    async def _write_data_files(self, update: DataFilesUpdate) -> None:
         path = update.path
-        async with self._lock_data(path):
-            # The folders asked about, and whether OPA lacked them, so that they were written whole
-            folders: dict[DataPath, bool] = {}
-            if self._data_files.may_be_absent(update) and await self._store_if_absent(
-                update, path, folders
-            ):
-                return
-            keys = await self._read_unknown_keys(path) if update.is_new else {}
-            # OPA has the folder, which others made: only OPA can tell which keys are new there
-            present = await self._read_present_keys(update) if path in folders else {}
-            changes = await asyncio.to_thread(self._data_files.changes, update, keys, present)
-            if changes != [DataChange(path, update.document)]:
-                await self._store_changes(update, changes, folders)
-                return
-            with self._files_write([path]):
-                if update.document is ABSENT:
-                    await self._delete_data(data_url_path(path))
-                else:
-                    await self._put_data(data_url_path(path), update.document)
+        # The folders asked about, and whether OPA lacked them, so that they were written whole
+        folders: dict[DataPath, bool] = {}
+        if self._data_files.may_be_absent(update) and await self._store_if_absent(
+            update, path, folders
+        ):
+            return
+        keys = await self._read_unknown_keys(path) if update.is_new else {}
+        # OPA has the folder, which others made: only OPA can tell which keys are new there
+        present = await self._read_present_keys(update) if path in folders else {}
+        changes = await asyncio.to_thread(self._data_files.changes, update, keys, present)
+        if changes != [DataChange(path, update.document)]:
+            await self._store_changes(update, changes, folders)
+            return
+        with self._files_write([path]):
+            if update.document is ABSENT:
+                await self._delete_data(data_url_path(path))
+            else:
+                await self._put_data(data_url_path(path), update.document)
 
     async def _read_unknown_keys(self, path: DataPath) -> dict[str, Any]:
         """The keys that OPA has at ``path``, each with those under it, where not all are known."""
