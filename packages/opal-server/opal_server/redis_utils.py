@@ -70,9 +70,10 @@ class RedisDB:
         # Linux. Passing socket_keepalive here would break a unix:// URL:
         # redis-py's Unix socket connection does not take it.
         #
-        # One sync pass reads more than 100 scopes at the same time, and so can
-        # the policy requests of clients that reconnect together. A
-        # max_connections in the URL's query limits the pool.
+        # One sync pass can read more than 100 scopes at the same time (with
+        # SCOPES_GIT_MAX_WORKERS above 12), and so can the policy requests of
+        # clients that reconnect together. A max_connections in the URL's query
+        # limits the pool.
         self._redis = redis.Redis.from_url(
             self._url,
             protocol=2,
