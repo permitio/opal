@@ -6,6 +6,7 @@ dict reprs, and loguru's report of a failing sink.
 """
 
 import ast
+import itertools
 import json
 import sys
 import time
@@ -388,6 +389,130 @@ def test_an_end_after_a_backslash_may_be_a_quote_in_the_credential() -> None:
         return f"""b'{{"msg": "{{\\'Authorization\\': \\'{shown}\\'}}"}}'"""
 
     assert redact_sensitive_text(line(f'a\\\\"}}{SECRET}')) == line("***")
+
+
+@pytest.mark.parametrize(
+    "around",
+    [
+        json.dumps,
+        repr,
+        lambda body: json.dumps({"body": json.dumps(body), "id": 1}),
+        lambda body: repr({"body": json.dumps(body), "id": 1}),
+        lambda body: repr(json.dumps(body)),
+    ],
+    ids=["JSON", "dict repr", "JSON in JSON", "JSON in a dict repr", "repr of JSON"],
+)
+@pytest.mark.parametrize("gap", ["", "x"])
+@pytest.mark.parametrize("quotes", list(itertools.permutations("\\\"'")))
+def test_a_value_with_both_quotes_and_a_backslash_is_masked_whole(
+    quotes: tuple[str, ...], gap: str, around: Callable[[dict[str, str]], str]
+) -> None:
+    def line(shown: str) -> str:
+        return around({"password": shown, "user": "git"})
+
+    assert redact_sensitive_text(line(f"a{gap.join(quotes)}{SECRET}")) == line("***")
+
+
+def test_a_quote_before_many_others_does_not_end_a_value_in_json_in_a_dict_repr() -> None:
+    """No line has that many strings around a value, so these quotes are in it."""
+
+    def line(shown: str) -> str:
+        return repr({"body": json.dumps({"password": shown})})
+
+    assert redact_sensitive_text(line(f"""a"{"'" * 9}}}{SECRET}""")) == line("***")
+
+
+@pytest.mark.parametrize("value", [f"]{SECRET}", f"'a\"]{SECRET}]", f"}}{SECRET}"])
+@pytest.mark.parametrize("indent", [None, 2])
+def test_a_value_that_looks_like_the_end_of_the_string_around_it_is_masked_whole(
+    value: str, indent: int | None
+) -> None:
+    def line(shown: str) -> str:
+        text = json.dumps({"headers": {"Cookie": shown}, "n": 1}, indent=indent)
+        return repr(json.dumps({"text": f"failed: {text}", "level": "INFO"}).encode())
+
+    assert redact_sensitive_text(line(value)) == line("***")
+
+
+def test_a_message_that_is_cut_off_after_a_backslash_is_kept_in_a_record() -> None:
+    text = json.dumps({"body": json.dumps({"token": "x"})})
+    message = f"OPA refused: {text[: text.index('x')]}"
+    message = message[: message.rindex('"')]
+    assert message.endswith("\\")
+    line = json.dumps({"text": message, "record": {"level": "INFO"}})
+
+    assert redact_sensitive_text(line) == line
+
+
+def test_a_mask_stands_in_for_a_value_that_looks_like_an_end_and_is_cut_off() -> None:
+    line = repr(json.dumps({"text": json.dumps({"id": 7, "password": f"]{SECRET}"})}).encode())
+    cut = line[: line.index(SECRET) + len(SECRET)] + "'"
+
+    assert SECRET not in redact_sensitive_text(cut)
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize("after", ["Q, QxQ: Q1Q}", "Q}", "Q", "Q,\n  QxQ: Q1Q\n}"])
+def test_a_value_with_line_breaks_is_masked_whole(quote: str, after: str) -> None:
+    def text(shown: str) -> str:
+        return f"{{Qprivate_keyQ: Q{shown}{after}".replace("Q", quote)
+
+    assert redact_sensitive_text(text(f"BEGIN\n{SECRET}\nit is `one`\nEND")) == text("***")
+    assert redact_sensitive_text(text("***")) == text("***")
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        'retry "main", attempt 3',
+        "{'branch': 'main'}",
+        '{"token": "***"}',
+        'Traceback (most recent call last):\n  File "/opal/fetch.py", line 3\nValueError: 1',
+        """  File "/opal/get.py", line 3\n    raise ValueError(f"none of {', '.join(names)}")""",
+        '    return ", ".join(names)',
+        "no quote",
+    ],
+)
+def test_the_lines_after_a_value_that_is_cut_off_are_kept(lines: str) -> None:
+    text = f'refused: {{"token": "{SECRET}\n{lines}\ndone'
+
+    assert redact_sensitive_text(text) == f'refused: {{"token": "***"\n{lines}\ndone'
+
+
+def test_a_value_that_is_cut_off_takes_the_lines_up_to_a_quote_that_looks_like_its_end() -> None:
+    text = f'refused: {{"token": "{SECRET}\nexpected "}} here\ndone'
+
+    assert redact_sensitive_text(text) == 'refused: {"token": "***"} here\ndone'
+
+
+def test_a_value_with_line_breaks_and_a_quote_is_masked_to_the_end_of_its_line() -> None:
+    """The quote can be one of the lines after a value that is cut off."""
+    text = f"""{{"private_key": "{SECRET}\nit's\nEND", "x": "1"}}"""
+
+    assert redact_sensitive_text(text) == """{"private_key": "***"\nit's\nEND", "x": "1"}"""
+
+
+def test_a_value_with_line_breaks_that_is_very_long_is_masked_to_the_end_of_its_line() -> None:
+    """A wrong end then hides no more of the record than a long key has."""
+
+    def text(shown: str, lines: int) -> str:
+        return f'{{"private_key": "{shown}' + "\nMIIEvQIBADANBg" * lines + '", "x": "1"}'
+
+    assert redact_sensitive_text(text(SECRET, 1_000)) == '{"private_key": "***", "x": "1"}'
+    assert redact_sensitive_text(text(SECRET, 1_200)) == text('***"', 1_200)
+
+
+@pytest.mark.parametrize("last", ["", "\\\\"], ids=["plain", "a backslash"])
+def test_a_value_in_a_string_does_not_take_the_lines_after_the_string(last: str) -> None:
+    text = f"""{{"msg": "got {{'token': '{SECRET}{last}", "n": "1"\n}} and\n'}}'"""
+
+    assert redact_sensitive_text(text) == """{"msg": "got {'token': '***'", "n": "1"\n} and\n'}'"""
+
+
+def test_a_value_with_line_breaks_is_masked_whole_in_a_text_with_line_breaks() -> None:
+    text = f"""{{"msg": "got\n{{'token': 'BEGIN\n{SECRET}'}}", "n": "1"}}"""
+
+    assert redact_sensitive_text(text) == """{"msg": "got\n{'token': '***'}", "n": "1"}"""
 
 
 @pytest.mark.parametrize("nested", [False, True])

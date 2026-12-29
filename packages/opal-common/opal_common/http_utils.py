@@ -142,13 +142,20 @@ _VALUE_BACKSLASH = r"(?:(?P=escape)(?P=escape)\\\\)"
 #: What is between a string and the next key, also where a line break is written as ``\n``.
 _NEXT_KEY = r",(?:\s|\\++[nrt])*+"
 
+#: What follows a value that is the last of its object or its string.
+_NO_KEY = r"(?:[}\])]|\\++[nrt]|$)"
+
+#: The closing quotes of the strings around a value that is the last of them, and what follows.
+#: Bounded, so a long run of quotes is scanned in linear time.
+_OUTER_END = rf"(?:\\*+[\"']){{1,8}}+\s*(?:{_NEXT_KEY}\\*+[\"']|{_NO_KEY})"
+
 #: Where a value ends: its closing quote, after the backslashes the value itself ends with. In the
 #: repr of JSON a quote in a value looks like that too, so the next key or an end has to follow.
 #: The same quote with fewer backslashes ends the string around a value that is cut off.
 _VALUE_END = (
     r"(?:(?P=escape)(?P=mark)"
     rf"|{_VALUE_BACKSLASH}++(?P=escape)(?P=mark)"
-    rf"(?=\s*(?:{_NEXT_KEY}(?P=escape)[\"']|[}}\])\\\"']|$))"
+    rf"(?=\s*(?:{_NEXT_KEY}(?P=escape)[\"']|{_NO_KEY}|{_OUTER_END}))"
     r"|(?!(?P=escape))\\*+(?P=mark))"
 )
 
@@ -160,9 +167,23 @@ _QUOTED_VALUE_RE = re.compile(
     rf"(?:{_VALUE_BACKSLASH}*+(?=(?P=escape)(?P=mark)))?"
 )
 
-#: What follows the value of a key that is whole: its closing quote, then the next key or an end.
+#: A quoted value with line breaks and no quote in it, up to its closing quote. The next key or an
+#: end has to follow. A quote in the lines after a value that is cut off is no closing quote, such
+#: as one in the source lines of a traceback.
+_QUOTED_LINES_RE = re.compile(
+    rf"(?P<open>(?P<escape>{_QUOTE_ESCAPE})(?P<mark>[\"']))"
+    r"(?:[^\\\"']++|\\++(?![\\\"']))*+(?=(?P=escape)(?P=mark)\s*"
+    rf"(?:{_NEXT_KEY}(?P=escape)[\"'][A-Za-z0-9_.\-]{{1,128}}+(?P=escape)[\"']\s*:|[}}\]]|$))"
+)
+
+#: The most characters of a value with line breaks in it, so that a wrong end hides no more of a log
+#: record. A private key of 4,096 bits has about 3,300.
+_MAX_QUOTED_LINES = 16 * 1024
+
+#: What follows the value of a key that is whole: its closing quote, then the next key or an end,
+#: also where the line breaks between them are written as ``\n``.
 _VALUE_IS_WHOLE_RE = re.compile(
-    rf"{_QUOTE_ESCAPE}[\"']\s*(?:{_NEXT_KEY}{_QUOTE_ESCAPE}[\"']|[}}\]]|$)"
+    rf"{_QUOTE_ESCAPE}[\"'](?:\s|\\++[nrt])*+(?:{_NEXT_KEY}{_QUOTE_ESCAPE}[\"']|[}}\]]|$)"
 )
 
 #: A credential in a header's value: an optional auth scheme plus one token.
@@ -226,6 +247,11 @@ _XML_CREDENTIAL_RE = re.compile(
 _CREDENTIAL_WORD_MIN_LEN = 16
 
 
+#: What follows a string that ends for sure, also after a backslash: its quote, then the next key or
+#: the end of the text.
+_STRING_ENDS_RE = re.compile(rf"[\"']\s*(?:{_NEXT_KEY}[\"']|$)")
+
+
 def _mask_sensitive_param(match: re.Match[str]) -> str:
     if is_sensitive_name(match.group("name")):
         return f"{match.group('prefix')}***"
@@ -239,6 +265,15 @@ def _is_sensitive_key(name: str) -> bool:
     if name.lower() == "key":
         return False
     return is_sensitive_name(name) or name.lower() in _CREDENTIAL_HEADERS
+
+
+def _quoted_value(text: str, start: int) -> re.Match[str] | None:
+    """The quoted value at ``start``, over several lines if its closing quote is on a later one."""
+    value = _QUOTED_VALUE_RE.match(text, start)
+    if value is None or not text.startswith("\n", value.end()):
+        return value
+    lines = _QUOTED_LINES_RE.match(text, start)
+    return lines if lines and lines.end() - start <= _MAX_QUOTED_LINES else value
 
 
 def _mask_quoted_values(text: str) -> str:
@@ -262,16 +297,22 @@ def _mask_quoted_values(text: str) -> str:
         is_sensitive = _is_sensitive_key(key.group("name"))
         if (in_string or key.start() < copied) and not is_sensitive:
             continue
-        value = _QUOTED_VALUE_RE.match(text, searched)
-        if value is None or (in_string and value.end("open") > string_end):
+        value = _quoted_value(text, searched)
+        # A value that opens after the end of the string is no value of the key, unless that end is
+        # a quote in the string.
+        if value is None or (in_string and end_is_sure and value.end("open") > string_end):
             continue
         if not is_sensitive:
             if _VALUE_IS_WHOLE_RE.match(text, value.end()):
                 string_end = value.end()
-                end_is_sure = text[string_end - 1] != "\\"
+                end_is_sure = (
+                    text[string_end - 1] != "\\"
+                    or _STRING_ENDS_RE.match(text, string_end) is not None
+                )
             continue
         end = value.end()
-        if in_string and (end_is_sure or not _VALUE_IS_WHOLE_RE.match(text, end)):
+        opens_in_string = value.end("open") <= string_end
+        if opens_in_string and (end_is_sure or not _VALUE_IS_WHOLE_RE.match(text, end)):
             end = min(end, string_end)
         if end <= copied:
             continue
@@ -468,8 +509,8 @@ def redact_sensitive_text(text: str, url: str = "") -> str:
     header form (``Authorization: ...``) - the values of the other headers that
     carry a credential (``X-Api-Key``, ``Cookie``) in the same forms, the quoted
     values of all other credential-named keys but ``key``, also in JSON in a JSON
-    string (one that is cut off is masked to the end of its line or of the string
-    around it),
+    string (one with line breaks and no quote in it is masked to its closing quote, and
+    one that is cut off to the end of its line or of the string around it),
     ``Bearer``/``Basic`` credentials wherever they appear, and the signature and
     access key ID that an Amazon S3 error echoes (``<SignatureProvided>``,
     ``<AWSAccessKeyId>``). Matching is case-insensitive and the result is
