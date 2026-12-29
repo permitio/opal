@@ -515,6 +515,33 @@ def test_a_value_with_line_breaks_is_masked_whole_in_a_text_with_line_breaks() -
     assert redact_sensitive_text(text) == """{"msg": "got\n{'token': '***'}", "n": "1"}"""
 
 
+@pytest.mark.parametrize("codes", ["\x1b[0m", "\x1b[0m \x1b[1;31m\x1b[0m"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"refused: {{'token': 'BEGIN\n{SECRET}'",
+        f"""{{'body': "{{'token': '{SECRET}\\\\'""",
+        f"""{{'body': '{{"token": "{SECRET}'""",
+        'b\'{"text": "{\\\\"token\\\\": \\\\"',
+    ],
+    ids=["line breaks", "a backslash", "cut off in a string", "cut off before the value"],
+)
+def test_the_colour_codes_at_the_end_of_a_line_change_nothing(text: str, codes: str) -> None:
+    """Loguru puts them after a message and after a traceback, where OPAL logs in colour."""
+    plain = redact_sensitive_text(text)
+
+    assert SECRET not in plain
+    assert redact_sensitive_text(f"{text}{codes}\n") == f"{plain}{codes}\n"
+
+
+def test_a_colour_code_in_the_lines_after_a_value_that_is_cut_off_is_no_end() -> None:
+    lines = """    raise ValueError(\x1b[36mf"\x1b[0m{name}\x1b[36m"\x1b[0m)\nValueError: main"""
+
+    text = f'refused: {{"token": "{SECRET}\n{lines}\x1b[0m\n'
+
+    assert redact_sensitive_text(text) == f'refused: {{"token": "***"\n{lines}\x1b[0m\n'
+
+
 @pytest.mark.parametrize("nested", [False, True])
 def test_a_url_in_compact_json_does_not_take_a_later_at_sign(*, nested: bool) -> None:
     def line(url: str) -> str:

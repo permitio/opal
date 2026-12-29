@@ -142,8 +142,11 @@ _VALUE_BACKSLASH = r"(?:(?P=escape)(?P=escape)\\\\)"
 #: What is between a string and the next key, also where a line break is written as ``\n``.
 _NEXT_KEY = r",(?:\s|\\++[nrt])*+"
 
+#: The end of the text, also after the codes that end the colours of a log line.
+_TEXT_END = r"(?:\x1b\[[0-9;]*+m\s*+)*+$"
+
 #: What follows a value that is the last of its object or its string.
-_NO_KEY = r"(?:[}\])]|\\++[nrt]|$)"
+_NO_KEY = rf"(?:[}}\])]|\\++[nrt]|{_TEXT_END})"
 
 #: The closing quotes of the strings around a value that is the last of them, and what follows.
 #: Bounded, so a long run of quotes is scanned in linear time.
@@ -173,7 +176,8 @@ _QUOTED_VALUE_RE = re.compile(
 _QUOTED_LINES_RE = re.compile(
     rf"(?P<open>(?P<escape>{_QUOTE_ESCAPE})(?P<mark>[\"']))"
     r"(?:[^\\\"']++|\\++(?![\\\"']))*+(?=(?P=escape)(?P=mark)\s*"
-    rf"(?:{_NEXT_KEY}(?P=escape)[\"'][A-Za-z0-9_.\-]{{1,128}}+(?P=escape)[\"']\s*:|[}}\]]|$))"
+    rf"(?:{_NEXT_KEY}(?P=escape)[\"'][A-Za-z0-9_.\-]{{1,128}}+(?P=escape)[\"']\s*:"
+    rf"|[}}\]]|{_TEXT_END}))"
 )
 
 #: The most characters of a value with line breaks in it, so that a wrong end hides no more of a log
@@ -183,7 +187,8 @@ _MAX_QUOTED_LINES = 16 * 1024
 #: What follows the value of a key that is whole: its closing quote, then the next key or an end,
 #: also where the line breaks between them are written as ``\n``.
 _VALUE_IS_WHOLE_RE = re.compile(
-    rf"{_QUOTE_ESCAPE}[\"'](?:\s|\\++[nrt])*+(?:{_NEXT_KEY}{_QUOTE_ESCAPE}[\"']|[}}\]]|$)"
+    rf"{_QUOTE_ESCAPE}[\"'](?:\s|\\++[nrt])*+"
+    rf"(?:{_NEXT_KEY}{_QUOTE_ESCAPE}[\"']|[}}\]]|{_TEXT_END})"
 )
 
 #: A credential in a header's value: an optional auth scheme plus one token.
@@ -249,7 +254,7 @@ _CREDENTIAL_WORD_MIN_LEN = 16
 
 #: What follows a string that ends for sure, also after a backslash: its quote, then the next key or
 #: the end of the text.
-_STRING_ENDS_RE = re.compile(rf"[\"']\s*(?:{_NEXT_KEY}[\"']|$)")
+_STRING_ENDS_RE = re.compile(rf"[\"']\s*(?:{_NEXT_KEY}[\"']|{_TEXT_END})")
 
 
 def _mask_sensitive_param(match: re.Match[str]) -> str:
