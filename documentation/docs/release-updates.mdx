@@ -237,6 +237,18 @@ What changes:
   refuses it as before. A service that writes such a scope again and again now gets 422 instead
   of 201. See [A scope's source URL](/overview/scopes#a-scopes-source-url).
 
+- **A scope fetch or clone on a slow connection starts over on a new one.** Now and then a
+  connection to a git host crawls, and git goes on with it until its timeout, while the scopes of
+  that repository wait. git now gets a share of the timeout first
+  ([`OPAL_SCOPES_GIT_FIRST_TRY_SHARE`](/getting-started/configuration#opal_scopes_git_first_try_share),
+  a quarter: 30 seconds of a fetch and 150 of a clone with the default timeouts). When it is not
+  done by then, the server stops it and starts it once more, on a new connection and with the
+  whole timeout, with a WARNING, and counts `opal_server.scopes.git_ops_started_over`. A repository
+  that takes longer than its first try every time still lands, a quarter of the timeout later than
+  before: raise its timeout, or set the share to `0` for one try. A remote that never answers
+  holds a fetch, a clone, and so a start whose clones it stalls, a quarter longer than before,
+  plus the time git takes to stop.
+
 #### One ERROR for a broken scope repository
 
 In scopes mode, a repository that keeps failing no longer logs an ERROR on every attempt. A

@@ -992,7 +992,12 @@ scope on it shares. A clone gets
 [`OPAL_SCOPES_GIT_CLONE_TIMEOUT`](/getting-started/configuration#opal_scopes_git_clone_timeout)
 (by default 5 times `OPAL_SCOPES_GIT_FETCH_TIMEOUT`), and a fetch
 [`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](/getting-started/configuration#opal_scopes_git_fetch_timeout);
-git is stopped at either. The server checks for git and `/bin/sh` at start
+git is stopped at either. One that is not done within its first try, a share of
+that timeout
+([`OPAL_SCOPES_GIT_FIRST_TRY_SHARE`](/getting-started/configuration#opal_scopes_git_first_try_share),
+a quarter by default), is stopped and starts over once on a new connection,
+with the whole timeout: a connection to a git host that crawls stays slow until
+it ends. The server checks for git and `/bin/sh` at start
 only with `OPAL_SCOPES` on; a policy repository tracked outside scopes mode
 (`OPAL_POLICY_SOURCE_TYPE=GIT`, the default) runs git too.
 
@@ -1131,10 +1136,10 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS
   let a slow clone finish in the background. Measure a clone of your largest
   repository and set the timeout above it, with room to spare. A value below
   `OPAL_SCOPES_GIT_FETCH_TIMEOUT` stops the server. The pre-fork preload waits
-  for each clone, so a start can take up to this timeout, plus
-  `OPAL_SCOPES_GIT_CLI_KILL_GRACE`, while a remote stalls: size startup
-  probes for it (by default 600 seconds, where a libgit2 clone gave up after
-  120).
+  for each clone, so a start can take up to this timeout and, since 0.10.1, a
+  clone's first try before it, plus `OPAL_SCOPES_GIT_CLI_KILL_GRACE` for each,
+  while a remote stalls: size startup probes for it (by default 750 seconds,
+  where a libgit2 clone gave up after 120).
 - git reads neither the system's nor the user's git config (a `url.insteadOf`
   there no longer applies), and OpenSSH refuses a git server that offers only
   an `ssh-rsa` host key, which libgit2 accepted.

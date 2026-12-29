@@ -331,7 +331,9 @@ class OpalServerConfig(Confi):
         "SCOPES_GIT_CLONE_TIMEOUT): git is stopped at the timeout (see "
         "SCOPES_GIT_CLI_KILL_GRACE), and the op is logged and skipped, retried next "
         "cycle, so one unreachable repo never blocks boot or other scopes (0 = no "
-        "timeout). It covers the check of the source's URL before the op too, the "
+        "timeout). A fetch that is not done early in it starts over once, on a new "
+        "connection, and the timeout counts from there (see SCOPES_GIT_FIRST_TRY_SHARE). "
+        "It covers the check of the source's URL before the op too, the "
         "lookup of its host name included (see SCOPES_GIT_ALLOW_LOCAL_ADDRESSES): a "
         "check that runs past it fails the op as a timeout, with an error that names "
         "the lookup, before git starts, and the op gets what the check left of it (a "
@@ -341,7 +343,9 @@ class OpalServerConfig(Confi):
         "clone (until git has been stopped) waits for it to end as long as that op may "
         "live: its own timeout (this one for a fetch, SCOPES_GIT_CLONE_TIMEOUT for a "
         "clone) plus SCOPES_GIT_CLI_KILL_GRACE plus 40 seconds, by when git has been "
-        "stopped. It then syncs once more (with 0, it does not wait); a pass's sync "
+        "stopped, and before that as long for its first try, when it has one (its share "
+        "of the timeout, plus the same grace and 40 seconds). It then syncs once more "
+        "(with 0, it does not wait); a pass's sync "
         "skips that clone, and the next pass syncs it. No git op, and no sync waiting "
         "for one, delays the scopes leader's heartbeat (/healthz/live), which runs on "
         "a task of its own: a git op holds it only while it is still awaited past that "
@@ -357,13 +361,31 @@ class OpalServerConfig(Confi):
         "default), 5 times SCOPES_GIT_FETCH_TIMEOUT; 0 or less means no limit. Size it "
         "from a measured clone of the largest repository, with room to spare. The "
         "pre-fork scope preload runs a sync pass, which waits for each clone, so a "
-        "start can take this long, plus SCOPES_GIT_CLI_KILL_GRACE, for each round "
+        "start can take this long, and a clone's first try before it (see "
+        "SCOPES_GIT_FIRST_TRY_SHARE; 1.25 times this by default), plus "
+        "SCOPES_GIT_CLI_KILL_GRACE for each of the two, for each round "
         "of clones that remotes stall, a round being as many as the pass has slots "
         "for (see SCOPES_GIT_MAX_WORKERS): size a startup probe for it. The server "
         "does not start when it is below "
         "SCOPES_GIT_FETCH_TIMEOUT (no limit counting as the highest). "
         "A clone that runs up to this timeout never fails /healthz/live: see "
         "SCOPES_GIT_FETCH_TIMEOUT.",
+    )
+    SCOPES_GIT_FIRST_TRY_SHARE = confi.float(
+        "SCOPES_GIT_FIRST_TRY_SHARE",
+        0.25,
+        description="The share of its timeout that the first try of a scope fetch or clone "
+        "gets: a quarter by default, so 30 seconds of a fetch and 150 of a clone with the "
+        "default timeouts. A connection to a git host that crawls stays slow until it ends, "
+        "and a new one is almost always fast. So a git that is not done by then is stopped as "
+        "at its timeout (see SCOPES_GIT_CLI_KILL_GRACE), and starts over on a new connection, "
+        "with the whole timeout (SCOPES_GIT_FETCH_TIMEOUT, SCOPES_GIT_CLONE_TIMEOUT). It is "
+        "one op all the same: only its last try counts as a timeout and backs the source off, "
+        "and each time git starts over is a WARNING and counts in "
+        "opal_server.scopes.git_ops_started_over. An op can therefore take that much longer "
+        "than its timeout, plus one more stop. 0 or less, or 1 or more, gives git one try: set "
+        "it where a repository always takes longer than the first try, over a link that is "
+        "always slow.",
     )
     SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES = confi.int(
         "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES",
@@ -585,11 +607,13 @@ class OpalServerConfig(Confi):
         "SCOPES_GIT_CLI_KILL_GRACE",
         5.0,
         description="Seconds a git fetch or clone that ran past its timeout "
-        "(SCOPES_GIT_FETCH_TIMEOUT, or SCOPES_GIT_CLONE_TIMEOUT for a clone) gets to "
+        "(SCOPES_GIT_FETCH_TIMEOUT, or SCOPES_GIT_CLONE_TIMEOUT for a clone), or past "
+        "its first try (see SCOPES_GIT_FIRST_TRY_SHARE), gets to "
         "exit on SIGTERM, which lets git remove its own lock files and temporary pack, "
         "before its process group gets SIGKILL. OPAL then waits up to 10 seconds more "
         "for the group to exit, and once it has, removes what git left in the clone "
-        "(for a clone, its partial directory) before the op ends. The timeout counts "
+        "(for a clone, its partial directory) before the op ends, or git starts over. "
+        "The timeout counts "
         "from git's start, after the op has taken the clone's lock and removed what an "
         "earlier op left, so an op ends at most this plus 10 seconds, plus that "
         "removal, past its timeout. A git stuck in uninterruptible I/O even after "
@@ -701,7 +725,9 @@ class OpalServerConfig(Confi):
         "connection pool, which therefore grows to about 8 times this many "
         "connections at a pass's peak, and does not shrink. A timed-out fetch holds "
         "its slot until git is stopped: up to SCOPES_GIT_CLI_KILL_GRACE plus 10 "
-        "seconds, plus the removal of what git left, past the timeout. A clone gives "
+        "seconds, plus the removal of what git left, past the timeout, which counts "
+        "from git's second start when it started over (see SCOPES_GIT_FIRST_TRY_SHARE). "
+        "A clone gives "
         "its slot back once it has run SCOPES_GIT_FETCH_TIMEOUT and runs on outside "
         "this limit, up to SCOPES_GIT_CLONE_TIMEOUT, still counted against "
         "SCOPES_GIT_MAX_ZOMBIES (a GLOBAL ceiling: read its description, because at "
@@ -723,7 +749,8 @@ class OpalServerConfig(Confi):
         "one host. It holds such a slot until the scope's sync returns: a clone "
         "that a remote stalls gives the op's slot back at SCOPES_GIT_FETCH_TIMEOUT "
         "but holds the pass's up to SCOPES_GIT_CLONE_TIMEOUT, plus the time git "
-        "takes to stop, so with more such clones than slots a pass, the pre-fork "
+        "takes to stop, and a first try before it, so with more such clones than "
+        "slots a pass, the pre-fork "
         "scope preload's included, moves on in rounds of that timeout.",
     )
     SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT = confi.float(

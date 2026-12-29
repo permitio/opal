@@ -2141,7 +2141,8 @@ def cli_op_bound(timeout: float) -> float:
     How long a git command-line op started with ``timeout`` may live: its
     timeout, then the stop of a git that ran past it (SCOPES_GIT_CLI_KILL_GRACE,
     then git_cli's wait for the group after SIGKILL), then 30 seconds for the
-    removal of what git left.
+    removal of what git left. Before that, the op's first try and its stop, when
+    it has one (git_cli.first_try_seconds).
 
     An op past it is stuck in this process (cli_ops_past_bound), and a sync
     waiting for the op waits this long (fetch_and_notify_on_changes).
@@ -2150,12 +2151,10 @@ def cli_op_bound(timeout: float) -> float:
     """
     if not (math.isfinite(timeout) and timeout > 0):
         return timeout
-    return (
-        timeout
-        + git_cli.kill_grace_seconds()
-        + git_cli.KILL_WAIT_SECONDS
-        + _CLI_OP_BOUND_SLACK_SECONDS
-    )
+    stop = git_cli.kill_grace_seconds() + git_cli.KILL_WAIT_SECONDS + _CLI_OP_BOUND_SLACK_SECONDS
+    first_try = git_cli.first_try_seconds(timeout)
+    before = 0.0 if first_try is None else first_try + stop
+    return before + timeout + stop
 
 
 def cli_ops_past_bound(now: float | None = None) -> int:
@@ -2192,7 +2191,8 @@ async def run_git_cli_op(
 
     The op stops git itself at ``timeout``, which must be the timeout it
     was given, counted from git's start, as the op reports it through
-    ``on_started``; so is ``timeout`` here. What the op does before git
+    ``on_started``; so is ``timeout`` here, from the last start of an op
+    whose git started over after its first try. What the op does before git
     starts (a read of the clone's size, however slow) never makes it look
     timed out. From its start until its ``on_gone`` (its process group
     gone and its clone cleaned up, which for a stop or a git that outlives
@@ -2266,6 +2266,15 @@ def _cli_op_timed_out(host_op: _HostOp, hung: _HungOpMarker) -> None:
     hung.timed_out()
 
 
+def _timer_from_now(
+    armed: asyncio.TimerHandle | None, seconds: float, call: Callable[[], None]
+) -> asyncio.TimerHandle:
+    """Call ``call`` in ``seconds``, in place of what ``armed`` was to call."""
+    if armed is not None:
+        armed.cancel()
+    return asyncio.get_running_loop().call_later(seconds, call)
+
+
 async def _await_cli_op(
     op: Callable[..., Awaitable[None]],
     *,
@@ -2277,10 +2286,9 @@ async def _await_cli_op(
 ) -> None:
     """Await a git op that run_git_cli_op admitted and gave a slot to, until it returns.
 
-    Arms the op's timeout once git started, and counts the op's outcome for
+    Arms the op's timeout each time git starts, and counts the op's outcome for
     its hosts (``host_op``), its hung-op marker (``hung``) and its busy key.
     """
-    loop = asyncio.get_running_loop()
     limited = bool(op_timeout and math.isfinite(op_timeout) and op_timeout > 0)
     timer: asyncio.TimerHandle | None = None
     token = next(_cli_op_tokens)
@@ -2288,7 +2296,7 @@ async def _await_cli_op(
     def _started() -> None:
         nonlocal timer
         if limited:
-            timer = loop.call_later(op_timeout, _cli_op_timed_out, host_op, hung)
+            timer = _timer_from_now(timer, op_timeout, partial(_cli_op_timed_out, host_op, hung))
             _cli_ops_awaited[token] = time.monotonic() + bound
 
     def _gone(how: bool | None) -> None:  # noqa: FBT001  # git_cli's OnGone passes it positionally

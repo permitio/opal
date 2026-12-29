@@ -237,6 +237,16 @@ def records_resealed_at_start(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def one_git_per_op(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A git op runs git once, for its whole timeout: no first try.
+
+    A test that lets a timeout go by then sees the op end. git_first_try_test,
+    the module of the first try, turns it on.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FIRST_TRY_SHARE", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def fresh_host_shares(monkeypatch: pytest.MonkeyPatch) -> None:
     """No host's git ops counted for SCOPES_GIT_HOST_SHARE, and no scope's op alive.
 

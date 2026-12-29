@@ -6,6 +6,11 @@ answers or the process ends. Each op runs in a process group of its own; at
 its timeout the group gets SIGTERM, then SIGKILL, and the op is over only once
 the group is gone and what it left in the clone has been cleaned up.
 
+An op's first git gets a share of the timeout (SCOPES_GIT_FIRST_TRY_SHARE).
+Past it, git is stopped as at the timeout, and the op, which keeps its clone's
+lock, runs git once more, with the whole timeout: a connection that crawls
+stays slow until it ends, and a new one is almost always fast.
+
 Each op holds an flock on its clone (a lock file beside it), which git and the
 git processes it starts inherit: while any of them is alive, in this process
 or in one whose worker died, no other op, repack or cleanup touches that
@@ -987,6 +992,19 @@ def clone_timeout() -> float:
     return float(timeout)
 
 
+def first_try_seconds(timeout: float) -> float | None:
+    """Return how long the first git of an op with ``timeout`` gets before a second one runs.
+
+    SCOPES_GIT_FIRST_TRY_SHARE of ``timeout``. None when the op runs git once: the share is
+    not between 0 and 1, or ``timeout`` is no limit (0 or less, or not finite).
+    """
+    limit = _timeout_or_none(timeout)
+    share = opal_server_config.SCOPES_GIT_FIRST_TRY_SHARE
+    if limit is None or not 0 < share < 1:
+        return None
+    return limit * share
+
+
 def validate_git_cli_settings() -> None:
     """Check, at startup, the settings of the scope clones and what the scope git ops need.
 
@@ -1928,6 +1946,8 @@ async def _fetch_past_a_clash(
     )
     # What the first git left goes even when the second never starts.
     op.on_unstarted = functools.partial(op.clean_up, failed.returncode)
+    # This fetch is the op's last, within what is left of its timeout.
+    op.start_over = None
     # A tip must name a ref the clone has, and a first fetch that pruned can
     # have removed one.
     tips = [tip for tip in tips if tip in clash.before]
@@ -1991,8 +2011,10 @@ async def cli_fetch(
         timeout: Seconds before git is stopped, counted from git's start
             (what the op does before git starts, the read of the clone's
             size included, is not counted; following the source's redirects
-            is, see _run_op), a second fetch included; 0 or less, or not
-            finite, means no limit.
+            is, see _run_op), a second fetch past a clash included; 0 or
+            less, or not finite, means no limit. A git not done within its
+            first try (first_try_seconds) is stopped and started once more,
+            and ``timeout`` counts from there again.
         on_gone: Called exactly once, however the op ends (see OnGone),
             once nothing of the op is left: its process group gone, what it
             left in the clone removed and the clone's lock released. That
@@ -2010,10 +2032,11 @@ async def cli_fetch(
             the remote it has (``--negotiation-tip``); none: every ref. Each
             must name a ref the clone has: git 2.39 fails the fetch on one
             that does not, where later versions ignore it.
-        on_started: Called once, on the event loop, as git first starts, which
-            ``timeout`` counts from; never for an op that ends before git
-            starts (a busy clone, a refused source, a cancel). What runs the
-            op counts its own view of ``timeout`` from there.
+        on_started: Called on the event loop as git starts, which ``timeout``
+            counts from, and again as it starts over after its first try;
+            never for an op that ends before git starts (a busy clone, a
+            refused source, a cancel). What runs the op counts its own view
+            of ``timeout`` from the last call.
 
     Raises:
         GitCliTimeoutError: git ran past ``timeout`` and was stopped (SIGTERM
@@ -2057,6 +2080,7 @@ async def cli_fetch(
         on_gone,
         clean_up=_clean_up,
         objects_dir=repo_path / ".git" / "objects",
+        start_over=_nothing_to_ready,
     )
     try:
         _check_remote(remote)
@@ -2176,6 +2200,7 @@ async def cli_clone(
         clean_up=lambda _status: remove_tree(new_dir),
         on_unstarted=lambda: remove_tree(new_dir),
         objects_dir=new_dir / ".git" / "objects",
+        start_over=functools.partial(_make_clone_dir, repo_path, new_dir),
     )
     try:
         _check_remote(remote)
@@ -2754,6 +2779,10 @@ def _drop_taken_lock(work: asyncio.Future[int | None]) -> None:
         drop_clone_lock(fd)
 
 
+def _nothing_to_ready() -> None:
+    pass
+
+
 def _nothing_left() -> bool:
     return True
 
@@ -2786,6 +2815,12 @@ class _Op:
     # An exit status of git's that leaves the op, and so its clone's lock, with
     # its caller (_OpHeldError), which runs git again or finishes it.
     held_at: int | None = None
+    # What readies the clone for a second git once a first one that ran past its
+    # first try is gone, with what it left. None: git runs once.
+    start_over: Callable[[], None] | None = None
+    # Set while a git is stopped for another to start (_stop_to_start_over): the
+    # stop then leaves the op, and so its clone's lock, with its caller.
+    starting_over: bool = False
     lock_fd: int | None = None
     _done: bool = False
     _starting: asyncio.Future[bool] | None = None
@@ -4305,7 +4340,10 @@ async def _run_git(
     Run ``git <args>`` in a process group of its own that holds the op's
     clone lock; return once git exited 0 and the group is gone, with the op
     still to finish. ``on_started`` is called as git's group starts, which
-    ``timeout`` counts from; one that raises stops it.
+    ``timeout`` counts from; one that raises stops it. A git that can start
+    over (_Op.start_over) and is not done within its first try
+    (first_try_seconds) is stopped, and git runs once more, with the whole
+    ``timeout``.
 
     Every other outcome, but the status the op is held at (_Op.held_at),
     finishes the op (removes what git left, releases the lock, calls
@@ -4329,10 +4367,28 @@ async def _run_git(
     except BaseException:
         await op.not_started()
         raise
-    group = await _start_group([git, *args], env=env, redact=redact, op=op, lock_fd=op.lock_fd)
-    await _wait_for_group(
-        group, op, limit=_timeout_or_none(timeout), watch=watch, on_started=on_started
+    start = functools.partial(
+        _start_group, [git, *args], env=env, redact=redact, op=op, lock_fd=op.lock_fd
     )
+    wait = functools.partial(_wait_for_group, op=op, watch=watch, on_started=on_started)
+    group = await start()
+    first_try = None if op.start_over is None else first_try_seconds(timeout)
+    if first_try is not None:
+        if await wait(group, limit=first_try, start_over=True):
+            await _end_git_op(group, op, redact)
+            return
+        logger.warning(
+            "git {what} was not done after {first_try:g}s, its first try: stopped, and starting "
+            "over on a new connection, with {timeout:g}s",
+            what=op.what,
+            first_try=first_try,
+            timeout=timeout,
+        )
+        metrics.increment(
+            "opal_server.scopes.git_ops_started_over", tags={"op": op.what.partition(" ")[0]}
+        )
+        group = await start()
+    await wait(group, limit=_timeout_or_none(timeout))
     await _end_git_op(group, op, redact)
 
 
@@ -4437,11 +4493,16 @@ async def _wait_for_group(
     limit: float | None,
     watch: _DiskWatch | None,
     on_started: Callable[[], None] | None,
-) -> None:
+    start_over: bool = False,
+) -> bool:
     """Wait for git's group to finish within ``limit`` seconds and the disk limits (_run_git).
 
     ``on_started`` is called first. Any other end than a finish stops the
     group on a task of its own (_background_stop).
+
+    Returns:
+        True once the group finished. False, with ``start_over`` alone, when it ran past
+        ``limit`` and the op is ready for another git (_stop_to_start_over).
 
     Raises:
         GitCliTimeoutError: the group ran past ``limit``.
@@ -4458,10 +4519,46 @@ async def _wait_for_group(
     if past_a_limit is not None:
         await asyncio.shield(_background_stop(group, op))
         raise past_a_limit
-    if not finished:
+    if finished:
+        return True
+    if not start_over:
         await asyncio.shield(_background_stop(group, op))
-        msg = f"git {op.what} exceeded {limit}s"
-        raise GitCliTimeoutError(msg)
+    elif await _stop_to_start_over(group, op):
+        return False
+    msg = f"git {op.what} exceeded {limit}s"
+    raise GitCliTimeoutError(msg)
+
+
+async def _stop_to_start_over(group: _Group, op: _Op) -> bool:
+    """Stop the group and ready the clone for another git of the same op; whether one may start.
+
+    The op keeps its clone's lock, and what git left is removed. False when
+    the group outlived SIGKILL, or its stop failed: no other git may start
+    beside it, and the op ends as at its timeout.
+
+    Raises:
+        GitCliLocalError: the clone could not be made ready; the op is finished.
+    """
+    op.starting_over = True
+    stopped = _background_stop(group, op)
+    try:
+        kept = await asyncio.shield(stopped)
+    except BaseException:
+        op.starting_over = False
+        if not stopped.done():
+            await asyncio.shield(stopped)
+        elif not stopped.cancelled() and stopped.result():
+            await op.finish(succeeded=False, status=None)
+        raise
+    op.starting_over = False
+    if not kept:
+        return False
+    try:
+        await _run_local(cast("Callable[[], None]", op.start_over))
+    except BaseException:
+        await op.finish(succeeded=False, status=None)
+        raise
+    return True
 
 
 async def _end_git_op(group: _Group, op: _Op, redact: Callable[[str], str]) -> None:
@@ -4736,9 +4833,10 @@ def _background_stop(group: _Group, op: _Op) -> asyncio.Future[bool]:
     """Stop the group on a task of its own.
 
     Stop the group on a task of its own, referenced until it is done; a
-    future of whether the group was gone within the stop, done once the op is
-    finished (True), or once the stop is over with a member that outlived
-    SIGKILL (False), when the task finishes the op after it exits.
+    future done once the op is finished (False), or left to start over
+    (_Op.starting_over) with what git left removed (True), or once the stop
+    is over with a member that outlived SIGKILL (False), when the task
+    finishes the op after it exits.
     """
     stopped = cast("asyncio.Future[bool]", asyncio.get_running_loop().create_future())
     _keep(_stop_then_finish(group, op, stopped))
@@ -4752,9 +4850,19 @@ def _keep(coro: Coroutine[object, object, None]) -> asyncio.Task[None]:
     return task
 
 
+async def _left_to_start_over(op: _Op) -> bool:
+    """Remove what a stopped git left when another is to start; whether one still is."""
+    if op.starting_over:
+        await _off_loop(op.remove_left, None)
+    return op.starting_over  # a cancel of the op meanwhile ends it
+
+
 async def _stop_then_finish(group: _Group, op: _Op, stopped: asyncio.Future[bool]) -> None:
     try:
         gone = await _stop(group, op.what, kill_grace_seconds())
+        if gone and await _left_to_start_over(op):
+            stopped.set_result(True)
+            return
         if not gone:
             stopped.set_result(False)
             await group.wait(None)
@@ -4763,7 +4871,7 @@ async def _stop_then_finish(group: _Group, op: _Op, stopped: asyncio.Future[bool
             await op.finish(succeeded=False, status=None)
         finally:
             if not stopped.done():
-                stopped.set_result(True)
+                stopped.set_result(False)
     except asyncio.CancelledError:
         # The event loop is ending, and will not run this to its end: no
         # waiting, then. SIGKILL now, and leave the op recorded in its lock
@@ -4792,7 +4900,7 @@ async def _stop_then_finish(group: _Group, op: _Op, stopped: asyncio.Future[bool
             await op.finish(succeeded=False, status=None)
         finally:
             if not stopped.done():
-                stopped.set_result(True)
+                stopped.set_result(False)
 
 
 async def _stop(group: _Group, what: str, grace: float) -> bool:
