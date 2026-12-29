@@ -38,6 +38,11 @@ const config = {
           // Remove this to remove the "edit this page" links.
         },
         blog: false, // disabled docusaurus default blog
+        // GA4 property "opal-site". Docusaurus only adds the tag to production
+        // builds, and also counts in-app page changes as page views.
+        gtag: {
+          trackingID: "G-EKM448MWDK",
+        },
         theme: {
           customCss: [require.resolve("./src/css/custom.scss")],
         },
