@@ -1,16 +1,13 @@
 import re
-from typing import Optional
 
 # A rego module's package declaration: its first statement, which may be
 # indented and followed by a comment.
-REGO_PACKAGE_DECLARATION = re.compile(
-    r"^\s*package\s+([a-zA-Z0-9_\.\"\[\]\-]+)\s*(?:#.*)?$"
-)
+REGO_PACKAGE_DECLARATION = re.compile(r"^\s*package\s+([a-zA-Z0-9_\.\"\[\]\-]+)\s*(?:#.*)?$")
 # What may come before it: blank lines and comments.
 _BLANK_OR_COMMENT = re.compile(r"^\s*(?:#.*)?$")
 
 
-def get_rego_package(contents: str) -> Optional[str]:
+def get_rego_package(contents: str) -> str | None:
     """The package a rego module declares, or None.
 
     Only the module's first statement, after blank lines and comments, is
@@ -22,5 +19,5 @@ def get_rego_package(contents: str) -> Optional[str]:
         if _BLANK_OR_COMMENT.match(line):
             continue
         match = REGO_PACKAGE_DECLARATION.match(line)
-        return match.group(1) if match is not None else None
+        return str(match.group(1)) if match is not None else None
     return None

@@ -3,12 +3,15 @@ import time
 import pytest
 import requests
 from helpers import (
+    BROADCASTER_CONNECTED,
     HEALTHY_PROBE_REPO,
+    OpalServerClient,
     bounce_postgres,
-    broadcaster_connect_count,
     gitea_repo_url,
     list_seeded_repos,
     make_repo_unreachable,
+    wait_until,
+    worker_log_counts,
     worker_pids,
 )
 
@@ -20,14 +23,16 @@ from helpers import (
 OFFLINE_REPOS = 40
 
 
-def _wait_served(opal, scope_id: str, timeout: int):
+def _wait_served(
+    opal: OpalServerClient, scope_id: str, timeout: int
+) -> tuple[bool, int | str | None]:
     """Poll a scope's policy bundle until it serves 200 or ``timeout`` elapses.
 
     Returns ``(served, last)`` where ``last`` is the final status code or
     exception repr, for the caller's assertion message.
     """
     deadline = time.time() + timeout
-    last = None
+    last: int | str | None = None
     while time.time() < deadline:
         try:
             resp = opal.get_scope_policy(scope_id)
@@ -43,7 +48,8 @@ def _wait_served(opal, scope_id: str, timeout: int):
 @pytest.mark.timeout(420)
 @pytest.mark.allow_worker_restart
 @pytest.mark.invariant_exempt("I1")
-def test_offline_repo_does_not_block_healthy_scopes(opal, repo_count):
+@pytest.mark.usefixtures("repo_count")
+def test_offline_repo_does_not_block_healthy_scopes(opal: OpalServerClient) -> None:
     """Unreachable repos must not stop a healthy scope from serving.
 
     FAILS on this branch (without PR3): the scopes path has no fetch
@@ -60,9 +66,7 @@ def test_offline_repo_does_not_block_healthy_scopes(opal, repo_count):
         # would hang for the blackhole's full duration and starve the
         # session-scoped stack for every later test.
         for i in range(OFFLINE_REPOS):
-            opal.put_scope(
-                f"offline-{i}", make_repo_unreachable(f"dead-{i}"), branch="main"
-            )
+            opal.put_scope(f"offline-{i}", make_repo_unreachable(f"dead-{i}"), branch="main")
 
         # Point the healthy scope at a repo *no other test clones*
         # (HEALTHY_PROBE_REPO is seeded outside the numeric range the boot/leak
@@ -103,31 +107,33 @@ def test_offline_repo_does_not_block_healthy_scopes(opal, repo_count):
     finally:
         # The offline clones hang for the blackhole's full duration, occupying
         # executor threads. On the session-scoped stack that would starve every
-        # later test, and per-scope DELETEs would queue behind the hung threads.
+        # later test, and per-scope DELETE requests would queue behind the hung threads.
         # hard_reset stops the server (killing the hung threads), flushes the
         # Redis scope store so preload doesn't re-clone them, and restarts clean.
         opal.hard_reset()
 
 
 @pytest.mark.timeout(420)
-def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
+def test_server_recovers_after_postgres_bounce(
+    opal_multiworker: OpalServerClient, repo_count: int
+) -> None:
     """A transient Postgres (broadcaster) outage must reconnect *in place*.
 
     Runs **2 workers** (via the ``opal_multiworker`` fixture) so the Postgres
     backbone is actually exercised: cross-worker fan-out only happens with >=2
-    workers (references/debug-pubsub.md §3-4). A single worker fans out
-    in-process and never touches the backbone, so it can't tell #915's in-place
-    reconnect from a plain worker respawn — which is why the previous
-    single-worker version of this test passed either way.
+    workers. A single worker fans out in-process and never touches the
+    backbone, so it can't tell #915's in-place reconnect from a plain worker
+    respawn — which is why the previous single-worker version of this test
+    passed either way.
 
-    Guards PER-15065 (#915): on a backbone disconnect the reconnecting
+    Guards the in-place reconnect (#915): on a backbone disconnect the reconnecting
     broadcaster recovers the reader in process (retry-forever by default), so the
     worker keeps its PID. Before that fix the disconnect escalated to a graceful
     worker shutdown and gunicorn respawned the worker with a *new* PID. We assert
     (a) the worker PIDs are unchanged across the bounce — the in-place-reconnect
-    signal; (b) the backbone reader actually dropped and reconnected (its connect
-    log count increased), so (a) is not vacuously true because the bounce failed
-    to break anything; (c) a scope PUT after the bounce becomes servable,
+    signal; (b) every worker's backbone reader dropped (``bounce_postgres`` waits
+    for that) and connected again, so (a) is not vacuously true because the bounce
+    failed to break anything; (c) a scope PUT after the bounce becomes servable,
     proving the broadcast/sync path itself recovered (not just HTTP liveness);
     and (d) a scope PUT *during* the outage becomes servable too.
 
@@ -147,13 +153,11 @@ def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
     post_bounce_repo, during_bounce_repo = list_seeded_repos(2)
 
     before = worker_pids()
-    assert (
-        len(before) == 2
-    ), f"expected 2 gunicorn workers for this test, got {sorted(before)}"
-    # baseline reader (re)connect count — assertion (b) requires it to increase
-    before_connects = broadcaster_connect_count()
+    assert len(before) == 2, f"expected 2 gunicorn workers for this test, got {sorted(before)}"
+    # baseline reader (re)connect counts: assertion (b) requires them to increase
+    before_connects = worker_log_counts(BROADCASTER_CONNECTED)
 
-    def _publish_during_outage():
+    def _publish_during_outage() -> None:
         # A PUT while the backbone is down: scopes.put persists to Redis, and
         # the sync publish is buffered for replay (the broadcaster's outbound
         # buffer catches the failed backbone share rather than raising), so
@@ -162,7 +166,7 @@ def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
         # restores Postgres before propagating the exception.
         opal.put_scope("during-bounce", gitea_repo_url(during_bounce_repo))
 
-    bounce_postgres(down_seconds=5, during=_publish_during_outage)
+    bounce_postgres(during=_publish_during_outage)
 
     # HTTP must come back first. A respawn would also satisfy this — hence the
     # PID check below, which a respawn would *not* satisfy.
@@ -173,10 +177,23 @@ def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
             opal.wait_healthy(timeout=5)
             recovered = True
             break
-        except (requests.RequestException, RuntimeError):
+        except requests.RequestException, RuntimeError:
             # RequestException: HTTP not back yet; RuntimeError: wait_healthy timed out
             time.sleep(2)
     assert recovered, "server did not recover HTTP within 90s of a postgres bounce"
+
+    # (b) the bounce broke every worker's backbone reader (bounce_postgres waits for
+    # that), and as many workers as before have connected one again. A respawned
+    # worker connects under its new PID, so it counts too, and (a) is checked only
+    # once any respawn has happened.
+    def _reconnected() -> set[int]:
+        connects = worker_log_counts(BROADCASTER_CONNECTED)
+        return {pid for pid in connects if connects[pid] > before_connects[pid]}
+
+    assert wait_until(lambda: len(_reconnected()) >= len(before), timeout=60), (
+        f"of {len(before)} workers, only {sorted(_reconnected())} logged that their "
+        f"broadcaster reader connected again after the bounce"
+    )
 
     # (a) in-place reconnect: the workers must be the *same* processes. A changed
     # PID means the broadcaster gave up and gunicorn respawned the worker — the
@@ -184,28 +201,7 @@ def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
     after = worker_pids()
     assert after == before, (
         f"workers respawned across the bounce ({sorted(before)} -> {sorted(after)}); "
-        f"the broadcaster did not reconnect in place (PER-15065 regressed)"
-    )
-
-    # (b) the bounce actually broke and reconnected the backbone reader — so (a)
-    # is not vacuously true because nothing dropped. The reconnecting broadcaster
-    # logs a fresh connect line on every reconnect; the count must strictly
-    # increase over the pre-bounce baseline (poll, since the reconnect lags the
-    # Postgres healthcheck by the backoff + resync-settle window).
-    deadline = time.time() + 60
-    reconnected = False
-    after_connects = before_connects
-    while time.time() < deadline:
-        after_connects = broadcaster_connect_count()
-        if after_connects > before_connects:
-            reconnected = True
-            break
-        time.sleep(2)
-    assert reconnected, (
-        f"broadcaster reader never logged a reconnect after the bounce "
-        f"(connect count stayed {before_connects}); the bounce may not have "
-        f"dropped the backbone, which would make the PID-unchanged check above "
-        f"vacuous"
+        f"the broadcaster did not reconnect in place"
     )
 
     # (c) the broadcast/sync path recovered: a freshly PUT scope must become

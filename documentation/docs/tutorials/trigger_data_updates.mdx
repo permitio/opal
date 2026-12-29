@@ -16,8 +16,13 @@ With the OPAL's data-update-triggers feature the billing-service, another servic
 
 Every service that **publishes** to OPAL needs a `datasource` identity token.
 This includes publishing over the server's pub/sub websocket (`/ws`): from
-OPAL 0.10, any other token may publish there only an opal-client's statistics
-and on its own scopes' topics (see [Scopes](/overview/scopes)).
+OPAL 0.10, any other token may publish there only an opal-client's statistics,
+and a token with an `allowed_scopes` claim (see [Scopes](/overview/scopes)) also
+updates on its own scopes' topics, unless
+[`OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE`](/getting-started/configuration#opal_ws_client_publish_in_own_scope)
+is `false` on the server. If you publish other updates through a client's own
+connection, the server refuses them and closes the connection: publish with a
+`datasource` token instead.
 Obtaining one is easy, but you need access to the corresponding OPAL Server **master token**.
 
 Obtain a data source token with the cli, which reads the master token from `OPAL_MASTER_TOKEN`
@@ -33,7 +38,7 @@ curl --request POST 'https://opal.yourdomain.com/token' \
 --header 'Authorization: Bearer MY_MASTER_TOKEN' \
 --header 'Content-Type: application/json' \
 --data-raw '{
-  "type": "datasource",
+  "type": "datasource"
 }'
 ```
 The `/token` API endpoint can receive more parameters, as [documented here](https://opal.permit.io/redoc#operation/generate_new_access_token_token_post).
@@ -71,7 +76,7 @@ There are a few ways to trigger updates:
 Can be run both from opal-client and opal-server.
 
 Example:
-  - With `$token` being a JWT we generated in [step 1](#datasource-token), which the command
+  - With `$token` being a JWT we generated in [step 1](#first-you-need-to-obtain-a-data-source-identity-token-jwt), which the command
     reads from `OPAL_CLIENT_TOKEN` (`--token` works too).
   - we publish a data-event regarding two topics `users` and `billing` pointing clients to `http://mybillingserver.com/users` to obtain the data they need. we also provide the clients with the credentials they'll need to connect to the server (as HTTP authorization headers)
 
@@ -81,6 +86,7 @@ Example:
     opal-client publish-data-update --src-url http://mybillingserver.com/users -t users -t billing --src-config '{"headers":{"authorization":"bearer secret-token"}}'
     ```
 -   (Yes... We did... We put authorization in your authorization 😜 &nbsp;😅 )
+- Without `-t`, the entry is published on `policy_data`, as an entry without `topics` is on `POST /data/config`; the server refuses that to a token with an `allowed_scopes` claim, which may publish only on its own scopes' topics.
 
 - See this recording showing the command including getting the JWT for the server with the `obtain-token` command.
     <p><a href="https://asciinema.org/a/JYBzx1VrqJ17QnvmOnDYylOE6?t=1" target="_blank"><img src="https://asciinema.org/a/JYBzx1VrqJ17QnvmOnDYylOE6.svg"/></a></p>
@@ -95,12 +101,20 @@ Example:
 - OPAL client refuses an entry whose `dst_path` would reach anything else: a `.` or `..` segment, also percent-encoded (`%2e%2e`); an encoded `/` or `\` (`%2F`, `%5C`); a second level of percent-encoding (`%252e`); `?`, `#`, `\` or a control character. The entry is neither fetched nor stored, the client logs a WARNING, and the update's report marks it as not fetched; the update's other entries are applied. Other characters, and percent escapes of other characters (`%20`), are kept as given.
 - With `OPAL_SPLIT_ROOT_DATA`, each top-level key of a document written to the root is checked the same way, and a key that is refused (or empty) is skipped with a WARNING.
 
+#### Where an update may fetch from (`url`)
+- OPAL client refuses an entry whose `url` is on its own host or link: a host that is, or resolves to, a loopback, link-local (such as the cloud metadata address `169.254.169.254`), `0.0.0.0/8` or cloud metadata address, or `localhost`. It refuses an entry on its policy store's host and port as well. The entry is not fetched, the client logs a WARNING, and the update's report marks it as not fetched; the update's other entries are applied. With the HTTP fetch provider, a redirect to such a host is not followed: the fetch fails with a WARNING.
+- Private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) and public ones are fetched as before.
+- A data source on the client's own machine, such as an OPAL server running next to it on `localhost` in local development, needs [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true`](/getting-started/configuration#opal_data_update_allow_local_addresses) on the client. The policy store stays refused.
+- [`OPAL_DATA_UPDATE_ALLOWED_HOSTS`](/getting-started/configuration#opal_data_update_allowed_hosts) narrows the hosts entries may fetch from further.
+- The callbacks an update names (`callback.callbacks`) are held to the same rules, the opt-out included: a callback on the client's own host or link, or on its policy store, is not sent, and the client logs a WARNING. The update itself is applied, and reported to the other callbacks. The client's own callbacks are not checked: [`OPAL_DEFAULT_UPDATE_CALLBACKS`](/getting-started/configuration#opal_default_update_callbacks), those registered through its `/callbacks` API, and a url-only callback in the update that is one of the url-only `OPAL_DEFAULT_UPDATE_CALLBACKS`.
+
 #### Using PATCH save method
 - There are two save methods of triggering data update, PUT and PATCH defined in the payload using the `save_method` field
 - Using PUT basically places(overrides if path exists) data at the specified `dst_path`
 - When using PATCH, the `data` field should conform to JSON patch schema according to [RFC 6902](https://datatracker.ietf.org/doc/html/rfc6902#section-3) and this applies patch operation on the data as specified
 - Let's say the following is the
 - >NOTE: OPA does not support `move` operation of JSON patch, [refer discussion for the same](https://github.com/orgs/open-policy-agent/discussions/462#discussioncomment-6343050) and hence OPAL cannot support `move` operation as well
+- A patch that adds to a list (`/-`), or names an item by its place, needs care: applied twice, or to a document that has the change already, it gives another result. That can happen after an outage of the document's source, or when an earlier patch of the list is applied more than ten minutes late, and such a patch is not sent again when the policy store's answer to it is lost (see [`OPAL_DATA_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_data_updater_conn_retry)). Where you can, send the whole list with PUT, or keep the items in an object, each under its own key
 - Example: Consider this [JSON data](https://github.com/permitio/opal-example-policy-repo/blob/master/data.json) from the [opal-example-policy-repo](https://github.com/permitio/opal-example-policy-repo)
 - Let's say a user is deleted from the system and we would want that user details to be removed from the JSON, let's remove bob from the list, we can use the `remove` operation of JSON patch to achieve this
 - The following API request will remove `bob` from the `users` JSON
@@ -146,3 +160,29 @@ If you want to use PATCH and have more control over its behavior you can impleme
 ### Option 3: Write your own - import code from the OPAL's packages
 - One of the great things about OPAL being written in Python is that you can easily reuse its code.
 See the code for the `DataUpdate` model at [opal_common/schemas/data.py](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/schemas/data.py) and use it within your own code to send an update to the server
+
+## How big an update may be
+The server sends each topic of a data update only the update's entries on that topic (an entry on `policy_data/users` is on its parent `policy_data` as well), with the update's `id`, `reason` and `callback`, so a client never gets another topic's entries or their fetch `config`.
+A client subscribed to the topic gets them in one websocket message, inline `data` included, and OPAL client takes messages of at most 1 MiB by default ([`OPAL_PUBSUB_MAX_MESSAGE_BYTES`](/getting-started/configuration#opal_pubsub_max_message_bytes)).
+So the server refuses an update when what one of its topics gets is bigger than [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes), 983040 bytes (1 MiB less 64 KiB) by default, counted as compact JSON: `POST /data/config` and `POST /scopes/{scope_id}/data/update` answer 413 and publish nothing, on any topic, and a publish over `/ws` closes the publisher's connection.
+Send large data by `url`, for each client to fetch, rather than inline.
+A deployment that raised its clients' websocket limit raises `OPAL_DATA_UPDATE_MAX_BYTES` to match, keeping it 64 KiB under; `0` turns the limit off.
+
+## An update sent while the broadcaster is disconnected
+A server with more than one worker, or more than one replica, passes each update between them through a broadcaster ([`OPAL_BROADCAST_URI`](/getting-started/configuration#opal_broadcast_uri)).
+While the worker that takes an update has lost its connection to the broadcaster's backbone (a backbone gap), it sends the update to no client, so that no client gets an update the other workers' clients miss ([`OPAL_BROADCAST_FREEZE_ON_DISCONNECT`](/getting-started/configuration#opal_broadcast_freeze_on_disconnect), on by default).
+The routes still answer 200, and say that no client got the update:
+
+| Route | Answer | Answer during a backbone gap |
+| --- | --- | --- |
+| `POST /data/config` | `{"status": "ok"}` | `{"status": "ok", "delivered": false}` |
+| `POST /scopes/{scope_id}/data/update` | `null` | `{"delivered": false}` |
+
+After the reconnect, the clients fetch their configured data sources again, so an update those sources cover reaches them then.
+An update with inline `data`, or with a `url` those sources do not cover, is lost: send it again.
+While the gap lasts, a resend is answered `"delivered": false` again.
+`opal-client publish-data-update` does not read the answer: it prints `Event Published Successfully` for this one too.
+
+Each such update counts [`opal_server.broadcast.frozen_publishes`](/tutorials/monitoring_opal#pubsub-metrics) with `kind:data`, once for each group of its topics that are sent the same entries (once when all its entries are on the same topics), and the first of a gap logs a WARNING on the server (`Broadcaster backbone gap; freezing publish`).
+The route checks for a gap before it publishes: an update caught by a gap that opens in between is counted and logged as frozen, but its answer has no `delivered` field.
+A worker that has not connected to the backbone since it started, as when it starts while the backbone is down, does not freeze: it sends the update to its own clients, keeps it for the other workers until the backbone is back, and answers without `delivered`.

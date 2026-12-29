@@ -4,7 +4,7 @@
 # "(no files to check)". A hook that the SKIP variable skips reports Skipped without a reason,
 # and a hook removed from the configuration reports nothing, so either leaves the count short.
 # prek's output is printed between stop-commands lines, so a hook's output cannot issue workflow
-# commands. The pre-commit job of .github/workflows/pre-commit.yml runs it.
+# commands. The pre-commit job of .github/workflows/tests.yml runs it.
 #
 # It reads EXPECTED_HOOKS, the number of hooks, and PREK, the prek to run: bin/prek at the
 # repository root by default, which .github/scripts/fetch-tool.sh prek installs.

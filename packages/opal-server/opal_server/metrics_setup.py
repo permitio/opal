@@ -9,6 +9,7 @@ never configured the client, so those metrics reached Datadog WITHOUT the
 workers' ``permit.opal.opal_server.scopes.git_ops_in_flight``) — invisible to
 every dashboard and monitor written against the namespaced names.
 """
+
 import os
 
 from opal_common.config import opal_common_config
@@ -19,11 +20,13 @@ METRICS_NAMESPACE = "opal"
 
 
 def configure_server_metrics() -> None:
-    """Configure (or re-configure) the process-wide DogStatsD client the way
-    opal-server expects it: fail-silent when metrics are disabled, namespace
-    ``permit.opal`` and the agent host from ``DD_AGENT_HOST`` when enabled.
-    Safe to call more than once (a forked worker configures again at app
-    startup)."""
+    """Configure (or re-configure) the process-wide DogStatsD client.
+
+    Configures it the way opal-server expects it: fail-silent when metrics are
+    disabled, namespace ``permit.opal`` and the agent host from ``DD_AGENT_HOST``
+    when enabled. Safe to call more than once (a forked worker configures again
+    at app startup).
+    """
     metrics.configure_metrics(
         enable_metrics=opal_common_config.ENABLE_METRICS,
         statsd_host=os.environ.get("DD_AGENT_HOST", "localhost"),

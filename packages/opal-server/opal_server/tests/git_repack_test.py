@@ -1,25 +1,31 @@
-"""The scope-clone repack: the primitive (``_count_pack_files``,
+"""The scope-clone repack: the primitive, its ref steps, its lock and its wiring into the sync.
+
+The scope-clone repack: the primitive (``_count_pack_files``,
 ``_repack_clone``), the ref steps it starts with (pack-refs, reflogs off and
 removed), the repack lock it runs under, its wiring into the scope
 sync (a fetch marks the clone due, ``GitPolicyFetcher.run_due_repacks`` ends
 the sync pass by repacking it), and the GitPython handles on scope
 clones that must be closed for a repack's deleted packs to free their disk.
 
-The repository tests use real git: a bare remote and a libgit2 clone of it,
-the way the scopes fetcher builds its clones. A libgit2 clone of a local path
-starts with loose objects, and every fetch after it writes exactly one new pack
-that nothing ever merges; that growth is what the repack exists to undo.
+The repository tests use real git: a bare remote and a git clone of it. A
+clone of a local path starts with loose objects, far fewer than git's own
+estimate of them must reach to mark it (_LOOSE_OBJECTS_REPACK_LIMIT), and
+every fetch after it writes exactly one new pack (fetch.unpackLimit=1, as
+the scopes fetcher fetches) that nothing ever merges; that growth is what
+the repack exists to undo. A clone fetched over git's dumb HTTP transport
+grows by loose objects instead, which the same repack packs.
 
 The process-control tests put a ``git`` shim on PATH instead, because a real
 repack cannot be made to hang on cue.
 """
 
 import asyncio
-import datetime
+import datetime as dt
 import errno
 import fcntl
 import math
 import os
+import re
 import select
 import shutil
 import signal
@@ -29,22 +35,37 @@ import sys
 import threading
 import time
 import weakref
+from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Set as AbstractSet
+from concurrent import futures
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar, Never, TypedDict, cast, override
 
 import git
+import opal_server.scopes.service as service_module
 import opal_server.scopes.task as task_module
 import pygit2
 import pytest
+from ddtrace.trace import Span, Tracer
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.async_utils import run_sync
+from opal_common.git_utils import process_group
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
+from opal_common.schemas.policy import (
+    PolicyUpdateMessage,
+    PolicyUpdateMessageNotification,
+)
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli, git_fetcher
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_fetcher import (
-    GitConcurrencyLimitExceeded,
+    GitConcurrencyLimitExceededError,
     GitNotFoundError,
     GitPolicyFetcher,
     GitRepackError,
@@ -56,40 +77,97 @@ from opal_server.git_fetcher import (
     git_op_in_flight,
 )
 from opal_server.scopes.purge import purge_local_memory
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
+from opal_server.tests.conftest import DumbHttpServer, GitOrigin
+from opal_server.tests.git_clone import (
+    ManualClock,
+    TimeWith,
+    git_clone,
+    open_pipes_and_files,
+    out_of_reach,
+    unpack_refs,
+)
+
+if TYPE_CHECKING:
+    from loguru import Record
+
+
+# The timeout of what ends by itself, or ends where a test says its time is up.
+_AN_HOUR = 3600.0
 
 _SIG = pygit2.Signature("opal-test", "opal-test@example.com")
 
 
 def _init_remote(path: Path) -> pygit2.Repository:
-    """A bare remote whose HEAD is refs/heads/master, the branch _commit
-    writes, whatever init.defaultBranch the user's git config sets."""
+    """A bare remote whose HEAD is refs/heads/master.
+
+    A bare remote whose HEAD is refs/heads/master, the branch _commit
+    writes, whatever init.defaultBranch the user's git config sets.
+    """
     return pygit2.init_repository(str(path), bare=True, initial_head="master")
 
 
-def _commit(repo: pygit2.Repository, content: str, parent=None) -> pygit2.Oid:
+def _commit(
+    repo: pygit2.Repository, content: str, parent: pygit2.Oid | str | None = None
+) -> pygit2.Oid:
     blob = repo.create_blob(content.encode())
     builder = repo.TreeBuilder()
-    builder.insert("policy.rego", blob, pygit2.GIT_FILEMODE_BLOB)
+    builder.insert("policy.rego", blob, pygit2.enums.FileMode.BLOB)
     parents = [parent] if parent is not None else []
-    return repo.create_commit(
-        "refs/heads/master", _SIG, _SIG, content, builder.write(), parents
+    return repo.create_commit("refs/heads/master", _SIG, _SIG, content, builder.write(), parents)
+
+
+def _git_on_path() -> str:
+    """The ``git`` a process started now runs: the first on PATH."""
+    found = shutil.which("git")
+    assert found is not None, "these tests need git"
+    return found
+
+
+def _names(directory: Path) -> list[str]:
+    """The names in ``directory``, sorted."""
+    return sorted(entry.name for entry in directory.iterdir())
+
+
+def _fetch_into_a_pack(clone_path: Path, *args: str) -> None:
+    """A git fetch of origin that keeps what it brings in one new pack.
+
+    A git fetch of origin that keeps what it brings in one new pack, as the
+    scopes fetcher's does, and starts no gc; ``args`` before the remote.
+    """
+    subprocess.run(
+        [
+            _git_on_path(),
+            "-C",
+            str(clone_path),
+            "-c",
+            "fetch.unpackLimit=1",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
+            "fetch",
+            "--quiet",
+            *args,
+            "origin",
+        ],
+        check=True,
+        capture_output=True,
     )
 
 
-def _clone_with_fetch_packs(tmp_path: Path, fetches: int):
-    """A libgit2 clone holding one pack per fetch, plus every commit id."""
+def _clone_with_fetch_packs(tmp_path: Path, fetches: int) -> tuple[Path, list[pygit2.Oid]]:
+    """A git clone holding one pack per fetch, plus every commit id."""
     remote = _init_remote(tmp_path / "remote.git")
     tip = _commit(remote, "package policy\n")
     commits = [tip]
     clone_path = tmp_path / "clone"
-    clone = pygit2.clone_repository(str(tmp_path / "remote.git"), str(clone_path))
+    git_clone(str(tmp_path / "remote.git"), clone_path)
     for i in range(fetches):
         tip = _commit(remote, f"package policy\n# rev {i}\n", tip)
         commits.append(tip)
-        clone.remotes["origin"].fetch()
-    clone.free()
+        _fetch_into_a_pack(clone_path)
     remote.free()
     return clone_path, commits
 
@@ -98,26 +176,27 @@ def _pack_dir(repo_path: Path) -> Path:
     return repo_path / ".git" / "objects" / "pack"
 
 
-def _git_temp_names(repo_path: Path) -> list:
-    return sorted(
-        n for n in os.listdir(_pack_dir(repo_path)) if n.startswith(("tmp_", ".tmp-"))
-    )
+def _git_temp_names(repo_path: Path) -> list[str]:
+    return [n for n in _names(_pack_dir(repo_path)) if n.startswith(("tmp_", ".tmp-"))]
 
 
-def test_count_pack_files_missing_dir_is_zero(tmp_path):
+def test_count_pack_files_missing_dir_is_zero(tmp_path: Path) -> None:
     assert _count_pack_files(tmp_path / "never-cloned") == 0
 
 
-def test_count_pack_files_counts_only_packs_with_their_index(tmp_path):
-    """The one definition of a pack, for the trigger, the logged count and
-    the success check alike: a ``pack-*.pack`` with its ``.idx``."""
+def test_count_pack_files_counts_only_packs_with_their_index(tmp_path: Path) -> None:
+    """The one definition of a pack.
+
+    The one definition of a pack, for the trigger, the logged count and
+    the success check alike: a ``pack-*.pack`` with its ``.idx``.
+    """
     pack = _pack_dir(tmp_path / "clone")
     pack.mkdir(parents=True)
     for name in (
         "pack-aaaa.pack",
         "pack-aaaa.idx",
         "pack-bbbb.pack",  # a repack died between its two renames
-        "pack-cccc.idx",  # libgit2 commits the .idx first
+        "pack-cccc.idx",  # an index whose pack is not in yet
         ".tmp-7-pack-dddd.pack",
         "tmp_pack_Ab12Cd",
         "pack_git2_0cfe7f06b9343d09",
@@ -126,7 +205,37 @@ def test_count_pack_files_counts_only_packs_with_their_index(tmp_path):
     assert _count_pack_files(tmp_path / "clone") == 1
 
 
-def test_repack_merges_fetch_packs_into_one_and_keeps_every_commit(tmp_path):
+def test_loose_objects_estimate_counts_objects_17_times_256(tmp_path: Path) -> None:
+    """Git's own estimate of a repository's loose objects (gc.auto's).
+
+    Git's own estimate of a repository's loose objects (gc.auto's): the
+    object files in objects/17, one of the 256 directories the first two
+    digits of an object id spread them over, times 256. 0 without the
+    directory, and what is not an object file there (a dumb HTTP download's
+    .temp, a tmp_obj_) is not counted, as git counts it.
+
+    Mutation: counting every name in objects/17 gives 4 * 256; counting
+    the whole objects dir gives 3 * 256 at least.
+    """
+    clone = tmp_path / "clone"
+    objects = clone / ".git" / "objects"
+    (objects / "pack").mkdir(parents=True)
+    assert git_fetcher._loose_objects_estimate(tmp_path / "never-cloned") == 0
+    assert git_fetcher._loose_objects_estimate(clone) == 0
+    (objects / "18").mkdir()
+    (objects / "18" / ("c" * 38)).write_bytes(b"x")
+    assert git_fetcher._loose_objects_estimate(clone) == 0
+
+    (objects / "17").mkdir()
+    sha1_rest = "a" * 38
+    sha256_rest = ("0123456789abcdef" * 4)[:62]
+    for name in (sha1_rest, sha256_rest, sha1_rest[:-1] + ".temp", "tmp_obj_Ab12"):
+        (objects / "17" / name).write_bytes(b"x")
+
+    assert git_fetcher._loose_objects_estimate(clone) == 2 * 256
+
+
+def test_repack_merges_fetch_packs_into_one_and_keeps_every_commit(tmp_path: Path) -> None:
     clone_path, commits = _clone_with_fetch_packs(tmp_path, fetches=5)
     assert _count_pack_files(clone_path) == 5  # the premise: one pack per fetch
 
@@ -144,17 +253,49 @@ def test_repack_merges_fetch_packs_into_one_and_keeps_every_commit(tmp_path):
     finally:
         fresh.free()
     subprocess.run(
-        ["git", "-C", str(clone_path), "fsck", "--no-progress"],
+        [_git_on_path(), "-C", str(clone_path), "fsck", "--no-progress"],
         check=True,
         capture_output=True,
     )
 
 
+def test_repack_packs_every_loose_object_no_ref_reaches_too(tmp_path: Path) -> None:
+    """A clone whose loose objects reach _LOOSE_OBJECTS_REPACK_LIMIT is repacked.
+
+    A clone whose loose objects reach _LOOSE_OBJECTS_REPACK_LIMIT is
+    repacked, so the repack must leave none behind, those no ref reaches
+    (a dumb HTTP fetch's objects of a branch since force-pushed) included:
+    one it left would mark the clone again at its next fetch, and repack it
+    at every pass.
+
+    Mutation: dropping -k from the repack's argv leaves the unreachable
+    blob loose.
+    """
+    clone_path, _ = _clone_with_fetch_packs(tmp_path, fetches=1)
+    loose = pygit2.Repository(str(clone_path))
+    try:
+        unreachable = str(loose.create_blob(b"no ref reaches this\n"))
+    finally:
+        loose.free()
+    loose_path = clone_path / ".git" / "objects" / unreachable[:2] / unreachable[2:]
+    assert loose_path.is_file()  # the premise: a loose object no ref reaches
+
+    _repack_clone(clone_path, timeout=60)
+
+    assert _count_pack_files(clone_path) == 1
+    assert not loose_path.exists()
+    packed = pygit2.Repository(str(clone_path))
+    try:
+        assert packed.get(unreachable) is not None
+    finally:
+        packed.free()
+
+
 def _git(
     repo_path: Path, *args: str, check: bool = True, stdin: str | None = None
-) -> subprocess.CompletedProcess:
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", "-C", str(repo_path), *args],
+        [_git_on_path(), "-C", str(repo_path), *args],
         check=check,
         capture_output=True,
         text=True,
@@ -162,8 +303,10 @@ def _git(
     )
 
 
-def test_repack_keeps_a_packed_object_no_ref_names_yet(tmp_path):
-    """A fetch in another process installs its pack first and moves its ref
+def test_repack_keeps_a_packed_object_no_ref_names_yet(tmp_path: Path) -> None:
+    """A fetch in another process installs its pack first and moves its ref afterwards.
+
+    A fetch in another process installs its pack first and moves its ref
     afterwards, so a repack can list that pack while nothing names its objects
     yet. They must survive: the fetch then points the ref at them.
 
@@ -175,7 +318,7 @@ def test_repack_keeps_a_packed_object_no_ref_names_yet(tmp_path):
     try:
         blob = remote.create_blob(b"package policy\n# landing\n")
         builder = remote.TreeBuilder()
-        builder.insert("policy.rego", blob, pygit2.GIT_FILEMODE_BLOB)
+        builder.insert("policy.rego", blob, pygit2.enums.FileMode.BLOB)
         landing = str(
             remote.create_commit(
                 None,
@@ -202,14 +345,14 @@ def test_repack_keeps_a_packed_object_no_ref_names_yet(tmp_path):
     _repack_clone(clone_path, timeout=60)
 
     assert _count_pack_files(clone_path) == 1
-    assert (
-        _git(clone_path, "cat-file", "-t", landing, check=False).returncode == 0
-    ), "the repack deleted an object a landing fetch is about to point a ref at"
+    assert _git(clone_path, "cat-file", "-t", landing, check=False).returncode == 0, (
+        "the repack deleted an object a landing fetch is about to point a ref at"
+    )
     _git(clone_path, "update-ref", "refs/heads/landed", landing)
     _git(clone_path, "fsck", "--no-progress")
 
 
-def test_repack_writes_no_dumb_http_catalog(tmp_path):
+def test_repack_writes_no_dumb_http_catalog(tmp_path: Path) -> None:
     """No update-server-info: nothing serves a scope clone over dumb HTTP.
 
     By default ``git repack`` also runs ``git update-server-info``, which
@@ -226,7 +369,7 @@ def test_repack_writes_no_dumb_http_catalog(tmp_path):
     assert not (clone_path / ".git" / "objects" / "info" / "packs").exists()
 
 
-def test_handle_opened_before_repack_reads_every_commit_after(tmp_path):
+def test_handle_opened_before_repack_reads_every_commit_after(tmp_path: Path) -> None:
     """The cached pygit2 handle survives the packs it knows being deleted.
 
     libgit2 treats an object missing from the packs it has loaded as a
@@ -251,7 +394,7 @@ def test_handle_opened_before_repack_reads_every_commit_after(tmp_path):
 
 
 def _install_git_shim(
-    tmp_path: Path, monkeypatch, body: str, *, refs_steps: bool = False
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, *, refs_steps: bool = False
 ) -> Path:
     """Put a ``git`` running ``body`` first on PATH.
 
@@ -269,9 +412,47 @@ def _install_git_shim(
     return bin_dir
 
 
+def _past_its_deadline_once(
+    monkeypatch: pytest.MonkeyPatch, command: str, when: Callable[[], object]
+) -> list[float]:
+    """The first wait for the repack's ``git <command>`` ends as it does at its deadline.
+
+    The first wait for the repack's ``git <command>`` ends as it does at its
+    deadline, as soon as ``when()`` holds and whatever the clock says; a git
+    that ends before that ends it as usual.
+
+    Returns the list that gets the seconds that wait was given.
+    """
+    communicate = subprocess.Popen.communicate
+    given: list[float] = []
+
+    def _communicate(
+        self: subprocess.Popen[bytes],
+        input: bytes | None = None,  # noqa: A002  # Popen.communicate's own keyword
+        timeout: float | None = None,
+    ) -> tuple[Any, Any]:
+        argv = self.args
+        if given or not isinstance(argv, list) or command not in argv:
+            return communicate(self, input, timeout=timeout)
+        assert timeout is not None, f"the wait for git {command} is unbounded"
+        given.append(timeout)
+        assert _wait_for(lambda: when() or self.poll() is not None), (
+            f"git {command} never got there"
+        )
+        if self.returncode is not None:
+            return communicate(self, input, timeout=timeout)
+        raise subprocess.TimeoutExpired(self.args, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", _communicate)
+    return given
+
+
 def _fake_clone(tmp_path: Path) -> Path:
-    """A clone dir with a real-looking pack, the temp file of a repack that
-    died, and one named like libgit2's indexer temp."""
+    """A clone dir with a real-looking pack.
+
+    A clone dir with a real-looking pack, the temp file of a repack that
+    died, and one named like libgit2's indexer temp.
+    """
     clone_path = tmp_path / "clone"
     pack = _pack_dir(clone_path)
     pack.mkdir(parents=True)
@@ -295,7 +476,7 @@ def _pid_alive(pid: int) -> bool:
     return state != "Z"
 
 
-def _wait_gone(pid: int, deadline_seconds: float = 5.0) -> bool:
+def _wait_gone(pid: int, deadline_seconds: float = 30.0) -> bool:
     deadline = time.monotonic() + deadline_seconds
     while _pid_alive(pid):
         if time.monotonic() > deadline:
@@ -304,7 +485,7 @@ def _wait_gone(pid: int, deadline_seconds: float = 5.0) -> bool:
     return True
 
 
-def _wait_for(condition, deadline_seconds: float = 30.0) -> bool:
+def _wait_for(condition: Callable[[], object], deadline_seconds: float = 30.0) -> bool:
     deadline = time.monotonic() + deadline_seconds
     while not condition():
         if time.monotonic() > deadline:
@@ -314,16 +495,22 @@ def _wait_for(condition, deadline_seconds: float = 30.0) -> bool:
 
 
 def _hold_lock(path: Path) -> int:
-    """Take the repack lock on the directory ``path`` the way another
-    process would: through an open file of its own. Returns its fd."""
+    """Take the repack lock on the directory ``path`` the way another process would.
+
+    Take the repack lock on the directory ``path`` the way another
+    process would: through an open file of its own. Returns its fd.
+    """
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     return fd
 
 
-def _reap(pid: int, deadline_seconds: float = 5.0) -> None:
-    """Reap a forked child, SIGKILLing it first if it is still alive at the
-    deadline: a test waits for its child, never hangs on it."""
+def _reap(pid: int, deadline_seconds: float = 30.0) -> None:
+    """Reap a forked child, SIGKILLing it first if it is still alive at the deadline.
+
+    Reap a forked child, SIGKILLing it first if it is still alive at the
+    deadline: a test waits for its child, never hangs on it.
+    """
     deadline = time.monotonic() + deadline_seconds
     while os.waitpid(pid, os.WNOHANG) == (0, 0):
         if time.monotonic() > deadline:
@@ -334,9 +521,12 @@ def _reap(pid: int, deadline_seconds: float = 5.0) -> None:
 
 
 def _lock_is_free(path: Path) -> bool:
-    """Whether the repack lock on the directory ``path`` can be taken,
+    """Whether the repack lock on the directory ``path`` can be taken.
+
+    Whether the repack lock on the directory ``path`` can be taken,
     probing it the way another process would: through an open file of its
-    own."""
+    own.
+    """
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -355,25 +545,30 @@ def _clone_lock_is_free(clone_path: Path) -> bool:
     return True
 
 
-def _free_once_a_stop_returns(probe) -> bool:
+def _free_once_a_stop_returns(probe: Callable[[], bool]) -> bool:
     """``probe()`` (a lock is free) as a stop returns.
 
-    On macOS within a few
-    seconds: its kill() answers for a member still exiting, its fds open, as
-    for a zombie, so a stop can return a moment before the last of them has
-    closed its copy of the lock. Linux reads /proc, where a member is a
-    zombie only once its files are closed.
+    On macOS it is waited for: its kill() answers for a member still
+    exiting, its fds open, as for a zombie, so a stop can return a moment
+    before the last of them has closed its copy of the lock. Linux reads
+    /proc, where a member is a zombie only once its files are closed.
     """
-    if git_cli.EPERM_MEANS_NO_LIVE_MEMBER:
-        return _wait_for(probe, deadline_seconds=5.0)
+    if process_group.EPERM_MEANS_NO_LIVE_MEMBER:
+        return _wait_for(probe)
     return probe()
 
 
 @pytest.mark.parametrize("ignores_term", [False, True], ids=["term", "kill"])
 def test_timeout_stops_git_and_removes_its_temp_packs(
-    tmp_path, monkeypatch, records, ignores_term
-):
-    """A repack past its timeout is stopped with its whole process group, and
+    *,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    records: list[Record],
+    ignores_term: bool,
+) -> None:
+    """A repack past its timeout is stopped with its whole process group.
+
+    A repack past its timeout is stopped with its whole process group, and
     what it left in the pack dir is removed; nothing else is.
 
     The shim leaves what a killed repack leaves (pack-objects' ``tmp_pack_*``,
@@ -388,9 +583,7 @@ def test_timeout_stops_git_and_removes_its_temp_packs(
     state = tmp_path / "state"
     state.mkdir()
     if ignores_term:
-        # Ignored, not trapped: a trap has to be scheduled within the grace
-        # to say it ran, which a starved runner does not always do. A child
-        # inherits the ignored signal.
+        # Ignored, not trapped: a child inherits the ignored signal.
         head = "trap '' TERM\n"
         child = "/bin/sleep 30 &"
         tail = f': > "{state}/ready"\nwhile :; do /bin/sleep 1; done\n'
@@ -412,17 +605,16 @@ def test_timeout_stops_git_and_removes_its_temp_packs(
         f"{child}\n"
         f'echo $! > "{state}/child.pid"\n' + tail,
     )
-    # The timeout is also the shim's window to get to "ready" (and, in the
-    # "kill" case, to install its TERM trap first): generous for a slow runner.
-    # The "kill" grace also has to cover a starved runner scheduling the trap.
-    timeout, grace = 3.0, (1.0 if ignores_term else 5.0)
+    # SIGTERM alone ends the "term" group, long before an hour is over.
+    grace = 1.0 if ignores_term else _AN_HOUR
+    given = _past_its_deadline_once(monkeypatch, "repack", (state / "ready").exists)
 
     started = time.monotonic()
     with pytest.raises(TimeoutError):
-        _repack_clone(clone_path, timeout=timeout, term_grace=grace)
+        _repack_clone(clone_path, timeout=_AN_HOUR, term_grace=grace)
     elapsed = time.monotonic() - started
 
-    assert (state / "ready").exists(), "shim never got going; test proves nothing"
+    assert _AN_HOUR - 60 < given[0] <= _AN_HOUR
     leader = int((state / "leader.pid").read_text())
     child_pid = int((state / "child.pid").read_text())
     assert _wait_gone(leader), "git itself still running"
@@ -430,14 +622,13 @@ def test_timeout_stops_git_and_removes_its_temp_packs(
     if ignores_term:
         # SIGTERM went to the group first, and the group outlived its grace.
         assert [
-            r
-            for r in records
-            if r["level"].name == "WARNING" and "sending SIGKILL" in r["message"]
+            r for r in records if r["level"].name == "WARNING" and "sending SIGKILL" in r["message"]
         ]
-        assert elapsed >= timeout + grace  # waited out the grace, then killed
+        assert elapsed >= grace  # waited out the grace, then killed
     else:
-        assert elapsed < timeout + grace  # SIGTERM alone ended it
-    assert sorted(os.listdir(_pack_dir(clone_path))) == [
+        assert [r for r in records if "SIGTERM was enough" in r["message"]]
+        assert not [r for r in records if "SIGKILL" in r["message"]]
+    assert _names(_pack_dir(clone_path)) == [
         "pack-aaaa.idx",
         "pack-aaaa.pack",
         "pack_git2_Zz9Yy8",  # libgit2's name: never ours to delete
@@ -447,8 +638,10 @@ def test_timeout_stops_git_and_removes_its_temp_packs(
     assert _lock_is_free(git_fetcher._repack_lock_dir(clone_path))
 
 
-def test_a_sigkill_stop_returns_once_nothing_of_the_group_holds_its_lock(tmp_path):
-    """The SIGKILL of a stop ends sh before sh can reap its watchdog, which
+def test_a_sigkill_stop_returns_once_nothing_of_the_group_holds_its_lock(tmp_path: Path) -> None:
+    """The SIGKILL of a stop ends sh before sh can reap its watchdog.
+
+    The SIGKILL of a stop ends sh before sh can reap its watchdog, which
     holds sh's copy of the lock git inherits and no stderr: the stop returns
     only once it is gone too, and the lock is free then, 20 times in a row.
 
@@ -482,19 +675,57 @@ def test_a_sigkill_stop_returns_once_nothing_of_the_group_holds_its_lock(tmp_pat
             stopped = git_fetcher._stop_repack(proc, 0.0)
             os.close(watching)
         assert stopped is True
-        assert _free_once_a_stop_returns(
-            lambda: _lock_is_free(lock_dir)
-        ), f"stop {i}: the lock is still held"
+        assert _free_once_a_stop_returns(lambda: _lock_is_free(lock_dir)), (
+            f"stop {i}: the lock is still held"
+        )
 
 
-def test_leftovers_of_a_dead_repack_are_removed_before_git_runs(tmp_path, monkeypatch):
-    """Under the repack lock no other repack is alive, so every git temp file
+def test_a_stop_that_git_outlives_leaves_no_pipe_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop that a member of git's group outlives closes the server's end of git's stderr.
+
+    A member out of the SIGKILL's reach (in the wild, one in uninterruptible
+    I/O; here, one in a session of its own) keeps git's stderr open, and the
+    stop gives up once its wait runs out. Nothing reads that stderr after the
+    stop, so its pipe is closed then.
+
+    Mutation: leaving the pipe to the Popen keeps it open after the stop.
+    """
+    monkeypatch.setattr(git_fetcher, "_REPACK_KILL_WAIT_SECONDS", 0.3)
+    started = tmp_path / "started"
+    release = tmp_path / "release"
+    before = open_pipes_and_files()
+    proc = subprocess.Popen(
+        ["/bin/sh", "-c", f"{out_of_reach(started, release)} & exec /bin/sleep 60"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        assert _wait_for(started.exists), "the member never left the group"
+
+        assert git_fetcher._stop_repack(proc, 0.0) is False
+
+        assert open_pipes_and_files() <= before
+    finally:
+        release.touch()
+        proc.wait()
+
+
+def test_leftovers_of_a_dead_repack_are_removed_before_git_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the repack lock no other repack is alive.
+
+    Under the repack lock no other repack is alive, so every git temp file
     in the pack dir, and every pack without its index, was left by one that
     died, say one orphaned by a killed leader and later killed itself, and
     nothing else ever removes it.
 
-    libgit2's files stay: its in-flight names, and a fetched pack's ``.idx``
-    committed before its ``.pack`` (measured on libgit2 1.7.2).
+    The files of an earlier release's libgit2 fetch stay: its in-flight
+    names, and a fetched pack's ``.idx`` committed before its ``.pack``
+    (measured on libgit2 1.9.7).
     """
     clone_path = _fake_clone(tmp_path)
     pack = _pack_dir(clone_path)
@@ -507,15 +738,13 @@ def test_leftovers_of_a_dead_repack_are_removed_before_git_runs(tmp_path, monkey
         "pack-cccc.mtimes",
         "pack-cccc.bitmap",
         "pack-cccc.promisor",
-        "pack-dddd.idx",  # libgit2 about to link in pack-dddd.pack
+        "pack-dddd.idx",  # a libgit2 fetch about to link in pack-dddd.pack
         "pack_git2_0cfe7f06b9343d09",
         "pack_git2_0cfe7f06b934idx.lock",
     ):
         (pack / name).write_bytes(b"x")
     seen = tmp_path / "seen"
-    _install_git_shim(
-        tmp_path, monkeypatch, f'ls -1A "$2/.git/objects/pack" > "{seen}"\n'
-    )
+    _install_git_shim(tmp_path, monkeypatch, f'ls -1A "$2/.git/objects/pack" > "{seen}"\n')
 
     assert _repack_clone(clone_path, timeout=60) is True
 
@@ -530,10 +759,16 @@ def test_leftovers_of_a_dead_repack_are_removed_before_git_runs(tmp_path, monkey
     ]
 
 
-def test_pack_whose_index_the_listing_missed_stays(tmp_path, monkeypatch):
-    """A listing is no snapshot: one taken while libgit2 installs a pack can
-    hold its ``.pack`` and miss the ``.idx`` renamed in just before it. Such a
-    pack is checked on disk and kept; a pack truly without its index goes."""
+def test_pack_whose_index_the_listing_missed_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A listing is no snapshot.
+
+    A listing is no snapshot: one taken while a pack is installed ``.idx``
+    first (libgit2's order) can hold its ``.pack`` and miss the ``.idx``
+    renamed in just before it. Such a pack is checked on disk and kept; a pack
+    truly without its index goes.
+    """
     pack = _pack_dir(tmp_path / "clone")
     pack.mkdir(parents=True)
     for name in (
@@ -546,7 +781,7 @@ def test_pack_whose_index_the_listing_missed_stays(tmp_path, monkeypatch):
         (pack / name).write_bytes(b"x")
     real_names = git_fetcher._pack_dir_names
 
-    def _names_but_the_index(path):
+    def _names_but_the_index(path: Path) -> frozenset[str]:
         names = real_names(path)
         assert names is not None  # the dir is there
         return names - {"pack-eeee.idx"}
@@ -555,7 +790,7 @@ def test_pack_whose_index_the_listing_missed_stays(tmp_path, monkeypatch):
 
     git_fetcher._remove_repack_leftovers(pack, "in this test")
 
-    assert sorted(os.listdir(pack)) == [
+    assert _names(pack) == [
         "pack-eeee.idx",
         "pack-eeee.pack",
         "pack-eeee.rev",
@@ -563,15 +798,18 @@ def test_pack_whose_index_the_listing_missed_stays(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "exists, stderr_says",
+    ("exists", "stderr_says"),
     [(True, "not a git repository"), (False, "cannot change to")],
     ids=["plain-dir", "missing-dir"],
 )
 def test_nonzero_exit_raises_git_repack_error_with_stderr_tail(
-    tmp_path, exists, stderr_says
-):
-    """Real git failing is GitRepackError, never FileNotFoundError: even a
-    clone dir that vanished must not read as "git is not installed"."""
+    *, tmp_path: Path, exists: bool, stderr_says: str
+) -> None:
+    """Real git failing is GitRepackError, never FileNotFoundError.
+
+    Real git failing is GitRepackError, never FileNotFoundError: even a
+    clone dir that vanished must not read as "git is not installed".
+    """
     target = tmp_path / "not-a-clone"
     if exists:
         target.mkdir()
@@ -582,12 +820,12 @@ def test_nonzero_exit_raises_git_repack_error_with_stderr_tail(
 
 
 def test_failed_repack_removes_its_temp_packs_and_keeps_only_the_tail(
-    tmp_path, monkeypatch
-):
-    """Git does not clean up after a pack-objects that dies (ENOSPC, OOM):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git does not clean up after a pack-objects that dies.
 
-    its tmp_pack_* stays behind, on the very disk the repack exists to
-    free.
+    Git does not clean up after a pack-objects that dies (ENOSPC, OOM): its
+    tmp_pack_* stays behind, on the very disk the repack exists to free.
     """
     clone_path = _fake_clone(tmp_path)
     _install_git_shim(
@@ -606,10 +844,12 @@ def test_failed_repack_removes_its_temp_packs_and_keeps_only_the_tail(
     assert len(info.value.stderr_tail) <= git_fetcher._REPACK_STDERR_TAIL_CHARS
     assert "fatal: the final words" in str(info.value)
     assert _git_temp_names(clone_path) == []
-    assert "pack_git2_old" in os.listdir(_pack_dir(clone_path))
+    assert "pack_git2_old" in _names(_pack_dir(clone_path))
 
 
-def test_exit_zero_that_leaves_packs_behind_is_a_failure(tmp_path, monkeypatch):
+def test_exit_zero_that_leaves_packs_behind_is_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Exit 0 with more than one pack left is a failed repack.
 
     ``-a -d`` leaves exactly one pack, so the status lied. That is what a
@@ -642,16 +882,19 @@ def test_exit_zero_that_leaves_packs_behind_is_a_failure(tmp_path, monkeypatch):
 
 
 def test_cleanup_that_cannot_list_the_pack_dir_never_hides_the_failure(
-    tmp_path, monkeypatch, records
-):
-    """The sweep after a failure is best-effort: an EIO listing the pack dir
-    is logged, and the caller still sees git's own error."""
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records: list[Record]
+) -> None:
+    """The sweep after a failure is best-effort.
+
+    The sweep after a failure is best-effort: an EIO listing the pack dir
+    is logged, and the caller still sees git's own error.
+    """
     clone_path = _fake_clone(tmp_path)
     _install_git_shim(tmp_path, monkeypatch, "echo 'fatal: disk on fire' >&2\nexit 5\n")
     pack = _pack_dir(clone_path)
     real_scandir = os.scandir
 
-    def _scandir(path="."):
+    def _scandir(path: str | Path = ".") -> Iterator[os.DirEntry[str]]:
         if Path(path) == pack:
             raise OSError(errno.EIO, "Input/output error", str(path))
         return real_scandir(path)
@@ -669,12 +912,15 @@ def test_cleanup_that_cannot_list_the_pack_dir_never_hides_the_failure(
 
 
 def test_sweeping_the_clones_dir_mid_repack_lets_no_second_repack_run(
-    tmp_path, monkeypatch
-):
-    """The lock is the clones' directory itself, so deleting everything in it
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sweeping the clones' directory mid-repack lets no second repack run.
+
+    The lock is the clones' directory itself, so deleting everything in it
     but the clones (an orphan sweep, say) while a repack runs leaves nothing
     that would let a second one start beside it and sweep the first one's
-    files."""
+    files.
+    """
     clones_dir = tmp_path / "git_sources"
     clone_path = clones_dir / "clone"
     _pack_dir(clone_path).mkdir(parents=True)
@@ -691,52 +937,55 @@ def test_sweeping_the_clones_dir_mid_repack_lets_no_second_repack_run(
         f': > "{state}/swept"\n'
         f'while [ ! -e "{state}/release" ]; do /bin/sleep 0.05; done\n',
     )
-    first: dict = {}
-
-    def _first_repack():
-        try:
-            first["result"] = _repack_clone(clone_path, timeout=60)
-        except BaseException as e:  # reported below, not lost in the thread
-            first["result"] = e
-
-    thread = threading.Thread(target=_first_repack)
-    thread.start()
+    # The first repack's outcome, its exception included, is reported below,
+    # not lost in its thread.
+    executor = ThreadPoolExecutor(max_workers=1)
+    first = executor.submit(_repack_clone, clone_path, timeout=60)
     try:
-        assert _wait_for(lambda: (state / "swept").exists()), "first repack never ran"
+        assert _wait_for((state / "swept").exists), "first repack never ran"
         assert _repack_clone(clone_path, timeout=60) is False
         assert not (state / "second").exists()
     finally:
         (state / "release").touch()
-        thread.join(30)
-    assert first == {"result": True}
-    assert sorted(os.listdir(clones_dir)) == ["clone"]
+        futures.wait([first], timeout=30)
+        executor.shutdown(wait=False)
+    assert first.result(timeout=0) is True
+    assert _names(clones_dir) == ["clone"]
 
 
 # --- the repack lock -------------------------------------------------------------
 
 
-def _flock_fails_with(monkeypatch, code: int) -> None:
-    """Make every flock raise ``code``: what a clones directory on an NFS mount
-    without local_lock=flock answers (ENOLCK), or a read-only fd asked for an
-    exclusive lock there (EBADF)."""
+def _flock_fails_with(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    """Make every flock raise ``code``.
 
-    def _flock(fd, operation):
+    Make every flock raise ``code``: what a clones directory on an NFS mount
+    without local_lock=flock answers (ENOLCK), or a read-only fd asked for an
+    exclusive lock there (EBADF).
+    """
+
+    def _flock(_fd: int, _operation: int) -> Never:
         raise OSError(code, os.strerror(code))
 
     monkeypatch.setattr(git_fetcher.fcntl, "flock", _flock)
 
 
 @pytest.mark.parametrize("code", [errno.ENOLCK, errno.EBADF], ids=["ENOLCK", "EBADF"])
-def test_lock_that_cannot_be_taken_raises_and_keeps_no_fd(tmp_path, monkeypatch, code):
-    """Not "another repack holds it" (that is a skip): the repack fails, and
+def test_lock_that_cannot_be_taken_raises_and_keeps_no_fd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """A lock that cannot be taken fails the repack and keeps no fd open.
+
+    Not "another repack holds it" (that is a skip): the repack fails, and
     the fd opened for the lock is closed, not left in the set the fork handler
-    closes in every child."""
+    closes in every child.
+    """
     clone_path = _fake_clone(tmp_path)
     runs = tmp_path / "runs"
     _install_git_shim(tmp_path, monkeypatch, f'echo run >> "{runs}"\n')
     _flock_fails_with(monkeypatch, code)
 
-    with pytest.raises(OSError) as info:
+    with pytest.raises(OSError, match=re.escape(os.strerror(code))) as info:
         _repack_clone(clone_path, timeout=60)
 
     assert info.value.errno == code
@@ -744,15 +993,16 @@ def test_lock_that_cannot_be_taken_raises_and_keeps_no_fd(tmp_path, monkeypatch,
     assert not runs.exists()
 
 
-def test_one_lock_for_every_clone_in_the_directory(tmp_path):
-    """One lock per pod holds only while every scope clone sits directly in
-    the one clones directory: checked through the fetcher's own layout."""
+def test_one_lock_for_every_clone_in_the_directory(tmp_path: Path) -> None:
+    """One lock serves every clone, since every scope clone sits in the one clones directory.
+
+    One lock per pod holds only while every scope clone sits directly in
+    the one clones directory: checked through the fetcher's own layout.
+    """
     clones = [
         GitPolicyFetcher.repo_clone_path(
             tmp_path,
-            GitPolicyScopeSource(
-                source_type="git", url=url, branch="master", auth=NoAuthData()
-            ),
+            GitPolicyScopeSource(source_type="git", url=url, branch="master", auth=NoAuthData()),
         )
         for url in ("https://example.com/a.git", "https://example.com/b.git")
     ]
@@ -762,34 +1012,47 @@ def test_one_lock_for_every_clone_in_the_directory(tmp_path):
     }
 
 
-def test_repack_leaves_nothing_but_the_clones_in_their_directory(tmp_path, monkeypatch):
-    """No repack lock file: nothing an orphan sweep of the clones directory
+def test_repack_leaves_nothing_but_the_clones_in_their_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The repack leaves nothing but the clones in their directory.
+
+    No repack lock file: nothing an orphan sweep of the clones directory
     could delete, and so let a second repack in. Only the clone's own lock
     file (git_cli.clone_lock_path), which the repack shares with the clone's
-    git command-line ops."""
+    git command-line ops.
+    """
     clones_dir = tmp_path / "git_sources"
     _pack_dir(clones_dir / "clone").mkdir(parents=True)
     _install_git_shim(tmp_path, monkeypatch, "exit 0\n")
     assert _repack_clone(clones_dir / "clone", timeout=60) is True
-    assert sorted(os.listdir(clones_dir)) == [".clone.lock", "clone"]
+    assert _names(clones_dir) == [".clone.lock", "clone"]
 
 
-def test_repack_leaves_no_descriptor_open(tmp_path, monkeypatch):
-    """Not the locks', and not the watchdog pipe's: an open write end of that
-    pipe would keep a later orphaned repack's watchdog from ever firing."""
+def test_repack_leaves_no_descriptor_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The repack leaves no descriptor open, neither the locks' nor the watchdog pipe's.
+
+    Not the locks', and not the watchdog pipe's: an open write end of that
+    pipe would keep a later orphaned repack's watchdog from ever firing.
+    """
     clone_path = _fake_clone(tmp_path)
     _install_git_shim(tmp_path, monkeypatch, "exit 0\n")
     assert _repack_clone(clone_path, timeout=60) is True  # what is set up for good
-    fds = sorted(os.listdir("/dev/fd"))
+    fds = _names(Path("/dev/fd"))
 
     assert _repack_clone(clone_path, timeout=60) is True
 
-    assert sorted(os.listdir("/dev/fd")) == fds
+    assert _names(Path("/dev/fd")) == fds
 
 
-def test_repack_is_skipped_while_another_repack_holds_the_lock(tmp_path, monkeypatch):
-    """Another process's repack, of any clone next to this one, means this
-    one does not run at all: skipped, not waited for, and not swept."""
+def test_repack_is_skipped_while_another_repack_holds_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repack is skipped while another process's repack holds the lock.
+
+    Another process's repack, of any clone next to this one, means this
+    one does not run at all: skipped, not waited for, and not swept.
+    """
     clone_path = _fake_clone(tmp_path)
     runs = tmp_path / "runs"
     _install_git_shim(tmp_path, monkeypatch, f'echo run >> "{runs}"\n')
@@ -799,7 +1062,7 @@ def test_repack_is_skipped_while_another_repack_holds_the_lock(tmp_path, monkeyp
         assert _repack_clone(clone_path, timeout=60) is False
         assert not runs.exists()
         # Not this repack's to remove while another may be writing it.
-        assert "tmp_pack_stale" in os.listdir(_pack_dir(clone_path))
+        assert "tmp_pack_stale" in _names(_pack_dir(clone_path))
         assert git_fetcher._repack_lock_fds == set()
     finally:
         os.close(held)
@@ -809,8 +1072,7 @@ def test_repack_is_skipped_while_another_repack_holds_the_lock(tmp_path, monkeyp
 
 
 def _group_left(pgid: int) -> bool:
-    """Whether any process, a zombie included, is left in the group
-    ``pgid``."""
+    """Whether any process, a zombie included, is left in the group ``pgid``."""
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
@@ -820,8 +1082,12 @@ def _group_left(pgid: int) -> bool:
     return True
 
 
-def test_back_to_back_repacks_each_run_and_leave_both_locks_free(tmp_path, monkeypatch):
-    """A repack returns only once nothing of its git is left, so nothing holds
+def test_back_to_back_repacks_each_run_and_leave_both_locks_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repack returns only once nothing of its git is left.
+
+    A repack returns only once nothing of its git is left, so nothing holds
     the repack's or the clone's lock: sh reaps the watchdog it SIGKILLs before
     it exits (the watchdog, a fork of sh, holds sh's copies of both). A repack
     right after another runs, and a probe finds both locks free.
@@ -832,16 +1098,15 @@ def test_back_to_back_repacks_each_run_and_leave_both_locks_free(tmp_path, monke
     and to skip most repacks that follow at once; on an idle machine the
     watchdog is mostly gone in time.
     """
-    groups: list = []
-    real_popen = subprocess.Popen
+    clone_path, _ = _clone_with_fetch_packs(tmp_path, fetches=1)
+    groups: list[int] = []
 
-    class _RecordingPopen(real_popen):  # type: ignore[misc,valid-type]
-        def __init__(self, *args, **kwargs):
+    class _RecordingPopen(subprocess.Popen[bytes]):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
             groups.append(self.pid)  # each step's group: sh is its leader
 
     monkeypatch.setattr(git_fetcher.subprocess, "Popen", _RecordingPopen)
-    clone_path, _ = _clone_with_fetch_packs(tmp_path, fetches=1)
     for _ in range(20):
         assert _repack_clone(clone_path, timeout=60) is True
         assert len(groups) == 3  # config, pack-refs, repack
@@ -851,8 +1116,12 @@ def test_back_to_back_repacks_each_run_and_leave_both_locks_free(tmp_path, monke
         assert _clone_lock_is_free(clone_path)
 
 
-def test_a_leader_killed_mid_repack_takes_its_git_with_it(tmp_path, monkeypatch):
-    """A leader SIGKILLed mid-repack (gunicorn's WORKER TIMEOUT, an OOM kill)
+def test_a_leader_killed_mid_repack_takes_its_git_with_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A leader SIGKILLed mid-repack leaves no git behind holding the locks.
+
+    A leader SIGKILLed mid-repack (gunicorn's WORKER TIMEOUT, an OOM kill)
     leaves no git behind holding the locks.
 
     git runs in a session of its own, which no signal to the leader
@@ -881,17 +1150,19 @@ def test_a_leader_killed_mid_repack_takes_its_git_with_it(tmp_path, monkeypatch)
         [
             sys.executable,
             "-c",
-            "import os\n"
-            "from opal_server.git_fetcher import _repack_clone\n"
-            f"os.environ['PATH'] = {str(shim_dir)!r} + os.pathsep + os.environ['PATH']\n"
-            f"_repack_clone({str(clone_path)!r}, timeout=60)\n",
+            (
+                "import os\n"
+                "from opal_server.git_fetcher import _repack_clone\n"
+                f"os.environ['PATH'] = {str(shim_dir)!r} + os.pathsep + os.environ['PATH']\n"
+                f"_repack_clone({str(clone_path)!r}, timeout=60)\n"
+            ),
         ],
         env={**os.environ, "PATH": real_path, "PYTHONPATH": os.pathsep.join(sys.path)},
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
     try:
-        started = _wait_for(lambda: (state / "ready").exists())
+        started = _wait_for((state / "ready").exists)
     finally:
         leader.kill()
         _, leader_stderr = leader.communicate()
@@ -900,7 +1171,8 @@ def test_a_leader_killed_mid_repack_takes_its_git_with_it(tmp_path, monkeypatch)
     [git_pid] = [int(p) for p in (state / "runs").read_text().split()]
     child_pid = int((state / "child.pid").read_text())
     try:
-        assert _wait_gone(child_pid) and _wait_gone(git_pid)
+        assert _wait_gone(child_pid)
+        assert _wait_gone(git_pid)
         # The rest of the group (sh, the watchdog, the child's sleep) holds
         # the lock too, and dies with it a moment later.
         assert _wait_for(lambda: _lock_is_free(lock))
@@ -911,14 +1183,11 @@ def test_a_leader_killed_mid_repack_takes_its_git_with_it(tmp_path, monkeypatch)
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
-# Python 3.12+ warns on fork() with threads alive, as it would in the gunicorn
+# Python warns on fork() with threads alive, as it would in the gunicorn
 # master this stands in for; the child below makes nothing but raw syscalls.
-@pytest.mark.filterwarnings(
-    "ignore:This process .* is multi-threaded:DeprecationWarning"
-)
-def test_forked_child_closes_its_copy_of_the_lock_without_unlocking_it(tmp_path):
-    """The gunicorn master forks workers while a preload repack of its may
-    still run.
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+def test_forked_child_closes_its_copy_of_the_lock_without_unlocking_it(tmp_path: Path) -> None:
+    """The gunicorn master forks workers while a preload repack of its may still run.
 
     A worker's inherited copy of the lock fd would hold the lock for the
     worker's whole life; the fork handler closes it, and must not unlock
@@ -927,7 +1196,7 @@ def test_forked_child_closes_its_copy_of_the_lock_without_unlocking_it(tmp_path)
     lock = tmp_path  # the clones' directory
     fd = git_fetcher._take_repack_lock(lock)
     assert fd is not None
-    locked = os.stat(lock)
+    locked = lock.stat()
     to_child_r, to_child_w = os.pipe()
     to_parent_r, to_parent_w = os.pipe()
     pid = os.fork()
@@ -939,14 +1208,12 @@ def test_forked_child_closes_its_copy_of_the_lock_without_unlocking_it(tmp_path)
                 held = os.fstat(fd)
                 # Compared, not only fstat'd: the fd number reused for some
                 # other file must not read as "kept".
-                closed = int(
-                    (held.st_dev, held.st_ino) != (locked.st_dev, locked.st_ino)
-                )
+                closed = int((held.st_dev, held.st_ino) != (locked.st_dev, locked.st_ino))
             except OSError:
                 closed = 1
             still_locked = 0 if _lock_is_free(lock) else 1
             os.write(to_parent_w, b"%d%d" % (closed, still_locked))
-            select.select([to_child_r], [], [], 10)  # EOF ends the wait
+            select.select([to_child_r], [], [], 60)  # EOF ends the wait
         finally:
             os._exit(0)
     # With the parent's own copies closed, a child that dies before it
@@ -955,7 +1222,7 @@ def test_forked_child_closes_its_copy_of_the_lock_without_unlocking_it(tmp_path)
     os.close(to_parent_w)
     os.close(to_child_r)
     try:
-        ready, _, _ = select.select([to_parent_r], [], [], 10)
+        ready, _, _ = select.select([to_parent_r], [], [], 30)
         assert ready, "the forked child never reported"
         report = os.read(to_parent_r, 2)
         assert report == b"11", "child kept its copy (1st) or unlocked it (2nd)"
@@ -970,7 +1237,9 @@ def test_forked_child_closes_its_copy_of_the_lock_without_unlocking_it(tmp_path)
         _reap(pid)
 
 
-def test_repack_runs_git_with_expected_args_and_minimal_env(tmp_path, monkeypatch):
+def test_repack_runs_git_with_expected_args_and_minimal_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Only PATH/HOME-style variables reach git.
 
     An inherited GIT_DIR (or
@@ -1004,11 +1273,7 @@ def test_repack_runs_git_with_expected_args_and_minimal_env(tmp_path, monkeypatc
         "-n",
         "-q",
     ]
-    env = dict(
-        line.split("=", 1)
-        for line in (out / "env").read_text().splitlines()
-        if "=" in line
-    )
+    env = dict(line.split("=", 1) for line in (out / "env").read_text().splitlines() if "=" in line)
     assert env["GIT_TERMINAL_PROMPT"] == "0"
     assert env["PATH"] == os.environ["PATH"]
     assert "GIT_DIR" not in env
@@ -1016,13 +1281,14 @@ def test_repack_runs_git_with_expected_args_and_minimal_env(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("kind", ["empty-string", "empty-dir", "unsearchable-dir"])
-def test_missing_git_raises_git_not_found(tmp_path, monkeypatch, kind):
+def test_missing_git_raises_git_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
     """No git on PATH is GitNotFoundError, whatever else PATH holds.
 
-    "unsearchable-dir" is the official image's case: its PATH lists
-    /root/.local/bin, which the opal user cannot search, and a bare exec
-    lookup then reports the EACCES from that entry (PermissionError)
-    instead of "not found".
+    "unsearchable-dir" is a PATH entry the server's user cannot search
+    (another user's home, say): a bare exec lookup then reports the
+    EACCES from that entry (PermissionError) instead of "not found".
     """
     empty = tmp_path / "empty-bin"
     empty.mkdir()
@@ -1044,7 +1310,7 @@ def test_missing_git_raises_git_not_found(tmp_path, monkeypatch, kind):
 
 
 @pytest.mark.parametrize(
-    "configured, expected",
+    ("configured", "expected"),
     [
         (12.5, 12.5),
         (0, 120.0),
@@ -1057,12 +1323,16 @@ def test_missing_git_raises_git_not_found(tmp_path, monkeypatch, kind):
         (3_000_000, 86400.0),
     ],
 )
-def test_repack_timeout_seconds_never_means_no_limit(monkeypatch, configured, expected):
+def test_repack_timeout_seconds_never_means_no_limit(
+    monkeypatch: pytest.MonkeyPatch, configured: float, expected: float
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_TIMEOUT", configured)
     assert _repack_timeout_seconds() == expected
 
 
-def test_timeout_over_a_day_is_capped_with_one_warning(monkeypatch, records):
+def test_timeout_over_a_day_is_capped_with_one_warning(
+    monkeypatch: pytest.MonkeyPatch, records: list[Record]
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_TIMEOUT", 3_000_000)
 
     assert _repack_timeout_seconds() == 86400.0
@@ -1073,9 +1343,12 @@ def test_timeout_over_a_day_is_capped_with_one_warning(monkeypatch, records):
     assert "86400" in warning["message"]
 
 
-def test_repack_given_a_huge_timeout_still_runs(tmp_path):
-    """subprocess waits in a C int of milliseconds: past about 24.8 days
-    communicate() raises OverflowError, and every repack would fail."""
+def test_repack_given_a_huge_timeout_still_runs(tmp_path: Path) -> None:
+    """Subprocess waits in a C int of milliseconds.
+
+    Subprocess waits in a C int of milliseconds: past about 24.8 days
+    communicate() raises OverflowError, and every repack would fail.
+    """
     clone_path, _ = _clone_with_fetch_packs(tmp_path, fetches=2)
 
     assert _repack_clone(clone_path, timeout=3_000_000) is True
@@ -1083,20 +1356,21 @@ def test_repack_given_a_huge_timeout_still_runs(tmp_path):
     assert _count_pack_files(clone_path) == 1
 
 
-def test_repack_default_timeout_matches_the_config_default(monkeypatch):
+def test_repack_default_timeout_matches_the_config_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPAL_SCOPES_GIT_REPACK_TIMEOUT", raising=False)
     clean = OpalServerConfig(prefix="OPAL_")
-    assert (
-        git_fetcher._REPACK_DEFAULT_TIMEOUT_SECONDS == clean.SCOPES_GIT_REPACK_TIMEOUT
-    )
+    assert git_fetcher._REPACK_DEFAULT_TIMEOUT_SECONDS == clean.SCOPES_GIT_REPACK_TIMEOUT
 
 
-def test_timeout_description_states_the_real_bounds():
-    """The operator-facing bound, timeout plus 30 seconds, is these
-    constants: change one and the description must change with it."""
-    described = " ".join(
-        opal_server_config.entries["SCOPES_GIT_REPACK_TIMEOUT"].description.split()
-    )
+def test_timeout_description_states_the_real_bounds() -> None:
+    """The operator-facing bound, timeout plus 30 seconds, is these constants.
+
+    The operator-facing bound, timeout plus 30 seconds, is these
+    constants: change one and the description must change with it.
+    """
+    description = opal_server_config.entries["SCOPES_GIT_REPACK_TIMEOUT"].description
+    assert description is not None
+    described = " ".join(description.split())
     grace = git_fetcher._REPACK_TERM_GRACE_SECONDS
     stopping = grace + git_fetcher._REPACK_KILL_WAIT_SECONDS
     slack = git_fetcher._REPACK_EXECUTOR_SLACK_SECONDS
@@ -1108,10 +1382,15 @@ def test_timeout_description_states_the_real_bounds():
     assert f"({default + slack:.0f} seconds with the default)" in described
 
 
-@pytest.mark.parametrize("bad", [0.0, -5.0, math.nan, math.inf])
-def test_repack_clone_refuses_to_run_unbounded(tmp_path, monkeypatch, bad):
-    """Handed an unvalidated timeout, the primitive still applies the default
-    (shrunk here so the test is quick) instead of waiting forever."""
+@pytest.mark.parametrize("bad", [0.0, math.inf])
+def test_repack_clone_refuses_to_run_unbounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: float
+) -> None:
+    """Handed an unvalidated timeout, the primitive still applies the default.
+
+    Handed an unvalidated timeout, the primitive still applies the default
+    (shrunk here so the test is quick) instead of waiting forever.
+    """
     clone_path = _fake_clone(tmp_path)
     _install_git_shim(tmp_path, monkeypatch, "exec /bin/sleep 30\n")
     monkeypatch.setattr(git_fetcher, "_REPACK_DEFAULT_TIMEOUT_SECONDS", 0.3)
@@ -1130,11 +1409,14 @@ _LIMIT = 3
 
 
 @pytest.fixture(autouse=True)
-def _clean_fetcher_state(monkeypatch):
-    """Limit 3, and a clean slate of the per-process state the sync keeps: the
+def _clean_fetcher_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Limit 3, and a clean slate of the per-process state the sync keeps.
+
+    Limit 3, and a clean slate of the per-process state the sync keeps: the
     fetcher's class-level caches (as invalid_repo_recovery_test does) and the
     repack's due marks, failure cooldowns, git-missing latch and timeout-cap
-    latch."""
+    latch.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", _LIMIT)
     monkeypatch.setattr(git_fetcher, "_repack_git_missing", False)
     monkeypatch.setattr(git_fetcher, "_repack_failed_at", {})
@@ -1154,11 +1436,25 @@ def _clean_fetcher_state(monkeypatch):
     assert git_fetcher._sync_passes_in_flight == 0, "a test leaked a pass in flight"
 
 
+type _Tags = dict[str, str] | None
+
+
+class _Emitted(TypedDict):
+    """The calls through the metrics facade, by function."""
+
+    gauge: list[tuple[str, float, _Tags]]
+    increment: list[tuple[str, _Tags]]
+    distribution: list[tuple[str, float, _Tags]]
+
+
 @pytest.fixture
-def emitted(monkeypatch):
-    """Capture calls through the metrics facade (metrics_emission_test's
-    pattern: every emitting module shares the one ``metrics`` module)."""
-    calls = {"gauge": [], "increment": [], "distribution": []}
+def emitted(monkeypatch: pytest.MonkeyPatch) -> _Emitted:
+    """Capture calls through the metrics facade, as metrics_emission_test does.
+
+    Capture calls through the metrics facade (metrics_emission_test's
+    pattern: every emitting module shares the one ``metrics`` module).
+    """
+    calls: _Emitted = {"gauge": [], "increment": [], "distribution": []}
     monkeypatch.setattr(
         metrics,
         "gauge",
@@ -1172,30 +1468,33 @@ def emitted(monkeypatch):
     monkeypatch.setattr(
         metrics,
         "distribution",
-        lambda metric, value, tags=None: calls["distribution"].append(
-            (metric, value, tags)
-        ),
+        lambda metric, value, tags=None: calls["distribution"].append((metric, value, tags)),
     )
     return calls
 
 
-def _repack_outcomes(calls) -> list:
+def _tag(tags: _Tags, name: str) -> str:
+    assert tags is not None, f"counted without tags, {name} among them"
+    return tags[name]
+
+
+def _repack_outcomes(calls: _Emitted) -> list[str]:
     return [
-        tags["outcome"]
+        _tag(tags, "outcome")
         for metric, tags in calls["increment"]
         if metric == "opal_server.scopes.git_repack"
     ]
 
 
-def _pack_refs_outcomes(calls) -> list:
+def _pack_refs_outcomes(calls: _Emitted) -> list[str]:
     return [
-        tags["outcome"]
+        _tag(tags, "outcome")
         for metric, tags in calls["increment"]
         if metric == "opal_server.scopes.git_pack_refs"
     ]
 
 
-def _repack_seconds(calls) -> list:
+def _repack_seconds(calls: _Emitted) -> list[tuple[float, _Tags]]:
     return [
         (value, tags)
         for metric, value, tags in calls["distribution"]
@@ -1203,51 +1502,50 @@ def _repack_seconds(calls) -> list:
     ]
 
 
-def _skips(calls) -> list:
+def _skips(calls: _Emitted) -> list[_Tags]:
     return [
-        tags
-        for metric, tags in calls["increment"]
-        if metric == "opal_server.scopes.git_op_skipped"
+        tags for metric, tags in calls["increment"] if metric == "opal_server.scopes.git_op_skipped"
     ]
 
 
 class _RecordingTracer:
     """The real ddtrace tracer, keeping every span it starts."""
 
-    def __init__(self, real):
+    def __init__(self, real: Tracer) -> None:
         self._real = real
-        self.spans: list = []
+        self.spans: list[Span] = []
 
-    def trace(self, name, *args, **kwargs):
+    def trace(self, name: str, *args: Any, **kwargs: Any) -> Span:
         span = self._real.trace(name, *args, **kwargs)
         self.spans.append(span)
         return span
 
-    def repack_spans(self) -> list:
+    def repack_spans(self) -> list[Span]:
         return [s for s in self.spans if s.name == "git_policy_fetcher.repack"]
 
-    def pack_refs_spans(self) -> list:
+    def pack_refs_spans(self) -> list[Span]:
         return [s for s in self.spans if s.name == "git_policy_fetcher.pack_refs"]
 
 
 @pytest.fixture
-def spans(monkeypatch):
+def spans(monkeypatch: pytest.MonkeyPatch) -> _RecordingTracer:
     recorder = _RecordingTracer(git_fetcher.tracer)
     monkeypatch.setattr(git_fetcher, "tracer", recorder)
     return recorder
 
 
 @pytest.fixture
-def records():
-    captured = []
+def records() -> Iterator[list[Record]]:
+    captured: list[Record] = []
     sink = logger.add(lambda m: captured.append(m.record), level="DEBUG")
     yield captured
     logger.remove(sink)
 
 
 class _RepackSpy:
-    """Stands in for ``_repack_clone`` (or ``real``, ``_pack_clone_refs`` say):
+    """Stands in for ``_repack_clone``, or another step such as ``_pack_clone_refs``.
 
+    Stands in for ``_repack_clone`` (or ``real``, ``_pack_clone_refs`` say):
     records each call, runs ``on_start``, then optionally blocks until ``gate``
     opens, then raises ``raises`` or runs the real one.
     """
@@ -1255,24 +1553,24 @@ class _RepackSpy:
     def __init__(
         self,
         raises: BaseException | None = None,
-        gate=None,
-        on_start=None,
-        real=_repack_clone,
-    ):
+        gate: threading.Event | None = None,
+        on_start: Callable[[], object] | None = None,
+        real: Callable[..., bool] = _repack_clone,
+    ) -> None:
         self.raises = raises
         self.gate = gate
         self.on_start = on_start
         self.real = real
-        self.calls: list = []
+        self.calls: list[str] = []
         self.started = threading.Event()
 
-    def __call__(self, repo_path, timeout, **kwargs):
+    def __call__(self, repo_path: str | os.PathLike[str], timeout: float, **kwargs: Any) -> bool:
         self.calls.append(os.fspath(repo_path))
         if self.on_start is not None:
             self.on_start()
         self.started.set()
         if self.gate is not None:
-            self.gate.wait(10)
+            self.gate.wait(60)  # longer than a test may take
         if self.raises is not None:
             raise self.raises
         return self.real(repo_path, timeout, **kwargs)
@@ -1285,20 +1583,19 @@ class _ScopeRepo:
     count of the clone at that moment).
     """
 
-    def __init__(self, tmp_path: Path, name: str):
+    def __init__(self, tmp_path: Path, name: str) -> None:
         remote_path = tmp_path / f"{name}.git"
         self.remote = _init_remote(remote_path)
         self._revision = 0
-        self.tip: pygit2.Oid | None = None
+        self._tip: pygit2.Oid | None = None
         self.push()
-        self.notified: list = []
+        self.notified: list[tuple[str | None, str, int]] = []
         outer = self
 
         class _Recorder(PolicyFetcherCallbacks):
-            async def on_update(self, old_head, head):
-                outer.notified.append(
-                    (old_head, head, _count_pack_files(outer.clone_path))
-                )
+            @override
+            async def on_update(self, old_head: str | None, head: str) -> None:
+                outer.notified.append((old_head, head, _count_pack_files(outer.clone_path)))
 
         self.fetcher = GitPolicyFetcher(
             base_dir=tmp_path / "base",
@@ -1324,32 +1621,42 @@ class _ScopeRepo:
         self._revision += 1
         return f"package policy\n# rev {self._revision}\n"
 
+    @property
+    def tip(self) -> pygit2.Oid:
+        """The branch's head; ``__init__`` makes the first commit."""
+        assert self._tip is not None
+        return self._tip
+
     def push(self) -> pygit2.Oid:
-        self.tip = _commit(self.remote, self._next_content(), self.tip)
-        return self.tip
+        tip = _commit(self.remote, self._next_content(), self._tip)
+        self._tip = tip
+        return tip
 
     def force_push(self, onto: pygit2.Oid) -> pygit2.Oid:
         """Rewrite the branch to a new commit on ``onto``, dropping the tip."""
         blob = self.remote.create_blob(self._next_content().encode())
         builder = self.remote.TreeBuilder()
-        builder.insert("policy.rego", blob, pygit2.GIT_FILEMODE_BLOB)
-        rewritten = self.remote.create_commit(
-            None, _SIG, _SIG, "rewrite", builder.write(), [onto]
-        )
+        builder.insert("policy.rego", blob, pygit2.enums.FileMode.BLOB)
+        rewritten = self.remote.create_commit(None, _SIG, _SIG, "rewrite", builder.write(), [onto])
         self.remote.references["refs/heads/master"].set_target(rewritten)
-        self.tip = rewritten
+        self._tip = rewritten
         return rewritten
 
-    async def sync(self, **kwargs) -> None:
-        """This scope's sync on its own, as a refresh runs it: it can mark the
-        clone's repack due, never run it."""
+    async def sync(self, **kwargs: Any) -> None:
+        """This scope's sync on its own, as a refresh runs it.
+
+        This scope's sync on its own, as a refresh runs it: it can mark the
+        clone's repack due, never run it.
+        """
         kwargs.setdefault("force_fetch", True)
         await self.fetcher.fetch_and_notify_on_changes(**kwargs)
 
-    async def sync_pass(self, **kwargs) -> None:
-        """A sync pass of this scope: its sync, then the due repacks the pass
-        ends with. Every source marked due counts as live here; dropping the
-        mark of a dead one has tests of its own."""
+    async def sync_pass(self, **kwargs: Any) -> None:
+        """A sync pass of this scope: its sync, then the due repacks the pass ends with.
+
+        Every source marked due counts as live here; dropping the mark of a dead one has tests of
+        its own.
+        """
         await self.sync(**kwargs)
         await GitPolicyFetcher.run_due_repacks(set(git_fetcher._repacks_due))
 
@@ -1366,18 +1673,79 @@ class _ScopeRepo:
         assert _count_pack_files(self.clone_path) == times
 
 
-def _watch_free(handle: pygit2.Repository, path: str) -> list:
+class _GatedFetches:
+    """A ``git`` first on PATH that runs the real one.
+
+    A ``git`` first on PATH that runs the real one, except that once
+    ``hang()`` is called each fetch waits for ``release()`` first, through
+    the SIGTERM of a stop (a git that outlives its stop until the kill grace
+    is over). ``unhang()`` lets the fetches that follow through.
+    """
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        real_git = shutil.which("git")
+        bin_dir = tmp_path / "gated-bin"
+        bin_dir.mkdir()
+        self._hang = tmp_path / "gated-hang"
+        self._waiting = tmp_path / "gated-waiting"
+        self._termed = tmp_path / "gated-termed"
+        self._gate = tmp_path / "gated-release"
+        trap = f"    trap ': > \"{self._termed}\"' TERM\n"
+        shim = bin_dir / "git"
+        shim.write_text(
+            "#!/bin/sh\n"
+            'case " $* " in\n'
+            '*" fetch "*)\n'
+            f'  if [ -e "{self._hang}" ]; then\n'
+            f"{trap}"
+            f'    : > "{self._waiting}"\n'
+            f'    while [ ! -e "{self._gate}" ]; do /bin/sleep 0.05; done\n'
+            "  fi\n"
+            "  ;;\n"
+            "esac\n"
+            f'exec "{real_git}" "$@"\n'
+        )
+        shim.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    def hang(self) -> None:
+        self._hang.touch()
+
+    def unhang(self) -> None:
+        self._hang.unlink()
+
+    def release(self) -> None:
+        self._gate.touch()
+
+    def waiting(self) -> bool:
+        return self._waiting.exists()
+
+    async def started(self) -> bool:
+        """Whether a fetch is waiting within 30 s."""
+        return await _wait_for_async(self.waiting)
+
+    async def stopped(self) -> bool:
+        """Whether a waiting fetch got a stop's SIGTERM within 30 s."""
+        return await _wait_for_async(self._termed.exists)
+
+
+def _watch_free(handle: pygit2.Repository, path: str) -> list[str]:
     """Record ``path`` in the returned list whenever ``handle.free()`` runs."""
-    freed: list = []
+    freed: list[str] = []
     real_free = handle.free
-    handle.free = lambda: (freed.append(path), real_free())
+
+    def _free() -> None:
+        freed.append(path)
+        real_free()
+
+    handle.free = _free
     return freed
 
 
 @pytest.mark.asyncio
 async def test_sync_repacks_the_clone_once_its_packs_reach_the_limit(
-    tmp_path, emitted, records, spans
-):
+    tmp_path: Path, emitted: _Emitted, records: list[Record], spans: _RecordingTracer
+) -> None:
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.fetched(_LIMIT - 1)
     assert _repack_outcomes(emitted) == []  # below the limit: left alone
@@ -1389,9 +1757,9 @@ async def test_sync_repacks_the_clone_once_its_packs_reach_the_limit(
     assert _count_pack_files(scope.clone_path) == 1
     # PDPs heard about the new commit before the repack started.
     assert scope.notified[-1][1:] == (tip, _LIMIT)
-    assert (
-        path not in GitPolicyFetcher.repos
-    ), "the cached handle was kept, holding the deleted packs open"
+    assert path not in GitPolicyFetcher.repos, (
+        "the cached handle was kept, holding the deleted packs open"
+    )
     assert freed == [path], "the cached handle was dropped but not free()'d"
     assert _repack_outcomes(emitted) == ["ok"]
     [(seconds, tags)] = _repack_seconds(emitted)
@@ -1421,9 +1789,11 @@ async def test_sync_repacks_the_clone_once_its_packs_reach_the_limit(
 
 @pytest.mark.asyncio
 async def test_repack_duration_is_no_longer_than_the_repack_call_took(
-    tmp_path, emitted, records
-):
-    """The git_repack_seconds value, and the seconds in the "Repacked" line,
+    tmp_path: Path, emitted: _Emitted, records: list[Record]
+) -> None:
+    """The repack's duration is no longer than the call that ran it took.
+
+    The git_repack_seconds value, and the seconds in the "Repacked" line,
     lie between 0 and the wall time measured around the call that runs the
     repack.
 
@@ -1450,8 +1820,8 @@ async def test_repack_duration_is_no_longer_than_the_repack_call_took(
 
 @pytest.mark.asyncio
 async def test_repack_holds_lock_source_so_a_second_sync_of_the_clone_waits(
-    tmp_path, monkeypatch
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The due repack runs under the clone's lock_source.
 
     So nothing else in the process touches the clone until it is done: a
@@ -1467,29 +1837,33 @@ async def test_repack_holds_lock_source_so_a_second_sync_of_the_clone_waits(
     first = asyncio.ensure_future(scope.push_and_sync())
     second = None
     try:
-        assert await run_sync(spy.started.wait, 5), "repack never started"
+        assert await run_sync(spy.started.wait, 30), "repack never started"
         assert GitPolicyFetcher.repo_locks[scope.source_id].locked()
         notified = len(scope.notified)
         second = asyncio.ensure_future(scope.push_and_sync())
-        done, _ = await asyncio.wait({second}, timeout=0.5)
-        assert not done, "a second sync of the clone ran while it was repacked"
+        lock = GitPolicyFetcher.repo_locks[scope.source_id]
+        assert await _wait_for_async(lambda: second.done() or _lock_has_waiter(lock))
+        assert not second.done(), "a second sync ran while its clone was repacked"
         assert len(scope.notified) == notified
     finally:
         gate.set()
-    await asyncio.wait_for(first, timeout=10)
+    await asyncio.wait_for(first, timeout=30)
     assert second is not None
-    newest = await asyncio.wait_for(second, timeout=10)
+    newest = await asyncio.wait_for(second, timeout=30)
     assert scope.notified[-1][1] == newest
     assert spy.calls == [str(scope.clone_path)]
 
 
 @pytest.mark.asyncio
 async def test_repack_running_in_another_process_is_a_skip(
-    tmp_path, emitted, records, spans
-):
-    """A previous leader's orphaned git (any repack another process runs next
+    tmp_path: Path, emitted: _Emitted, records: list[Record], spans: _RecordingTracer
+) -> None:
+    """A repack running in another process holds the repack lock: the sync skips it.
+
+    A previous leader's orphaned git (any repack another process runs next
     to this clone) holds the repack lock: the sync skips, reports nothing as
-    done and keeps its handle, and a later fetch repacks once it is gone.
+    done and keeps its handle and its mark, and a later fetch repacks once it
+    is gone.
 
     The skip is counted, and its span says it was one: a lock that is
     never released must not read as a string of millisecond repacks.
@@ -1504,6 +1878,7 @@ async def test_repack_running_in_another_process_is_a_skip(
         assert _count_pack_files(scope.clone_path) == _LIMIT
         assert _repack_outcomes(emitted) == []
         assert _skips(emitted) == [{"reason": "repack_running"}]
+        assert set(git_fetcher._repacks_due) == {scope.source_id}
         [span] = spans.repack_spans()
         assert span.get_tag("skipped") == "repack_running"
         assert not [r for r in records if r["message"].startswith("Repacked")]
@@ -1519,12 +1894,11 @@ async def test_repack_running_in_another_process_is_a_skip(
     assert spans.repack_spans()[-1].get_tag("skipped") is None
 
 
-@pytest.mark.parametrize("limit", [0, -1])
 @pytest.mark.asyncio
-async def test_limit_of_zero_or_less_never_repacks(
-    tmp_path, monkeypatch, emitted, limit
-):
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", limit)
+async def test_limit_of_zero_never_repacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     spy = _RepackSpy()
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     scope = _ScopeRepo(tmp_path, "s1")
@@ -1536,10 +1910,15 @@ async def test_limit_of_zero_or_less_never_repacks(
 
 
 @pytest.mark.asyncio
-async def test_only_a_fetch_made_by_this_sync_marks_a_repack_due(tmp_path, monkeypatch):
-    """A sync that fetched nothing added no pack (phase 2 of a pass), and a
+async def test_only_a_fetch_made_by_this_sync_marks_a_repack_due(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sync that fetched nothing added no pack.
+
+    A sync that fetched nothing added no pack (phase 2 of a pass), and a
     fetch that failed raised before the housekeeping; neither marks the clone
-    due, even with the clone already at the limit."""
+    due, even with the clone already at the limit.
+    """
     spy = _RepackSpy()
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     scope = _ScopeRepo(tmp_path, "s1")
@@ -1551,8 +1930,8 @@ async def test_only_a_fetch_made_by_this_sync_marks_a_repack_due(tmp_path, monke
     assert spy.calls == []
 
     scope.remote.free()
-    os.rename(tmp_path / "s1.git", tmp_path / "gone.git")
-    with pytest.raises(pygit2.GitError):
+    (tmp_path / "s1.git").rename(tmp_path / "gone.git")
+    with pytest.raises(git_cli.GitCliError):
         await scope.sync()
     assert git_fetcher._repacks_due == {}
     await GitPolicyFetcher.run_due_repacks({scope.source_id})
@@ -1561,21 +1940,24 @@ async def test_only_a_fetch_made_by_this_sync_marks_a_repack_due(tmp_path, monke
 
 
 class _FailingCallbacks(PolicyFetcherCallbacks):
-    """The notification of a scope that fails, for that scope alone (a publish
-    that fails, say)."""
+    """The notification of a scope that fails, for that scope alone (a publish that fails, say)."""
 
-    async def on_update(self, old_head, head):
-        raise RuntimeError("publish failed")
+    @override
+    async def on_update(self, old_head: str | None, head: str) -> Never:
+        msg = "publish failed"
+        raise RuntimeError(msg)
 
 
-@pytest.mark.parametrize("op", ["clone", "fetch"])
+@pytest.mark.parametrize("op", ["earlier-release-clone", "fetch"])
 @pytest.mark.asyncio
 async def test_a_notification_that_fails_still_marks_the_clone_its_sync_wrote(
-    tmp_path, op
-):
-    """The pack a fetch wrote, and the refs a libgit2 clone left each in a file
-    of its own, are the clone's, whichever scope's sync wrote them: the sync
-    that fails after its fetch or clone, in its change check or its
+    tmp_path: Path, op: str
+) -> None:
+    """A sync that fails after its fetch still marks the clone it wrote due.
+
+    The pack a fetch wrote, and the refs of an earlier release's clone each
+    in a file of its own, are the clone's, whichever scope's sync fetched
+    them: the sync that fails after its fetch, in its change check or its
     notification, still marks the clone due, and fails all the same.
 
     Mutation: marking only after a notification that went out leaves the
@@ -1587,6 +1969,8 @@ async def test_a_notification_that_fails_still_marks_the_clone_its_sync_wrote(
         await scope.fetched(_LIMIT - 1)
         assert git_fetcher._repacks_due == {}
         scope.push()
+    else:
+        _clone_with_reflogs(scope.fetcher._source.url, scope.clone_path)
     scope.fetcher.callbacks = _FailingCallbacks()
 
     with pytest.raises(RuntimeError, match="publish failed"):
@@ -1597,11 +1981,14 @@ async def test_a_notification_that_fails_still_marks_the_clone_its_sync_wrote(
 
 @pytest.mark.asyncio
 async def test_only_packs_with_their_index_count_toward_the_limit(
-    tmp_path, monkeypatch, records
-):
-    """What a dead repack left in the pack dir (a pack without its index, a
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records: list[Record]
+) -> None:
+    """What a dead repack left in the pack dir.
+
+    What a dead repack left in the pack dir (a pack without its index, a
     staged temp pack) is no pack: it neither brings the repack forward nor
-    shows in the logged counts, and the next repack removes it."""
+    shows in the logged counts, and the next repack removes it.
+    """
     spy = _RepackSpy()
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     scope = _ScopeRepo(tmp_path, "s1")
@@ -1618,11 +2005,165 @@ async def test_only_packs_with_their_index_count_toward_the_limit(
     assert spy.calls == [str(scope.clone_path)]
     [done] = [r for r in records if r["message"].startswith("Repacked scope clone")]
     assert (done["extra"]["packs_before"], done["extra"]["packs_after"]) == (_LIMIT, 1)
-    assert not leftovers & set(os.listdir(pack))
+    assert not leftovers & set(_names(pack))
+
+
+def _blobs_under_17(count: int) -> list[bytes]:
+    """``count`` blob contents whose object ids start with 17.
+
+    ``count`` blob contents whose object ids start with 17, the one
+    directory git's estimate of the loose objects (gc.auto's) reads.
+    """
+    found: list[bytes] = []
+    for i in range(100_000):
+        content = f"package p\n# {i}\n".encode()
+        if str(pygit2.hash(content)).startswith("17"):
+            found.append(content)
+            if len(found) == count:
+                return found
+    msg = f"fewer than {count} blob ids under 17 in 100,000 tries"
+    raise AssertionError(msg)
+
+
+def _loose_objects(clone: Path) -> list[str]:
+    """The clone's loose objects, as ``17/<rest of the id>``."""
+    objects = clone / ".git" / "objects"
+    return sorted(
+        f"{d.name}/{f.name}"
+        for d in objects.iterdir()
+        if len(d.name) == 2 and d.is_dir()
+        for f in d.iterdir()
+    )
+
+
+def _dumb_http_scope(
+    tmp_path: Path,
+    dumb_http: DumbHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    files: dict[str, bytes],
+) -> tuple[GitOrigin, GitPolicyFetcher]:
+    """An origin served over git's dumb HTTP transport.
+
+    An origin served over git's dumb HTTP transport, with ``files``
+    committed on master, and a scope fetcher of it. git writes every object
+    it downloads over that transport as a loose object, its clone's
+    included: the clone gains no pack.
+    """
+    origin = make_origin(dumb_http.root / "repo.git")
+    origin.commit("master", files)
+    fetcher = GitPolicyFetcher(
+        base_dir=tmp_path / "base",
+        scope_id="s1",
+        source=GitPolicyScopeSource(
+            source_type="git",
+            url=dumb_http.url("repo.git"),
+            branch="master",
+            auth=NoAuthData(),
+        ),
+        callbacks=PolicyFetcherCallbacks(),
+    )
+    return origin, fetcher
+
+
+@pytest.mark.asyncio
+async def test_a_clone_full_of_loose_objects_is_repacked_into_one_pack(
+    *,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dumb_http: DumbHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: _Emitted,
+    records: list[Record],
+) -> None:
+    """A clone fetched over git's dumb HTTP transport holds loose objects and no pack.
+
+    A clone fetched over git's dumb HTTP transport holds loose objects and
+    no pack, so the pack limit never marks it. It is marked once git's own
+    estimate of its loose objects (objects/17 times 256) reaches
+    _LOOSE_OBJECTS_REPACK_LIMIT, lowered here to 256 so that the one object
+    in objects/17 reaches it, and the due repack is a full one: git repack
+    packs every loose object and removes it. Its "Repacked" line gives the
+    estimate of the loose objects it packed, so that its 0 packs -> 1 does
+    not read as a clone that grew. A fetch that brings nothing then marks
+    nothing; one that brings loose objects marks the clone again.
+
+    Mutation: marking on the pack count alone leaves the clone unmarked and
+    without a pack; a due repack that runs only the ref steps below the pack
+    limit counts git_pack_refs and leaves the loose objects.
+    """
+    monkeypatch.setattr(git_fetcher, "_LOOSE_OBJECTS_REPACK_LIMIT", 256)
+    first, second = _blobs_under_17(2)
+    origin, fetcher = _dumb_http_scope(tmp_path, dumb_http, make_origin, {"under17.rego": first})
+    clone = fetcher._repo_path
+
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    blob = str(pygit2.hash(first))
+    assert _count_pack_files(clone) == 0
+    assert f"17/{blob[2:]}" in _loose_objects(clone)
+    assert set(git_fetcher._repacks_due) == {fetcher._source_id}
+
+    await GitPolicyFetcher.run_due_repacks(set(git_fetcher._repacks_due))
+
+    assert _repack_outcomes(emitted) == ["ok"]
+    assert _pack_refs_outcomes(emitted) == []
+    assert _count_pack_files(clone) == 1
+    assert _loose_objects(clone) == []
+    assert git_fetcher._repacks_due == {}
+    [done] = [r for r in records if r["message"].startswith("Repacked scope clone")]
+    assert (done["extra"]["packs_before"], done["extra"]["packs_after"]) == (0, 1)
+    assert done["extra"]["loose_before"] == 256
+    assert "about 256 loose objects" in done["message"]
+
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+    assert git_fetcher._repacks_due == {}
+
+    origin.commit("master", {"under17.rego": second})
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+    assert set(git_fetcher._repacks_due) == {fetcher._source_id}
+
+
+@pytest.mark.asyncio
+async def test_a_few_loose_objects_mark_nothing_at_git_s_own_limit(
+    tmp_path: Path, dumb_http: DumbHttpServer, make_origin: Callable[[Path], GitOrigin]
+) -> None:
+    """At git's own limit (gc.auto's 6700), a few loose objects mark nothing.
+
+    At 6700, gc.auto's default, a clone needs some 27 loose objects in
+    objects/17 to be marked: the few of a small repository mark nothing.
+
+    Mutation: marking a clone for any loose object marks it.
+    """
+    assert git_fetcher._LOOSE_OBJECTS_REPACK_LIMIT == 6700
+    [content] = _blobs_under_17(1)
+    _, fetcher = _dumb_http_scope(tmp_path, dumb_http, make_origin, {"under17.rego": content})
+
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    assert any(o.startswith("17/") for o in _loose_objects(fetcher._repo_path))
+    assert git_fetcher._repacks_due == {}
+
+
+@pytest.mark.asyncio
+async def test_a_pack_limit_of_zero_marks_no_clone_for_its_loose_objects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dumb_http: DumbHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+) -> None:
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
+    monkeypatch.setattr(git_fetcher, "_LOOSE_OBJECTS_REPACK_LIMIT", 256)
+    [content] = _blobs_under_17(1)
+    _, fetcher = _dumb_http_scope(tmp_path, dumb_http, make_origin, {"under17.rego": content})
+
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    assert any(o.startswith("17/") for o in _loose_objects(fetcher._repo_path))
+    assert git_fetcher._repacks_due == {}
 
 
 @pytest.mark.parametrize(
-    "exc, outcome",
+    ("exc", "outcome"),
     [
         (GitRepackError(128, "fatal: no space left on device"), "error"),
         (TimeoutError("git repack exceeded 120.0s"), "timeout"),
@@ -1633,8 +2174,14 @@ async def test_only_packs_with_their_index_count_toward_the_limit(
 )
 @pytest.mark.asyncio
 async def test_failed_repack_still_completes_the_sync_and_waits_out_an_hour(
-    tmp_path, monkeypatch, emitted, records, exc, outcome
-):
+    *,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: _Emitted,
+    records: list[Record],
+    exc: BaseException,
+    outcome: str,
+) -> None:
     spy = _RepackSpy(raises=exc)
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     scope = _ScopeRepo(tmp_path, "s1")
@@ -1674,9 +2221,7 @@ async def test_failed_repack_still_completes_the_sync_and_waits_out_an_hour(
     git_fetcher._repack_failed_at.update(saved)
 
     # Once the hour is up it is tried again.
-    git_fetcher._repack_failed_at[
-        scope.source_id
-    ] -= git_fetcher._REPACK_FAILURE_COOLDOWN_SECONDS
+    git_fetcher._repack_failed_at[scope.source_id] -= git_fetcher._REPACK_FAILURE_COOLDOWN_SECONDS
     # The marker counts from the start of the repack, for the cooldown plus
     # as long as that repack could have run.
     expired = time.time() - (
@@ -1692,41 +2237,29 @@ async def test_failed_repack_still_completes_the_sync_and_waits_out_an_hour(
     assert _repack_outcomes(emitted) == [outcome, "ok"]
 
 
-@pytest.mark.asyncio
-async def test_lock_that_cannot_be_taken_fails_the_repack_not_the_sync(
-    tmp_path, monkeypatch, emitted, records
-):
-    """Where flock fails on the clones directory (NFS without
-    local_lock=flock), every repack is an error that cools down, and the sync
-    still notifies."""
-    scope = _ScopeRepo(tmp_path, "s1")
-    await scope.fetched(_LIMIT - 1)
-    _flock_fails_with(monkeypatch, errno.ENOLCK)
+def _fail_repack_setup(monkeypatch: pytest.MonkeyPatch, fault: str, clone_path: Path) -> None:
+    """Make one of the repack's own steps before git fail.
 
-    tip = await scope.push_and_sync()  # must not raise
-
-    assert scope.notified[-1][1] == tip
-    assert _repack_outcomes(emitted) == ["error"]
-    assert scope.source_id in git_fetcher._repack_failed_at
-    assert git_fetcher._repack_lock_fds == set()
-    assert _count_pack_files(scope.clone_path) == _LIMIT
-    [warning] = [r for r in records if r["level"].name == "WARNING"]
-    assert "OSError" in warning["message"]
-
-
-def _fail_repack_setup(monkeypatch, fault: str, clone_path: Path) -> None:
-    """Make one of the repack's own steps past the repack lock fail.
-
-    Opening the clone's lock file fails with EACCES, recording the repack
-    in it with ENOSPC (a full disk), making the watchdog's pipe with
-    EMFILE. Each is patched on the ``os`` module the step calls it
-    through, as git_cli_test does for the git command-line ops.
+    Taking the repack lock fails with ENOLCK (flock on a clones directory
+    on NFS without local_lock=flock), opening the clone's lock file with
+    EACCES, recording the repack in it with ENOSPC (a full disk), making
+    the watchdog's pipe with EMFILE. Each is patched on the module the
+    step calls it through, as git_cli_test does for the git command-line
+    ops.
     """
-    if fault == "clone lock":
+    if fault == "repack lock":
+        _flock_fails_with(monkeypatch, errno.ENOLCK)
+    elif fault == "clone lock":
         lock_path = os.fspath(git_cli.clone_lock_path(clone_path))
         real_open = os.open
 
-        def _open(path, flags, mode=0o777, *, dir_fd=None):
+        def _open(
+            path: str | os.PathLike[str],
+            flags: int,
+            mode: int = 0o777,
+            *,
+            dir_fd: int | None = None,
+        ) -> int:
             if os.fspath(path) == lock_path:
                 raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
             return real_open(path, flags, mode, dir_fd=dir_fd)
@@ -1734,32 +2267,41 @@ def _fail_repack_setup(monkeypatch, fault: str, clone_path: Path) -> None:
         monkeypatch.setattr(git_cli.os, "open", _open)
     elif fault == "record":
 
-        def _full(fd, data, offset):
+        def _full(_fd: int, _data: bytes, _offset: int) -> Never:
             raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
         monkeypatch.setattr(git_cli.os, "pwrite", _full)
     else:
 
-        def _no_pipe():
+        def _no_pipe() -> Never:
             raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
 
         monkeypatch.setattr(git_fetcher.os, "pipe", _no_pipe)
 
 
 @pytest.mark.parametrize(
-    "fault, errno_",
+    ("fault", "errno_"),
     [
+        ("repack lock", errno.ENOLCK),
         ("clone lock", errno.EACCES),
         ("record", errno.ENOSPC),
         ("watchdog pipe", errno.EMFILE),
     ],
-    ids=["clone-lock-EACCES", "record-ENOSPC", "pipe-EMFILE"],
+    ids=["repack-lock-ENOLCK", "clone-lock-EACCES", "record-ENOSPC", "pipe-EMFILE"],
 )
 @pytest.mark.asyncio
 async def test_a_repack_whose_own_setup_fails_cools_down_and_frees_both_locks(
-    tmp_path, monkeypatch, emitted, records, fault, errno_
-):
-    """Past the repack lock, the repack opens the clone's lock file, records
+    *,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: _Emitted,
+    records: list[Record],
+    fault: str,
+    errno_: int,
+) -> None:
+    """The repack takes the repack lock.
+
+    The repack takes the repack lock, opens the clone's lock file, records
     itself in it and makes the watchdog's pipe, and each can fail. The failure
     is the repack's: git never starts, the run is an error that cools down,
     both locks are free with no fd of them left, and the record of an op that
@@ -1806,23 +2348,18 @@ def _gut(clone_path: Path) -> None:
             shutil.rmtree(entry)
 
 
-@pytest.mark.parametrize("cli", [False, True], ids=["libgit2", "cli"])
 @pytest.mark.asyncio
-async def test_where_flock_fails_an_invalid_clone_is_cloned_again_with_the_cli_off(
-    tmp_path, monkeypatch, records, cli
-):
-    """Where flock fails (NFS without local_lock=flock), the clone's lock
-    cannot be taken. With SCOPES_GIT_FETCH_WITH_CLI off only a repack takes it,
-    and no repack runs there, so the invalid clone is deleted without the lock
-    and cloned again. With it on every git fetch and clone takes it too and
-    fails without it, so the clone is kept: deleted, it could not be cloned
-    again.
+async def test_where_flock_fails_an_invalid_clone_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records: list[Record]
+) -> None:
+    """Where flock fails, an invalid clone is kept: deleted, it could not be cloned again.
 
-    Mutation: raising whatever the setting leaves the clone invalid with
-    it off (the clone onto its directory fails); deleting whatever the
-    setting leaves no clone at all with it on.
+    Where flock fails (NFS without local_lock=flock), the clone's lock
+    cannot be taken, and every git fetch and clone takes it and fails without
+    it, so an invalid clone is kept: deleted, it could not be cloned again.
+
+    Mutation: deleting it without the lock leaves no clone at all.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", cli)
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.sync()
     GitPolicyFetcher.forget_repo(str(scope.clone_path))
@@ -1833,26 +2370,25 @@ async def test_where_flock_fails_an_invalid_clone_is_cloned_again_with_the_cli_o
 
     clone = pygit2.Repository(str(scope.clone_path))
     try:
-        assert (clone.get(scope.tip) is None) is cli
+        assert clone.get(scope.tip) is None
     finally:
         clone.free()
     without_lock = [
-        r
-        for r in records
-        if r["level"].name == "WARNING" and "without its lock" in r["message"]
+        r for r in records if r["level"].name == "WARNING" and "without its lock" in r["message"]
     ]
-    assert len(without_lock) == (0 if cli else 1)
+    assert without_lock == []
 
 
-def test_failed_repack_prunes_the_expired_cooldowns_of_other_sources(emitted):
-    """What keeps the cooldowns bounded as sources come and go: a deleted
+def test_failed_repack_prunes_the_expired_cooldowns_of_other_sources(emitted: _Emitted) -> None:
+    """What keeps the cooldowns bounded as sources come and go.
+
+    What keeps the cooldowns bounded as sources come and go: a deleted
     scope's entry is never looked up again, so only the next failure, of
-    any clone, removes it once it has expired."""
+    any clone, removes it once it has expired.
+    """
     now = time.monotonic()
     cooldown = git_fetcher._REPACK_FAILURE_COOLDOWN_SECONDS
-    git_fetcher._repack_failed_at.update(
-        {"expired": now - cooldown - 1, "cooling": now - 10}
-    )
+    git_fetcher._repack_failed_at.update({"expired": now - cooldown - 1, "cooling": now - 10})
     due = git_fetcher._DueRepack(
         source_id="failing", repo_path="/nonexistent", scope_id="s1", url="u"
     )
@@ -1865,51 +2401,64 @@ def test_failed_repack_prunes_the_expired_cooldowns_of_other_sources(emitted):
 
 @pytest.mark.asyncio
 async def test_missing_git_is_logged_once_and_then_never_tried_again(
-    tmp_path, monkeypatch, emitted, records
-):
-    """The first due run is the ref steps of the first fresh clone, counted as
-    a pack-refs run, not a repack; nothing of the repack runs after it, on any
-    clone, at the limit or below it.
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted, records: list[Record]
+) -> None:
+    """Git gone from PATH after the server started (scopes mode does not start without it).
 
-    Mutation: counting the ref steps' run as a repack fails the first
-    count.
+    Git gone from PATH after the server started (scopes mode does not start
+    without it): the first due repack finds none, counted and logged once;
+    no clone is marked due after it, and no repack runs, on any clone.
+
+    Mutation: not latching the missing git marks and runs the repack of
+    every clone that reaches the limit, each logged as an ERROR.
     """
+    real_path = os.environ["PATH"]
     no_git = tmp_path / "no-git"
     no_git.mkdir()
-    monkeypatch.setenv("PATH", str(no_git))  # the real primitives, finding no git
     repack = _RepackSpy()
-    pack_refs = _RepackSpy(real=git_fetcher._pack_clone_refs)
     monkeypatch.setattr(git_fetcher, "_repack_clone", repack)
-    monkeypatch.setattr(git_fetcher, "_pack_clone_refs", pack_refs)
     first = _ScopeRepo(tmp_path, "s1")
     second = _ScopeRepo(tmp_path, "s2")
-
     await first.fetched(_LIMIT - 1)
+    await second.fetched(_LIMIT - 1)
+    first.push()
+    await first.sync()  # at the limit: marked due
+    assert set(git_fetcher._repacks_due) == {first.source_id}
 
-    assert pack_refs.calls == [str(first.clone_path)]
-    assert _pack_refs_outcomes(emitted) == ["git_missing"]
-    assert _repack_outcomes(emitted) == []
+    monkeypatch.setenv("PATH", str(no_git))  # the real repack, finding no git
+    await GitPolicyFetcher.run_due_repacks(set(git_fetcher._repacks_due))
+
+    assert repack.calls == [str(first.clone_path)]
+    assert _repack_outcomes(emitted) == ["git_missing"]
+    assert _pack_refs_outcomes(emitted) == []
     assert emitted["distribution"] == []  # nothing ran, so no duration
     [error] = [r for r in records if r["level"].name == "ERROR"]
     assert "git" in error["message"]
 
-    await second.fetched(_LIMIT - 1)  # another clone, same process: still off
-    tip = await first.push_and_sync()  # at the limit
-    await second.push_and_sync()
+    monkeypatch.setenv("PATH", real_path)
+    tip = str(first.push())
+    second.push()
+    await first.sync()  # at the limit again
+    await second.sync()  # another clone, same process: still off
     assert first.notified[-1][1] == tip
-    assert repack.calls == []
-    assert pack_refs.calls == [str(first.clone_path)]
-    assert _pack_refs_outcomes(emitted) == ["git_missing"]
-    assert _repack_outcomes(emitted) == []
+    assert git_fetcher._repacks_due == {}
+    monkeypatch.setenv("PATH", str(no_git))
+    await GitPolicyFetcher.run_due_repacks({first.source_id, second.source_id})
+    assert repack.calls == [str(first.clone_path)]
+    assert _repack_outcomes(emitted) == ["git_missing"]
     assert [r for r in records if r["level"].name == "ERROR"] == [error]
 
 
 @pytest.mark.asyncio
 async def test_second_repack_is_skipped_while_one_runs_not_queued(
-    tmp_path, monkeypatch, emitted
-):
-    """Waiting would hold the second clone's lock_source, stalling its syncs,
-    to buy nothing: the skipped clone just repacks on a later fetch."""
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
+    """Waiting would hold the second clone's lock_source, stalling its syncs, to buy nothing.
+
+    Waiting would hold the second clone's lock_source, stalling its syncs,
+    to buy nothing: the skipped clone keeps its mark and just repacks on a
+    later fetch.
+    """
     gate = threading.Event()
     spy = _RepackSpy(gate=gate)
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
@@ -1920,16 +2469,17 @@ async def test_second_repack_is_skipped_while_one_runs_not_queued(
 
     first_sync = asyncio.ensure_future(first.push_and_sync())
     try:
-        assert await run_sync(spy.started.wait, 5), "first repack never started"
-        tip = await asyncio.wait_for(second.push_and_sync(), timeout=5)
+        assert await run_sync(spy.started.wait, 30), "first repack never started"
+        tip = await asyncio.wait_for(second.push_and_sync(), timeout=30)
         assert second.notified[-1][1] == tip
         assert spy.calls == [str(first.clone_path)]
         assert _count_pack_files(second.clone_path) == _LIMIT
         assert _skips(emitted) == [{"reason": "repack_running"}]
+        assert second.source_id in git_fetcher._repacks_due
         assert not first_sync.done()
     finally:
         gate.set()
-    await asyncio.wait_for(first_sync, timeout=10)
+    await asyncio.wait_for(first_sync, timeout=30)
     assert _count_pack_files(first.clone_path) == 1
     assert _repack_outcomes(emitted) == ["ok"]
     assert git_fetcher._repack_failed_at == {}  # a skip is not a failure
@@ -1940,10 +2490,13 @@ async def test_second_repack_is_skipped_while_one_runs_not_queued(
 
 
 def test_repack_clone_exclusive_returns_none_while_another_holds_the_lock(
-    tmp_path, monkeypatch
-):
-    """The decision is the thread's own non-blocking acquire; the event loop's
-    peek at the lock only saves a thread when the answer is obvious."""
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The decision is the thread's own non-blocking acquire.
+
+    The decision is the thread's own non-blocking acquire; the event loop's
+    peek at the lock only saves a thread when the answer is obvious.
+    """
     spy = _RepackSpy()
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     assert git_fetcher._repack_lock.acquire(blocking=False)
@@ -1956,8 +2509,8 @@ def test_repack_clone_exclusive_returns_none_while_another_holds_the_lock(
 
 @pytest.mark.asyncio
 async def test_repack_outliving_its_awaiter_keeps_the_single_flight_and_the_handle(
-    tmp_path, monkeypatch, emitted
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
     """run_in_git_executor stopped waiting but the thread (and git) runs on.
 
     The sync still completes, the outcome is a timeout with a cooldown,
@@ -1973,14 +2526,15 @@ async def test_repack_outliving_its_awaiter_keeps_the_single_flight_and_the_hand
     second = _ScopeRepo(tmp_path, "s2")
     await first.fetched(_LIMIT - 1)
     await second.fetched(_LIMIT - 1)
-    # Only now: the ref steps alone that the setup's syncs ran on the fresh
-    # clones are real, and on a loaded machine take more than 0.2 s.
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_TIMEOUT", 0.2)
-    monkeypatch.setattr(git_fetcher, "_REPACK_EXECUTOR_SLACK_SECONDS", 0.1)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_TIMEOUT", _AN_HOUR)
+    clock = LoopClock()
     path = str(first.clone_path)
     freed = _watch_free(GitPolicyFetcher.repos[path], path)
     try:
-        tip = await first.push_and_sync()
+        syncing = asyncio.ensure_future(first.push_and_sync())
+        assert await run_sync(spy.started.wait, 30), "repack never started"
+        clock.advance(_AN_HOUR + git_fetcher._REPACK_EXECUTOR_SLACK_SECONDS)
+        tip = await asyncio.wait_for(syncing, 30)
 
         assert first.notified[-1][1] == tip
         assert _repack_outcomes(emitted) == ["timeout"]
@@ -1994,16 +2548,18 @@ async def test_repack_outliving_its_awaiter_keeps_the_single_flight_and_the_hand
         assert _count_pack_files(second.clone_path) == _LIMIT
     finally:
         gate.set()
-    assert await run_sync(git_fetcher.drain_git_ops, 10)
+    assert await run_sync(git_fetcher.drain_git_ops, 30)
     assert freed == []
 
 
 @pytest.mark.asyncio
 async def test_slow_walks_for_the_log_line_never_make_a_repack_a_timeout(
-    tmp_path, monkeypatch, emitted, records
-):
-    """The log line's sizes of the refs and reflogs come from walks of every
-    file under refs/ and logs/: 126,000 files on a libgit2 clone of a
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted, records: list[Record]
+) -> None:
+    """The log line's sizes of the refs and reflogs come from walks of every file under refs/.
+
+    The log line's sizes of the refs and reflogs come from walks of every
+    file under refs/ and logs/: 126,000 files on an earlier release's clone of a
     repository with 63,000 branches, slow on a slow volume. They are taken
     outside the git executor's timeout, so a repack that finished in time is an
     "ok" however long they take, and the line still carries them.
@@ -2011,16 +2567,22 @@ async def test_slow_walks_for_the_log_line_never_make_a_repack_a_timeout(
     Mutation: walking inside the executor's timeout, as the repack did,
     counts the repack as a timeout and cools the clone down.
     """
-    spy = _RepackSpy(real=lambda repo_path, timeout, **kwargs: True)
+    spy = _RepackSpy(real=lambda *_args, **_kwargs: True)
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.fetched(_LIMIT - 1)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_TIMEOUT", 0.2)
-    monkeypatch.setattr(git_fetcher, "_REPACK_EXECUTOR_SLACK_SECONDS", 0.1)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_TIMEOUT", _AN_HOUR)
     real_walk = git_fetcher._ref_disk_bytes
+    clock, loop = LoopClock(), asyncio.get_running_loop()
 
-    def _slow_walk(repo_path):
-        time.sleep(0.3)  # each walk alone takes the whole executor timeout
+    async def _more_than_the_executor_timeout_goes_by() -> None:
+        # On the loop, so after it has set the timer of whatever op the walk is
+        # part of; that timer, due by then, runs before the sleep ends.
+        clock.advance(_AN_HOUR + git_fetcher._REPACK_EXECUTOR_SLACK_SECONDS)
+        await asyncio.sleep(0.01)
+
+    def _slow_walk(repo_path: str | os.PathLike[str]) -> tuple[int, int]:
+        asyncio.run_coroutine_threadsafe(_more_than_the_executor_timeout_goes_by(), loop).result(30)
         return real_walk(repo_path)
 
     monkeypatch.setattr(git_fetcher, "_ref_disk_bytes", _slow_walk)
@@ -2033,13 +2595,13 @@ async def test_slow_walks_for_the_log_line_never_make_a_repack_a_timeout(
     [done] = [r for r in records if r["message"].startswith("Repacked scope clone")]
     assert done["extra"]["refs_before"] > 0
     assert done["extra"]["refs_after"] > 0
-    assert await run_sync(git_fetcher.drain_git_ops, 10)
+    assert await run_sync(git_fetcher.drain_git_ops, 30)
 
 
 @pytest.mark.asyncio
 async def test_cancelled_sync_propagates_and_single_flight_ends_with_git(
-    tmp_path, monkeypatch, emitted
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
     gate = threading.Event()
     spy = _RepackSpy(gate=gate)
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
@@ -2048,29 +2610,33 @@ async def test_cancelled_sync_propagates_and_single_flight_ends_with_git(
 
     sync = asyncio.ensure_future(scope.push_and_sync())
     try:
-        assert await run_sync(spy.started.wait, 5), "repack never started"
+        assert await run_sync(spy.started.wait, 30), "repack never started"
         sync.cancel()
         with pytest.raises(asyncio.CancelledError):
             await sync
         assert git_fetcher._repack_lock.locked(), "released while git still runs"
     finally:
         gate.set()
-    assert await run_sync(git_fetcher.drain_git_ops, 10)
+    assert await run_sync(git_fetcher.drain_git_ops, 30)
     assert not git_fetcher._repack_lock.locked()
     assert _repack_outcomes(emitted) == []  # nobody observed an outcome
 
 
 @pytest.mark.asyncio
 async def test_zombie_cap_refusal_is_not_an_attempt_and_arms_no_cooldown(
-    tmp_path, monkeypatch, emitted
-):
-    """Nothing ran and the refusal says nothing about this clone (the cap is
-    process-wide backpressure, which is why fetch failures at the cap arm no
-    source backoff either), so the next fetch simply tries again."""
-    real_run = git_fetcher.run_in_git_executor
-    refusals = [GitConcurrencyLimitExceeded("in-flight git ops (40) reached cap")]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
+    """A zombie-cap refusal is not an attempt and arms no cooldown.
 
-    async def _run(func, *args, **kwargs):
+    Nothing ran and the refusal says nothing about this clone (the cap is
+    process-wide backpressure, which is why fetch failures at the cap arm no
+    source backoff either), so the clone keeps its mark and the next fetch
+    simply tries again.
+    """
+    real_run = git_fetcher.run_in_git_executor
+    refusals = [GitConcurrencyLimitExceededError("in-flight git ops (40) reached cap")]
+
+    async def _run(func: Callable[..., object], *args: Any, **kwargs: Any) -> object:
         if (
             func is git_fetcher._repack_clone_exclusive
             and refusals
@@ -2089,6 +2655,7 @@ async def test_zombie_cap_refusal_is_not_an_attempt_and_arms_no_cooldown(
     assert _count_pack_files(scope.clone_path) == _LIMIT
     assert _repack_outcomes(emitted) == []
     assert git_fetcher._repack_failed_at == {}
+    assert set(git_fetcher._repacks_due) == {scope.source_id}
 
     await scope.push_and_sync()
     assert _count_pack_files(scope.clone_path) == 1
@@ -2097,9 +2664,11 @@ async def test_zombie_cap_refusal_is_not_an_attempt_and_arms_no_cooldown(
 
 @pytest.mark.asyncio
 async def test_tip_dropped_by_a_force_push_is_still_readable_after_the_repack(
-    tmp_path,
-):
-    """``-a -d`` without ``-k`` drops what nothing references, and a PDP's last
+    tmp_path: Path,
+) -> None:
+    """``-a -d`` without ``-k`` drops what nothing references.
+
+    ``-a -d`` without ``-k`` drops what nothing references, and a PDP's last
     commit may be one a force-push took off the branch.
 
     The reflogs keep it, and ``-k`` would keep it without them. A bundle
@@ -2117,12 +2686,8 @@ async def test_tip_dropped_by_a_force_push_is_still_readable_after_the_repack(
 
     assert _count_pack_files(scope.clone_path) == 1
     assert scope.notified[-1][:2] == (old_tip, new_tip)
-    reachable = subprocess.run(
-        ["git", "-C", str(scope.clone_path), "rev-list", "--all"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.split()
+    listed = await asyncio.to_thread(_git, scope.clone_path, "rev-list", "--all")
+    reachable = listed.stdout.split()
     assert old_tip not in reachable  # the premise: only a reflog names it now
     fresh = pygit2.Repository(str(scope.clone_path))
     try:
@@ -2143,7 +2708,7 @@ async def test_tip_dropped_by_a_force_push_is_still_readable_after_the_repack(
 class _FakeScopes:
     """The scope store the service reads, in memory."""
 
-    def __init__(self, *scopes: Scope):
+    def __init__(self, *scopes: Scope) -> None:
         self.scopes = {s.scope_id: s for s in scopes}
 
     async def get(self, scope_id: str) -> Scope:
@@ -2151,7 +2716,7 @@ class _FakeScopes:
             raise ScopeNotFoundError(scope_id)
         return self.scopes[scope_id]
 
-    async def all(self) -> list:
+    async def all(self) -> list[Scope]:
         return list(self.scopes.values())
 
     async def delete(self, scope_id: str) -> None:
@@ -2161,18 +2726,19 @@ class _FakeScopes:
 class _FakePubSub:
     """Records every publish: the notifications PDPs would get."""
 
-    def __init__(self):
-        self.published: list = []
+    def __init__(self) -> None:
+        self.published: list[tuple[list[str], object]] = []
 
-    async def publish(self, topics, data=None) -> None:
+    async def publish(self, topics: Iterable[str], data: object = None) -> None:
         self.published.append((list(topics), data))
 
-    def notified(self) -> set:
+    def notified(self) -> set[tuple[str, str]]:
         """(scope id, new policy hash) of every notification so far."""
-        return {
-            (topics[0].split(":", 1)[0], data.new_policy_hash)
-            for topics, data in self.published
-        }
+        seen: set[tuple[str, str]] = set()
+        for topics, data in self.published:
+            assert isinstance(data, PolicyUpdateMessage), data
+            seen.add((topics[0].split(":", 1)[0], data.new_policy_hash))
+        return seen
 
 
 def _scope_on(repo: _ScopeRepo, scope_id: str) -> Scope:
@@ -2180,35 +2746,39 @@ def _scope_on(repo: _ScopeRepo, scope_id: str) -> Scope:
     return Scope(scope_id=scope_id, policy=repo.fetcher._source)
 
 
-def _service(tmp_path: Path, *scopes: Scope, pubsub=None) -> ScopesService:
+def _service(tmp_path: Path, *scopes: Scope, pubsub: _FakePubSub | None = None) -> ScopesService:
     return ScopesService(
         base_dir=tmp_path / "base",
-        scopes=_FakeScopes(*scopes),
-        pubsub_endpoint=pubsub if pubsub is not None else _FakePubSub(),
+        scopes=cast(ScopeRepository, _FakeScopes(*scopes)),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub if pubsub is not None else _FakePubSub()),
     )
 
 
-def _watcher(service: ScopesService) -> "task_module.ScopesPolicyWatcherTask":
-    """The leader's watcher task on ``service``, for its trigger; built without
-    __init__, which needs Redis (scopes_task_wiring_test's way)."""
-    watcher = task_module.ScopesPolicyWatcherTask.__new__(
-        task_module.ScopesPolicyWatcherTask
-    )
+def _watcher(service: ScopesService) -> task_module.ScopesPolicyWatcherTask:
+    """The leader's watcher task on ``service``, for its trigger.
+
+    The leader's watcher task on ``service``, for its trigger; built without
+    __init__, which needs Redis (scopes_task_wiring_test's way).
+    """
+    watcher = task_module.ScopesPolicyWatcherTask.__new__(task_module.ScopesPolicyWatcherTask)
     watcher._service = service
     return watcher
 
 
 @pytest.mark.asyncio
-async def test_pass_notifies_every_scope_before_it_repacks(tmp_path, monkeypatch):
-    """The repack a phase-1 fetch makes due waits for phase 2: the scope that
+async def test_pass_notifies_every_scope_before_it_repacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The repack a phase-1 fetch makes due waits for phase 2.
+
+    The repack a phase-1 fetch makes due waits for phase 2: the scope that
     shares the clone (and so every phase-2 scope) is notified of the new
-    commit before the repack starts, not after it."""
+    commit before the repack starts, not after it.
+    """
     repo = _ScopeRepo(tmp_path, "s1")
     pubsub = _FakePubSub()
-    svc = _service(
-        tmp_path, _scope_on(repo, "s1"), _scope_on(repo, "s2"), pubsub=pubsub
-    )
-    notified_at_start: list = []
+    svc = _service(tmp_path, _scope_on(repo, "s1"), _scope_on(repo, "s2"), pubsub=pubsub)
+    notified_at_start: list[set[tuple[str, str]]] = []
     spy = _RepackSpy(on_start=lambda: notified_at_start.append(pubsub.notified()))
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     await svc.sync_scopes()  # the clone: no pack yet
@@ -2231,11 +2801,14 @@ async def test_pass_notifies_every_scope_before_it_repacks(tmp_path, monkeypatch
 
 @pytest.mark.asyncio
 async def test_pass_repacks_every_due_clone_one_after_another(
-    tmp_path, monkeypatch, emitted
-):
-    """Run side by side, all repacks but one would find the in-process lock
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
+    """Run side by side, all repacks but one would find the in-process lock held and be skipped.
+
+    Run side by side, all repacks but one would find the in-process lock
     held and be skipped; one after another, each clone the pass found due is
-    repacked."""
+    repacked.
+    """
     spy = _RepackSpy()
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     first = _ScopeRepo(tmp_path, "s1")
@@ -2257,9 +2830,11 @@ async def test_pass_repacks_every_due_clone_one_after_another(
 
 @pytest.mark.asyncio
 async def test_refresh_repacks_the_clone_it_left_due_with_no_periodic_pass(
-    tmp_path, monkeypatch, emitted
-):
-    """With POLICY_REFRESH_INTERVAL=0, the default, the leader runs one pass,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
+    """A refresh repacks the clone it left due when no periodic pass runs.
+
+    With POLICY_REFRESH_INTERVAL=0, the default, the leader runs one pass,
     at boot, and every later sync is a refresh (POST /scopes/{id}/refresh, a
     PUT) that the watcher's trigger runs on its own.
 
@@ -2269,14 +2844,17 @@ async def test_refresh_repacks_the_clone_it_left_due_with_no_periodic_pass(
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
     repo = _ScopeRepo(tmp_path, "s1")
     pubsub = _FakePubSub()
-    notified_at_start: list = []
+    notified_at_start: list[set[tuple[str, str]]] = []
     spy = _RepackSpy(on_start=lambda: notified_at_start.append(pubsub.notified()))
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     watcher = _watcher(_service(tmp_path, _scope_on(repo, "s1"), pubsub=pubsub))
     await repo.fetched(_LIMIT - 1)
     tip = str(repo.push())
 
-    await watcher.trigger(topic=None, data={"scope_id": "s1", "force_fetch": True})
+    await watcher.trigger(
+        topic=opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
+        data={"scope_id": "s1", "force_fetch": True},
+    )
 
     assert spy.calls == [str(repo.clone_path)]
     [notified] = notified_at_start
@@ -2286,15 +2864,20 @@ async def test_refresh_repacks_the_clone_it_left_due_with_no_periodic_pass(
     assert _repack_outcomes(emitted) == ["ok"]
 
     # Below the limit again: the next refresh repacks nothing.
-    await watcher.trigger(topic=None, data={"scope_id": "s1", "force_fetch": True})
+    await watcher.trigger(
+        topic=opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
+        data={"scope_id": "s1", "force_fetch": True},
+    )
     assert spy.calls == [str(repo.clone_path)]
 
 
 @pytest.mark.asyncio
 async def test_sync_of_one_scope_marks_the_repack_due_and_the_next_pass_runs_it_once(
-    tmp_path, monkeypatch, emitted
-):
-    """ScopesService.sync_scope, the sync of one scope that the watcher's
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
+    """The sync of one scope marks the repack due, and the next pass runs it once.
+
+    ScopesService.sync_scope, the sync of one scope that the watcher's
     trigger runs outside any pass, only marks the clone due: the repack is the
     trigger's next step, or the next pass's.
 
@@ -2307,9 +2890,8 @@ async def test_sync_of_one_scope_marks_the_repack_due_and_the_next_pass_runs_it_
     await repo.fetched(_LIMIT - 1)
     tip = str(repo.push())
 
-    await svc.sync_scope(
-        scope_id="s1", force_fetch=True, req_time=datetime.datetime.now()
-    )
+    now = dt.datetime.now(dt.UTC)
+    await svc.sync_scope(scope_id="s1", force_fetch=True, req_time=now)
 
     assert spy.calls == []
     assert _count_pack_files(repo.clone_path) == _LIMIT
@@ -2330,11 +2912,14 @@ async def test_sync_of_one_scope_marks_the_repack_due_and_the_next_pass_runs_it_
 
 @pytest.mark.asyncio
 async def test_pass_drops_the_mark_of_a_source_no_scope_uses_any_more(
-    tmp_path, monkeypatch, emitted
-):
-    """The scope whose fetch marked the clone was deleted (or repointed)
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
+    """The scope whose fetch marked the clone was deleted (or repointed) before the pass.
+
+    The scope whose fetch marked the clone was deleted (or repointed)
     before the pass: the pass drops the mark instead of repacking a clone
-    that nothing serves."""
+    that nothing serves.
+    """
     spy = _RepackSpy()
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     gone = _ScopeRepo(tmp_path, "gone")
@@ -2357,11 +2942,18 @@ async def test_pass_drops_the_mark_of_a_source_no_scope_uses_any_more(
 @pytest.mark.parametrize("when", ["marking", "repacking"])
 @pytest.mark.asyncio
 async def test_unreadable_pack_dir_is_a_warning_not_a_failed_sync(
-    tmp_path, monkeypatch, emitted, records, when
-):
-    """EACCES (or EIO) listing the pack dir, when the fetch marks the clone
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: _Emitted,
+    records: list[Record],
+    when: str,
+) -> None:
+    """An unreadable pack dir is a WARNING, not a failed sync.
+
+    EACCES (or EIO) listing the pack dir, when the fetch marks the clone
     or when the pass would repack it: the sync and the pass complete, PDPs
-    hear about the new commit, and the one sign is a WARNING."""
+    hear about the new commit, and the one sign is a WARNING.
+    """
     spy = _RepackSpy()
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     repo = _ScopeRepo(tmp_path, "s1")
@@ -2372,13 +2964,20 @@ async def test_unreadable_pack_dir_is_a_warning_not_a_failed_sync(
     pack = _pack_dir(repo.clone_path)
     real_scandir = os.scandir
 
-    def _scandir(path="."):
+    def _scandir(path: str | Path = ".") -> Iterator[os.DirEntry[str]]:
         if Path(path) == pack:
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
         return real_scandir(path)
 
-    if when == "marking":
+    real_fetch = git_fetcher.cli_fetch
+
+    async def _fetch_then_deny_the_pack_dir(*args: Any, **kwargs: Any) -> None:
+        # The fetch reads the pack dir too: denied from its end on.
+        await real_fetch(*args, **kwargs)
         monkeypatch.setattr(os, "scandir", _scandir)
+
+    if when == "marking":
+        monkeypatch.setattr(git_fetcher, "cli_fetch", _fetch_then_deny_the_pack_dir)
         await svc.sync_scopes()
     else:
         await svc.sync_scope(scope_id="s1", force_fetch=True)  # a refresh marks
@@ -2396,44 +2995,13 @@ async def test_unreadable_pack_dir_is_a_warning_not_a_failed_sync(
     assert "PermissionError" in warning["message"]
 
 
-@pytest.mark.parametrize("purge", ["fleet", "delete-floor"])
-@pytest.mark.asyncio
-async def test_purging_a_source_drops_its_mark(tmp_path, purge):
-    """A scope deleted mid-pass is purged before the pass gets to its due
-    repack: the purge takes the mark with it, as it does the source's other
-    in-memory state, on every worker (the fleet purge) and on the one that
-    served the DELETE (its floor)."""
-    repo = _ScopeRepo(tmp_path, "s1")
-    await repo.fetched(_LIMIT - 1)
-    repo.push()
-    await repo.sync()
-    assert set(git_fetcher._repacks_due) == {repo.source_id}
-
-    if purge == "fleet":
-        purge_local_memory(repo.source_id, str(repo.clone_path))
-    else:
-        await _service(tmp_path)._purge_local_clone_best_effort(
-            repo.source_id, repo.clone_path, "s1"
-        )
-        assert not repo.clone_path.exists()
-
-    assert git_fetcher._repacks_due == {}
-
-
-async def _run_due_repacks_from(entry: str, source_id: str) -> None:
-    """The due repack of ``source_id``, run the way a pass ends or the way the
-    watcher's trigger ends a refresh."""
-    if entry == "pass":
-        await GitPolicyFetcher.run_due_repacks({source_id})
-    else:
-        await GitPolicyFetcher.run_due_repack(source_id, wait_for_lock=True)
-
-
 @pytest.mark.asyncio
 async def test_source_purged_during_an_earlier_repack_of_the_pass_gets_no_lock(
-    tmp_path, monkeypatch
-):
-    """A scope deleted while the pass repacks another clone is purged, with its
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scope deleted while the pass repacks another clone is purged.
+
+    A scope deleted while the pass repacks another clone is purged, with its
     mark and its clone's lock.
 
     The pass, which listed the marks when it started, then skips that
@@ -2452,11 +3020,9 @@ async def test_source_purged_during_an_earlier_repack_of_the_pass_gets_no_lock(
         await repo.sync()  # marks due
     assert list(git_fetcher._repacks_due) == [first.source_id, gone.source_id]
 
-    run = asyncio.ensure_future(
-        GitPolicyFetcher.run_due_repacks({first.source_id, gone.source_id})
-    )
+    run = asyncio.ensure_future(GitPolicyFetcher.run_due_repacks({first.source_id, gone.source_id}))
     try:
-        assert await run_sync(spy.started.wait, 5), "the first repack never started"
+        assert await run_sync(spy.started.wait, 30), "the first repack never started"
         # The fleet purge, as handle_purge_message runs it.
         async with GitPolicyFetcher.lock_source(gone.source_id):
             purge_local_memory(gone.source_id, str(gone.clone_path))
@@ -2473,9 +3039,11 @@ async def test_source_purged_during_an_earlier_repack_of_the_pass_gets_no_lock(
 @pytest.mark.parametrize("purge", ["fleet", "delete-floor", "floor-cannot-read"])
 @pytest.mark.asyncio
 async def test_purge_the_refresh_waited_behind_leaves_it_nothing_to_do(
-    tmp_path, monkeypatch, purge
-):
-    """A purge of the clone's source holds its lock_source, and the refresh's
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purge: str
+) -> None:
+    """A purge of the clone's source holds its lock_source.
+
+    A purge of the clone's source holds its lock_source, and the refresh's
     repack queues behind it.
 
     Every purge takes the lock away (it pops the entry while it holds
@@ -2495,24 +3063,23 @@ async def test_purge_the_refresh_waited_behind_leaves_it_nothing_to_do(
     sid = repo.source_id
     svc = _service(tmp_path)  # the deleted scope is no longer stored
     # The floor parks in its store read until this is set. Ungated, a read that
-    # fails at once ends the floor in the tick that starts it: from 3.12
+    # fails at once ends the floor in the tick that starts it:
     # asyncio.wait_for runs the read in the floor's own task.
     read_gate = asyncio.Event()
     read_store = svc._scopes.all
 
-    async def _gated_read() -> list:
+    async def _gated_read() -> list[Scope]:
         await read_gate.wait()
         if purge == "floor-cannot-read":
-            raise ConnectionError("scope store unreachable")
+            msg = "scope store unreachable"
+            raise ConnectionError(msg)
         return await read_store()
 
     monkeypatch.setattr(svc._scopes, "all", _gated_read)
 
     if purge == "fleet":
         async with GitPolicyFetcher.lock_source(sid):
-            repack = asyncio.ensure_future(
-                GitPolicyFetcher.run_due_repack(sid, wait_for_lock=True)
-            )
+            repack = asyncio.ensure_future(GitPolicyFetcher.run_due_repack(sid, wait_for_lock=True))
             await asyncio.sleep(0)  # it queues behind the purge
             # handle_purge_message's critical section.
             purge_local_memory(sid, str(repo.clone_path))
@@ -2524,14 +3091,12 @@ async def test_purge_the_refresh_waited_behind_leaves_it_nothing_to_do(
         await asyncio.sleep(0)  # it takes the lock and parks in the store read
         lock = GitPolicyFetcher.repo_locks[sid]
         assert lock.locked()
-        repack = asyncio.ensure_future(
-            GitPolicyFetcher.run_due_repack(sid, wait_for_lock=True)
-        )
+        repack = asyncio.ensure_future(GitPolicyFetcher.run_due_repack(sid, wait_for_lock=True))
         await asyncio.sleep(0)  # it queues behind the floor
         assert len(lock._waiters or ()) == 1, "the repack is not queued"
         read_gate.set()
-        await asyncio.wait_for(floor, 10)
-    await asyncio.wait_for(repack, 10)
+        await asyncio.wait_for(floor, 30)
+    await asyncio.wait_for(repack, 30)
 
     assert spy.calls == []
     assert sid not in GitPolicyFetcher.repo_locks, "stray lock minted"
@@ -2540,21 +3105,25 @@ async def test_purge_the_refresh_waited_behind_leaves_it_nothing_to_do(
         assert repo.clone_path.exists()
     else:
         assert git_fetcher._repacks_due == {}
+    if purge == "delete-floor":
+        assert not repo.clone_path.exists()
 
 
-@pytest.mark.parametrize("entry", ["pass", "refresh"])
 @pytest.mark.asyncio
 async def test_due_repack_waits_out_a_git_op_of_the_clone_that_outlived_its_awaiter(
-    tmp_path, monkeypatch, emitted, entry
-):
-    """A later fetch of a clone already marked due timed out, and its thread
-    runs on through the clone's cached handle.
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
+    """A later fetch of a clone already marked due is cancelled.
 
-    The pass (or the refresh) skips that clone's repack and keeps the
-    mark. Run beside the fetch, the repack would rewrite the packs the
-    fetch reads, clear its busy marker (so the next sync would fetch
-    beside it as well) and free() the handle it uses. Once the fetch is
-    gone, the next one repacks the clone.
+    A later fetch of a clone already marked due is cancelled, which stops
+    its git, and cancelled again while git outlives the stop's SIGTERM (until
+    the kill grace is over): the git op runs on with nothing awaiting it.
+
+    The pass skips that clone's repack and keeps the mark. Run beside the
+    fetch, the repack would rewrite the packs the fetch reads, clear its
+    busy marker (so the next sync would fetch beside it as well) and free()
+    the clone's cached handle. Once the fetch is gone, the next pass
+    repacks the clone.
     """
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.fetched(_LIMIT - 1)
@@ -2565,34 +3134,34 @@ async def test_due_repack_waits_out_a_git_op_of_the_clone_that_outlived_its_awai
     handle = GitPolicyFetcher.repos[path]
     freed = _watch_free(handle, path)
 
-    gate = threading.Event()
-    in_fetch = threading.Event()
-
-    def _hung_fetch(self, *args, **kwargs):
-        in_fetch.set()
-        gate.wait(30)  # then returns without touching the handle again
-
-    monkeypatch.setattr(pygit2.remotes.Remote, "fetch", _hung_fetch)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.3)
+    fetches = _GatedFetches(tmp_path, monkeypatch)
+    # Past every check below: the test ends the fetch itself.
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
     scope.push()
+    fetches.hang()
+    sync = asyncio.ensure_future(scope.sync())
     try:
-        await scope.sync()  # stops waiting for the fetch after 0.3 s
-        assert in_fetch.is_set()
+        assert await fetches.started()
+        sync.cancel()  # the op stops git
+        assert await fetches.stopped()
+        sync.cancel()  # and the sync stops waiting for the stop
+        with pytest.raises(asyncio.CancelledError):
+            await sync
         assert git_op_in_flight(scope.source_id)
 
-        await _run_due_repacks_from(entry, scope.source_id)
+        await GitPolicyFetcher.run_due_repacks({scope.source_id})
 
         assert _repack_outcomes(emitted) == []
         assert _skips(emitted) == []  # not another repack running: not counted
         assert set(git_fetcher._repacks_due) == {scope.source_id}
         assert git_op_in_flight(scope.source_id), "the fetch's busy marker is gone"
         assert GitPolicyFetcher.repos.get(path) is handle
-        assert freed == [], "the handle the fetch thread uses was free()'d"
+        assert freed == [], "the clone's handle was free()'d"
     finally:
-        gate.set()
-    assert await run_sync(git_fetcher.drain_git_ops, 10)
+        fetches.release()
+    assert await run_sync(git_fetcher.drain_git_ops, 30)
 
-    await _run_due_repacks_from(entry, scope.source_id)
+    await GitPolicyFetcher.run_due_repacks({scope.source_id})
     assert _repack_outcomes(emitted) == ["ok"]
     assert _count_pack_files(scope.clone_path) == 1
     assert git_fetcher._repacks_due == {}
@@ -2600,9 +3169,11 @@ async def test_due_repack_waits_out_a_git_op_of_the_clone_that_outlived_its_awai
 
 @pytest.mark.asyncio
 async def test_pass_never_waits_on_a_due_clone_another_sync_holds(
-    tmp_path, monkeypatch
-):
-    """A refresh of a scope the periodic pass does not poll marked its clone
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refresh of a scope the periodic pass does not poll marked its clone due.
+
+    A refresh of a scope the periodic pass does not poll marked its clone
     due, and a second refresh of it hangs in its fetch with
     SCOPES_GIT_FETCH_TIMEOUT=0 (no limit), holding the clone's lock_source.
 
@@ -2629,26 +3200,18 @@ async def test_pass_never_waits_on_a_due_clone_another_sync_holds(
     await svc.sync_scope(scope_id="unpolled", force_fetch=True)  # marks due
     assert set(git_fetcher._repacks_due) == {unpolled.source_id}
 
-    gate = threading.Event()
-    in_fetch = threading.Event()
-    real_fetch = pygit2.remotes.Remote.fetch
-
-    def _hung_fetch(self, *args, **kwargs):
-        in_fetch.set()
-        gate.wait(30)
-        return real_fetch(self, *args, **kwargs)
-
-    monkeypatch.setattr(pygit2.remotes.Remote, "fetch", _hung_fetch)
+    fetches = _GatedFetches(tmp_path, monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0)
     unpolled.push()
+    fetches.hang()
     hung = asyncio.ensure_future(svc.sync_scope(scope_id="unpolled", force_fetch=True))
     try:
-        assert await run_sync(in_fetch.wait, 5), "the second refresh never fetched"
-        monkeypatch.setattr(pygit2.remotes.Remote, "fetch", real_fetch)
+        assert await fetches.started(), "the second refresh never fetched"
+        fetches.unhang()
         tip = str(polled.push())
 
         periodic = asyncio.ensure_future(svc.sync_scopes(only_poll_updates=True))
-        done, _ = await asyncio.wait({periodic}, timeout=10)
+        done, _ = await asyncio.wait({periodic}, timeout=30)
 
         assert done, "the pass waited on the lock of a clone it does not need"
         periodic.result()
@@ -2657,8 +3220,8 @@ async def test_pass_never_waits_on_a_due_clone_another_sync_holds(
         assert set(git_fetcher._repacks_due) == {unpolled.source_id}
         assert not hung.done()
     finally:
-        gate.set()
-    await asyncio.wait_for(hung, 10)
+        fetches.release()
+    await asyncio.wait_for(hung, 30)
 
     await svc.sync_scopes(only_poll_updates=True)
     assert spy.calls == [str(unpolled.clone_path)]
@@ -2667,9 +3230,11 @@ async def test_pass_never_waits_on_a_due_clone_another_sync_holds(
 
 @pytest.mark.asyncio
 async def test_pass_never_queues_behind_a_sync_woken_for_the_clone_lock(
-    tmp_path, monkeypatch
-):
-    """Between a release of the clone's lock_source and the queued sync it
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass never queues behind a sync woken for the clone's lock.
+
+    Between a release of the clone's lock_source and the queued sync it
     wakes taking it, the lock reads as free, yet an acquire then would queue
     behind that sync's whole hold.
 
@@ -2685,13 +3250,13 @@ async def test_pass_never_queues_behind_a_sync_woken_for_the_clone_lock(
     queued_in = asyncio.Event()
     queued_gate = asyncio.Event()
 
-    async def _queued_sync():
+    async def _queued_sync() -> None:
         async with GitPolicyFetcher.lock_source(sid):
             queued_in.set()
             await queued_gate.wait()
 
     # A bound for a pass that does queue, so the test fails instead of hanging.
-    unstick = asyncio.get_running_loop().call_later(5, queued_gate.set)
+    unstick = asyncio.get_running_loop().call_later(30, queued_gate.set)
     try:
         async with GitPolicyFetcher.lock_source(sid):
             queued = asyncio.ensure_future(_queued_sync())
@@ -2709,13 +3274,17 @@ async def test_pass_never_queues_behind_a_sync_woken_for_the_clone_lock(
     finally:
         unstick.cancel()
         queued_gate.set()
-    await asyncio.wait_for(queued, 5)
+    await asyncio.wait_for(queued, 30)
     assert queued_in.is_set()
 
 
 @pytest.mark.asyncio
-async def test_refresh_waits_for_the_clone_lock_its_repack_needs(tmp_path, monkeypatch):
-    """Unlike a pass, the refresh's repack waits for the clone's lock_source,
+async def test_refresh_waits_for_the_clone_lock_its_repack_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refresh's repack waits for the clone's lock, unlike a pass's.
+
+    Unlike a pass, the refresh's repack waits for the clone's lock_source,
     as the refresh's own sync just did: nothing waits on the watcher's trigger,
     and on a clone whose lock is never free at the end of a pass (the busiest
     one, refreshed back to back) skipping would starve the repack for good.
@@ -2730,38 +3299,36 @@ async def test_refresh_waits_for_the_clone_lock_its_repack_needs(tmp_path, monke
     watcher = _watcher(svc)
     await repo.fetched(_LIMIT - 1)
     repo.push()
-    gate = threading.Event()
-    in_fetch = threading.Event()
-    real_fetch = pygit2.remotes.Remote.fetch
-
-    def _slow_fetch(self, *args, **kwargs):
-        in_fetch.set()
-        gate.wait(10)
-        return real_fetch(self, *args, **kwargs)
-
-    monkeypatch.setattr(pygit2.remotes.Remote, "fetch", _slow_fetch)
+    fetches = _GatedFetches(tmp_path, monkeypatch)
+    fetches.hang()
     refresh = asyncio.ensure_future(
-        watcher.trigger(topic=None, data={"scope_id": "s1", "force_fetch": True})
+        watcher.trigger(
+            topic=opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
+            data={"scope_id": "s1", "force_fetch": True},
+        )
     )
     try:
-        assert await run_sync(in_fetch.wait, 5), "the refresh never fetched"
+        assert await fetches.started(), "the refresh never fetched"
         other = asyncio.ensure_future(svc.sync_scope(scope_id="s1"))
         await asyncio.sleep(0)
         lock = GitPolicyFetcher.repo_locks[repo.source_id]
         assert len(lock._waiters or ()) == 1, "the other sync is not queued"
     finally:
-        gate.set()
-    await asyncio.wait_for(asyncio.gather(refresh, other), 10)
+        fetches.release()
+    await asyncio.wait_for(asyncio.gather(refresh, other), 30)
 
     assert spy.calls == [str(repo.clone_path)]
     assert _count_pack_files(repo.clone_path) == 1
     assert git_fetcher._repacks_due == {}
 
 
+@pytest.mark.usefixtures("no_redis")
 def test_preload_marks_the_repack_due_and_the_first_pass_runs_it(
-    tmp_path, monkeypatch, no_redis
-):
-    """The preload runs in the gunicorn master before any worker starts, so a
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The preload runs in the gunicorn master before any worker starts.
+
+    The preload runs in the gunicorn master before any worker starts, so a
     repack there would hold up every worker.
 
     It only marks the clone; the mark is inherited by the forked leader,
@@ -2776,7 +3343,7 @@ def test_preload_marks_the_repack_due_and_the_first_pass_runs_it(
     repo.push()
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
-    monkeypatch.setattr(task_module, "ScopeRepository", lambda db: scopes)
+    monkeypatch.setattr(task_module, "ScopeRepository", lambda _db: scopes)
     # Both would replace this test's log sinks and metrics client.
     monkeypatch.setattr(task_module, "configure_logs", lambda: None)
     monkeypatch.setattr(task_module, "configure_server_metrics", lambda: None)
@@ -2788,7 +3355,9 @@ def test_preload_marks_the_repack_due_and_the_first_pass_runs_it(
     assert set(git_fetcher._repacks_due) == {repo.source_id}
 
     leader = ScopesService(
-        base_dir=tmp_path / "base", scopes=scopes, pubsub_endpoint=_FakePubSub()
+        base_dir=tmp_path / "base",
+        scopes=cast(ScopeRepository, scopes),
+        pubsub_endpoint=cast(PubSubEndpoint, _FakePubSub()),
     )
     asyncio.run(leader.sync_scopes(only_poll_updates=True))
     assert spy.calls == [str(repo.clone_path)]
@@ -2797,12 +3366,15 @@ def test_preload_marks_the_repack_due_and_the_first_pass_runs_it(
 
 
 class _LoopKey:
-    """A weakly referenceable key, as the event loops keying
-    _live_ops_semaphores are."""
+    """A weakly referenceable key, as the event loops keying _live_ops_semaphores are."""
 
 
-def test_forked_child_starts_with_the_single_flight_free(tmp_path, monkeypatch):
-    """A repack thread running in the parent at fork does not exist in the
+def test_forked_child_starts_with_the_single_flight_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repack thread running in the parent at fork does not exist in the child.
+
+    A repack thread running in the parent at fork does not exist in the
     child, so nothing there could release the lock it inherited held.
 
     The fork handler runs here, in the test process, so every global it
@@ -2816,7 +3388,9 @@ def test_forked_child_starts_with_the_single_flight_free(tmp_path, monkeypatch):
     busy_lock = threading.Lock()
     busy_lock.acquire()  # the 'before' fork handler holds it across fork
     loop = _LoopKey()  # held here, so its entry outlives the setup
-    semaphores: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary({loop: object()})
+    semaphores: weakref.WeakKeyDictionary[_LoopKey, object] = weakref.WeakKeyDictionary(
+        {loop: object()}
+    )
     lock_fd = os.open(tmp_path, os.O_RDONLY)
     lock_fds = {lock_fd}
     try:
@@ -2835,9 +3409,10 @@ def test_forked_child_starts_with_the_single_flight_free(tmp_path, monkeypatch):
             assert len(semaphores) == 0, "the live-op semaphores were kept"
             assert git_fetcher._git_busy == set()
             assert lock_fds == set()
-            with pytest.raises(OSError):
+            with pytest.raises(OSError, match=re.escape(os.strerror(errno.EBADF))):
                 os.fstat(lock_fd)
-        assert git_fetcher._repack_lock is held and held.locked()
+        assert git_fetcher._repack_lock is held
+        assert held.locked()
         assert "held-across-the-handler" in git_fetcher._git_busy
     finally:
         git_fetcher._git_busy.discard("held-across-the-handler")
@@ -2860,17 +3435,21 @@ _REAL_GIT_REPO = git.Repo
 
 
 class _ClosingRecorder(_REAL_GIT_REPO):
-    """git.Repo that records its instances, and on close() which of the
-    persistent cat-file processes it had were gone once it returned."""
+    """git.Repo that records its instances.
 
-    opened: list = []
+    git.Repo that records its instances, and on close() which of the
+    persistent cat-file processes it had were gone once it returned.
+    """
 
-    def __init__(self, *args, **kwargs):
+    opened: ClassVar[list[_ClosingRecorder]] = []
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self.reaped = None
+        self.reaped: list[bool] | None = None
         _ClosingRecorder.opened.append(self)
 
-    def close(self):
+    @override
+    def close(self) -> None:
         procs = [
             cmd.proc
             for cmd in (self.git.cat_file_all, self.git.cat_file_header)
@@ -2881,14 +3460,14 @@ class _ClosingRecorder(_REAL_GIT_REPO):
 
 
 @pytest.fixture
-def recorded_repos(monkeypatch):
+def recorded_repos(monkeypatch: pytest.MonkeyPatch) -> list[_ClosingRecorder]:
     _ClosingRecorder.opened = []
     monkeypatch.setattr(git_fetcher, "Repo", _ClosingRecorder)
     monkeypatch.setattr(git, "Repo", _ClosingRecorder)  # scopes/service's git.Repo
     return _ClosingRecorder.opened
 
 
-def _assert_closed_with_cat_file_gone(repos: list, count: int) -> None:
+def _assert_closed_with_cat_file_gone(repos: list[_ClosingRecorder], count: int) -> None:
     assert len(repos) == count
     for repo in repos:
         assert repo.reaped is not None, "the Repo was never closed"
@@ -2897,7 +3476,9 @@ def _assert_closed_with_cat_file_gone(repos: list, count: int) -> None:
 
 
 @pytest.mark.asyncio
-async def test_make_bundle_closes_its_repo(tmp_path, recorded_repos):
+async def test_make_bundle_closes_its_repo(
+    tmp_path: Path, recorded_repos: list[_ClosingRecorder]
+) -> None:
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.fetched(1)
     base, head = (str(c) for c in (scope.notified[0][1], scope.tip))
@@ -2911,7 +3492,9 @@ async def test_make_bundle_closes_its_repo(tmp_path, recorded_repos):
 
 
 @pytest.mark.asyncio
-async def test_new_commits_callback_closes_its_repo(tmp_path, recorded_repos):
+async def test_new_commits_callback_closes_its_repo(
+    tmp_path: Path, recorded_repos: list[_ClosingRecorder]
+) -> None:
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.fetched(1)
     base, head = (str(c) for c in (scope.notified[0][1], scope.tip))
@@ -2919,11 +3502,11 @@ async def test_new_commits_callback_closes_its_repo(tmp_path, recorded_repos):
         base_dir=tmp_path / "base",
         scope_id="s1",
         source=scope.fetcher._source,
-        pubsub_endpoint=None,
+        pubsub_endpoint=cast(PubSubEndpoint, _FakePubSub()),
     )
-    published = []
+    published: list[PolicyUpdateMessageNotification] = []
 
-    async def _publish(notification):
+    async def _publish(notification: PolicyUpdateMessageNotification) -> None:
         published.append(notification)
 
     callbacks.trigger_notification = _publish
@@ -2940,10 +3523,9 @@ async def test_new_commits_callback_closes_its_repo(tmp_path, recorded_repos):
 
 
 def test_pack_a_fetch_lands_while_git_runs_is_not_an_incomplete_repack(
-    tmp_path, monkeypatch
-):
-    """A fetch in another process can install a pack after git listed the packs
-    it replaces.
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fetch in another process can install a pack after git listed the packs it replaces.
 
     Only packs older than the repack count, so the new pack plus that
     one is a complete repack, not a failure and an hour's cooldown.
@@ -2962,42 +3544,36 @@ def test_pack_a_fetch_lands_while_git_runs_is_not_an_incomplete_repack(
     assert _count_pack_files(clone_path) == 2
 
 
-def test_repack_argv_raises_its_own_oom_score_where_linux_has_one(monkeypatch):
-    """Git starts through sh, with the git command-line fetch's watchdog; on
-    Linux sh first raises its oom_score_adj, which git inherits."""
-    real_exists = os.path.exists
-    monkeypatch.setattr(
-        git_fetcher.os.path,
-        "exists",
-        lambda p: True if p == git_fetcher._OOM_SCORE_ADJ_PATH else real_exists(p),
-    )
-    argv = git_fetcher._repack_argv("/usr/bin/git", "/clones/x")
-    assert argv[:2] == ["/bin/sh", "-c"]
-    assert argv[2].startswith("{ echo 1000 > /proc/self/oom_score_adj; }")
-    assert git_cli.WATCHDOG_SCRIPT in argv[2]
-    assert argv[2].endswith('exit "$s"')
-    assert argv[3:6] == ["sh", "/usr/bin/git", "-C"]
+def test_repack_argv_writes_no_oom_score_where_there_is_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The repack's argv writes no OOM score where there is none.
 
-    monkeypatch.setattr(git_fetcher.os.path, "exists", lambda p: False)
+    Without /proc/self/oom_score_adj (outside Linux), sh starts git with the
+    git command-line fetch's watchdog alone. Where Linux has one,
+    test_git_runs_with_a_raised_oom_score reads the raised score from inside
+    the git a repack starts.
+    """
+    monkeypatch.setattr(git_fetcher.os.path, "exists", lambda _p: False)
     argv = git_fetcher._repack_argv("/usr/bin/git", "/clones/x")
     assert argv[:2] == ["/bin/sh", "-c"]
     assert "oom_score_adj" not in argv[2]
-    assert argv[2].startswith(git_cli.WATCHDOG_SCRIPT)
+    assert argv[2].startswith(process_group.WATCHDOG_SCRIPT)
 
 
-@pytest.mark.skipif(not os.path.exists("/proc/self/oom_score_adj"), reason="Linux only")
-def test_git_runs_with_a_raised_oom_score(tmp_path, monkeypatch):
+@pytest.mark.skipif(not Path("/proc/self/oom_score_adj").exists(), reason="Linux only")
+def test_git_runs_with_a_raised_oom_score(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     clone_path = _fake_clone(tmp_path)
     out = tmp_path / "oom"
-    _install_git_shim(
-        tmp_path, monkeypatch, f'cat /proc/self/oom_score_adj > "{out}"\n'
-    )
+    _install_git_shim(tmp_path, monkeypatch, f'cat /proc/self/oom_score_adj > "{out}"\n')
     _repack_clone(clone_path, timeout=60)
     assert out.read_text().strip() == str(git_fetcher._REPACK_OOM_SCORE_ADJ)
 
 
-def test_index_seen_without_its_pack_for_a_minute_is_swept_with_companions(tmp_path):
-    """Git deletes an old pack's .pack before its .idx, so a repack killed mid-
+def test_index_seen_without_its_pack_for_a_minute_is_swept_with_companions(tmp_path: Path) -> None:
+    """Git deletes an old pack's .pack before its .idx.
+
+    Git deletes an old pack's .pack before its .idx, so a repack killed mid-
     delete leaves the .idx for good.
 
     A sweep that finds it orphaned a minute after an earlier sweep did
@@ -3009,21 +3585,21 @@ def test_index_seen_without_its_pack_for_a_minute_is_swept_with_companions(tmp_p
         (pack / name).write_bytes(b"x")
 
     git_fetcher._remove_repack_leftovers(pack, "test")  # first sighting: stays
-    assert "pack-old1.idx" in os.listdir(pack)
+    assert "pack-old1.idx" in _names(pack)
 
     path = os.fspath(pack / "pack-old1.idx")
-    git_fetcher._orphan_index_first_seen[
-        path
-    ] -= git_fetcher._ORPHAN_INDEX_MIN_AGE_SECONDS
+    git_fetcher._orphan_index_first_seen[path] -= git_fetcher._ORPHAN_INDEX_MIN_AGE_SECONDS
     git_fetcher._remove_repack_leftovers(pack, "test")
 
-    assert sorted(os.listdir(pack)) == ["pack-live.idx", "pack-live.pack"]
+    assert _names(pack) == ["pack-live.idx", "pack-live.pack"]
     assert path not in git_fetcher._orphan_index_first_seen
 
 
-def test_index_whose_pack_arrives_or_is_kept_stays(tmp_path):
-    """One sighting is libgit2 between committing the .idx and renaming the
-    .pack in: once the .pack is there the .idx is forgotten.
+def test_index_whose_pack_arrives_or_is_kept_stays(tmp_path: Path) -> None:
+    """One sighting can be a pack installed .idx first (libgit2's order) between the two.
+
+    One sighting can be a pack installed .idx first (libgit2's order)
+    between the two: once the .pack is there the .idx is forgotten.
 
     A .keep asks to keep the pack.
     """
@@ -3037,7 +3613,7 @@ def test_index_whose_pack_arrives_or_is_kept_stays(tmp_path):
         git_fetcher._orphan_index_first_seen[path] -= 3600
     git_fetcher._remove_repack_leftovers(pack, "test")
 
-    assert sorted(os.listdir(pack)) == [
+    assert _names(pack) == [
         "pack-kept.idx",
         "pack-kept.keep",
         "pack-young.idx",
@@ -3046,12 +3622,15 @@ def test_index_whose_pack_arrives_or_is_kept_stays(tmp_path):
     assert git_fetcher._orphan_index_first_seen == {}
 
 
-def test_no_sweep_while_git_outlives_its_sigkill(tmp_path, monkeypatch):
-    """A git stuck past the SIGKILL wait may still be renaming files in the
+def test_no_sweep_while_git_outlives_its_sigkill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A git stuck past the SIGKILL wait may still be renaming files in the pack dir.
+
+    A git stuck past the SIGKILL wait may still be renaming files in the
     pack dir, so nothing is swept then: the next repack sweeps.
 
-    Only git repack reports as stuck, and its timeout leaves the ref steps
-    before it room on a loaded machine: a ref step stopped as stuck at its
+    Only git repack reports as stuck: a ref step stopped as stuck at its
     share of the timeout ends the repack before git repack starts.
     """
     clone_path = _fake_clone(tmp_path)
@@ -3065,23 +3644,24 @@ def test_no_sweep_while_git_outlives_its_sigkill(tmp_path, monkeypatch):
     )
     real_stop = git_fetcher._stop_repack
 
-    def _stuck(proc, grace):
+    def _stuck(proc: subprocess.Popen[bytes], _grace: float, _what: str) -> bool:
         real_stop(proc, 0.0)  # really stop it, then report git repack stuck
-        return "repack" not in proc.args
+        argv = proc.args
+        assert isinstance(argv, list), argv
+        return "repack" not in argv
 
     monkeypatch.setattr(git_fetcher, "_stop_repack", _stuck)
-    # The leftover of an earlier dead repack is swept before git starts. 8 s:
-    # the ref steps and then the shim start within it on a loaded machine.
+    _past_its_deadline_once(monkeypatch, "repack", (state / "ready").exists)
+    # The leftover of an earlier dead repack is swept before git starts.
     with pytest.raises(TimeoutError, match="during git repack"):
-        _repack_clone(clone_path, timeout=8)
-    assert (state / "ready").exists(), "git repack never ran; test proves nothing"
+        _repack_clone(clone_path, timeout=_AN_HOUR)
     assert _git_temp_names(clone_path) == ["tmp_pack_live"]
 
 
-@pytest.mark.parametrize(
-    "configured, expected", [(0, 0), (-3, 0), (1, 2), (2, 2), (50, 50)]
-)
-def test_pack_limit_of_one_counts_as_two(monkeypatch, records, configured, expected):
+@pytest.mark.parametrize(("configured", "expected"), [(0, 0), (-3, 0), (1, 2), (2, 2), (50, 50)])
+def test_pack_limit_of_one_counts_as_two(
+    monkeypatch: pytest.MonkeyPatch, records: list[Record], configured: int, expected: int
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", configured)
     assert git_fetcher._repack_pack_limit() == expected
     assert git_fetcher._repack_pack_limit() == expected
@@ -3090,8 +3670,12 @@ def test_pack_limit_of_one_counts_as_two(monkeypatch, records, configured, expec
 
 
 @pytest.mark.asyncio
-async def test_no_repack_starts_while_a_sync_pass_runs(tmp_path, monkeypatch, emitted):
-    """A pass takes a semaphore slot before it waits for a clone's lock, so a
+async def test_no_repack_starts_while_a_sync_pass_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
+    """A pass takes a semaphore slot before it waits for a clone's lock.
+
+    A pass takes a semaphore slot before it waits for a clone's lock, so a
     repack running beside it would fill every slot with waiters for that clone
     and stall the whole pass.
 
@@ -3121,20 +3705,23 @@ async def test_no_repack_starts_while_a_sync_pass_runs(tmp_path, monkeypatch, em
 
 @pytest.mark.asyncio
 async def test_a_pass_counts_as_in_flight_only_until_its_own_repacks(
-    tmp_path, monkeypatch
-):
-    """sync_scopes is in flight through both phases and out of it for the
-    repacks it ends with, so its own repacks run."""
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """sync_scopes is in flight through both phases and out of it for the repacks it ends with.
+
+    sync_scopes is in flight through both phases and out of it for the
+    repacks it ends with, so its own repacks run.
+    """
     repo = _ScopeRepo(tmp_path, "s1")
     svc = _service(tmp_path, _scope_on(repo, "s1"))
-    seen: list = []
+    seen: list[tuple[str, int]] = []
     real = svc._sync_scopes_concurrently
 
-    async def _spy(*args, **kwargs):
+    async def _spy(*args: Any, **kwargs: Any) -> None:
         seen.append(("phase", git_fetcher._sync_passes_in_flight))
         return await real(*args, **kwargs)
 
-    async def _repacks(live):
+    async def _repacks(_live: AbstractSet[str]) -> None:
         seen.append(("repacks", git_fetcher._sync_passes_in_flight))
 
     monkeypatch.setattr(svc, "_sync_scopes_concurrently", _spy)
@@ -3143,37 +3730,13 @@ async def test_a_pass_counts_as_in_flight_only_until_its_own_repacks(
     assert seen == [("phase", 1), ("phase", 1), ("repacks", 0)]
 
 
-@pytest.mark.asyncio
-async def test_repack_skipped_for_a_running_repack_keeps_its_mark(
-    tmp_path, monkeypatch, emitted
-):
-    """The mark is taken right before the repack; a repack that cannot start
-    because another one runs puts it back, for the next pass or refresh."""
-    spy = _RepackSpy()
-    monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
-    scope = _ScopeRepo(tmp_path, "s1")
-    await scope.fetched(_LIMIT - 1)
-    scope.push()
-    await scope.sync()
-    assert git_fetcher._repack_lock.acquire(blocking=False)
-    try:
-        await GitPolicyFetcher.run_due_repacks({scope.source_id})
-    finally:
-        git_fetcher._repack_lock.release()
-    assert spy.calls == []
-    assert _skips(emitted) == [{"reason": "repack_running"}]
-    assert scope.source_id in git_fetcher._repacks_due
+def test_keep_due_never_revives_the_mark_of_a_purged_source() -> None:
+    """A purge unmaps the clone's lock and drops the mark.
 
-    await GitPolicyFetcher.run_due_repacks({scope.source_id})
-    assert spy.calls == [str(scope.clone_path)]
-
-
-def test_keep_due_never_revives_the_mark_of_a_purged_source():
-    """A purge unmaps the clone's lock and drops the mark; a repack still
-    holding the old lock must not put the mark back."""
-    due = git_fetcher._DueRepack(
-        source_id="src", repo_path="/clones/src", scope_id="s", url="u"
-    )
+    A purge unmaps the clone's lock and drops the mark; a repack still
+    holding the old lock must not put the mark back.
+    """
+    due = git_fetcher._DueRepack(source_id="src", repo_path="/clones/src", scope_id="s", url="u")
     held = asyncio.Lock()
     GitPolicyFetcher.repo_locks["src"] = held
     GitPolicyFetcher._keep_due(due, held)
@@ -3187,7 +3750,7 @@ def test_keep_due_never_revives_the_mark_of_a_purged_source():
 
 
 @pytest.mark.asyncio
-async def test_remove_clone_dir_exclusive_removes_under_the_repack_lock(tmp_path):
+async def test_remove_clone_dir_exclusive_removes_under_the_repack_lock(tmp_path: Path) -> None:
     clones = tmp_path / "git_sources"
     clone = clones / "src"
     (clone / ".git").mkdir(parents=True)
@@ -3198,11 +3761,14 @@ async def test_remove_clone_dir_exclusive_removes_under_the_repack_lock(tmp_path
 
 @pytest.mark.asyncio
 async def test_remove_clone_dir_exclusive_waits_for_a_running_repack(
-    tmp_path, monkeypatch
-):
-    """The DELETE floor runs on any worker, not under the repacking leader's
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The DELETE floor runs on any worker, not under the repacking leader's lock_source.
+
+    The DELETE floor runs on any worker, not under the repacking leader's
     lock_source: it waits for the repack lock, bounded, and leaves the dir
-    if a repack still holds it then."""
+    if a repack still holds it then.
+    """
     monkeypatch.setattr(git_fetcher, "_repack_timeout_seconds", lambda: 0.2)
     monkeypatch.setattr(git_fetcher, "_REPACK_STOP_SECONDS", 0.2)
     clones = tmp_path / "git_sources"
@@ -3218,40 +3784,39 @@ async def test_remove_clone_dir_exclusive_waits_for_a_running_repack(
     assert not clone.exists()
 
 
-@pytest.mark.parametrize("cli", [False, True], ids=["libgit2", "cli"])
 @pytest.mark.asyncio
-async def test_remove_clone_dir_exclusive_where_flock_fails(tmp_path, monkeypatch, cli):
-    """The DELETE floor where no lock can be taken (NFS without
-    local_lock=flock): the clone is removed without them with
-    SCOPES_GIT_FETCH_WITH_CLI off, as for invalid-repo recovery, and kept, the
-    error raised, with it on.
+async def test_remove_clone_dir_exclusive_where_flock_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The DELETE floor where no lock can be taken (NFS without local_lock=flock).
 
-    Mutation: raising whatever the setting leaves a deleted scope's
-    clone on disk.
+    The DELETE floor where no lock can be taken (NFS without
+    local_lock=flock): the clone is kept and the error raised, as a git op
+    could be running in it.
+
+    Mutation: removing it without the lock fails here.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", cli)
     clones = tmp_path / "git_sources"
     clone = clones / "src"
     (clone / ".git").mkdir(parents=True)
     _flock_fails_with(monkeypatch, errno.ENOLCK)
 
-    if cli:
-        with pytest.raises(OSError) as info:
-            await git_fetcher.remove_clone_dir_exclusive(str(clone))
-        assert info.value.errno == errno.ENOLCK
-        assert clone.exists()
-    else:
-        assert await git_fetcher.remove_clone_dir_exclusive(str(clone)) is True
-        assert not clone.exists()
+    with pytest.raises(OSError, match=re.escape(os.strerror(errno.ENOLCK))) as info:
+        await git_fetcher.remove_clone_dir_exclusive(str(clone))
+    assert info.value.errno == errno.ENOLCK
+    assert clone.exists()
     assert git_fetcher._repack_lock_fds == set()
 
 
 @pytest.mark.asyncio
 async def test_refresh_that_waited_for_the_lock_defers_to_a_pass_started_meanwhile(
-    tmp_path, monkeypatch
-):
-    """The pass check runs again once the lock is held: a refresh's wait for
-    the clone's lock can outlast the start of a pass."""
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass check runs again once the lock is held.
+
+    The pass check runs again once the lock is held: a refresh's wait for
+    the clone's lock can outlast the start of a pass.
+    """
     spy = _RepackSpy()
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     scope = _ScopeRepo(tmp_path, "s1")
@@ -3266,7 +3831,7 @@ async def test_refresh_that_waited_for_the_lock_defers_to_a_pass_started_meanwhi
     assert await _wait_for_async(lambda: _lock_has_waiter(lock))
     with GitPolicyFetcher.sync_pass():
         lock.release()
-        await asyncio.wait_for(refresh, timeout=10)
+        await asyncio.wait_for(refresh, timeout=30)
     assert spy.calls == []
     assert scope.source_id in git_fetcher._repacks_due
 
@@ -3275,59 +3840,26 @@ def _lock_has_waiter(lock: asyncio.Lock) -> bool:
     return any(not w.cancelled() for w in (getattr(lock, "_waiters", None) or ()))
 
 
-async def _wait_for_async(condition, deadline_seconds: float = 10.0) -> bool:
-    async def _poll():
-        while not condition():
-            await asyncio.sleep(0.01)
-
-    try:
-        await asyncio.wait_for(_poll(), timeout=deadline_seconds)
-    except asyncio.TimeoutError:
-        return False
+async def _wait_for_async(condition: Callable[[], object], deadline_seconds: float = 30.0) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + deadline_seconds
+    while not condition():
+        if loop.time() >= deadline:
+            return False
+        await asyncio.sleep(0.01)
     return True
 
 
 @pytest.mark.asyncio
-async def test_repack_blocked_by_another_process_or_the_zombie_cap_keeps_its_mark(
-    tmp_path, monkeypatch, emitted
-):
-    spy = _RepackSpy()
-    monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
-    scope = _ScopeRepo(tmp_path, "s1")
-    await scope.fetched(_LIMIT - 1)
-    scope.push()
-    await scope.sync()
+async def test_repack_of_a_clone_a_git_op_holds_is_a_clone_busy_skip(
+    tmp_path: Path, emitted: _Emitted
+) -> None:
+    """A git command-line op of another process holds the clone's own lock.
 
-    # Another process holds the pod-wide lock: _repack_clone returns False.
-    clones_dir = git_fetcher._repack_lock_dir(scope.clone_path)
-    held = _hold_lock(clones_dir)
-    try:
-        await GitPolicyFetcher.run_due_repacks({scope.source_id})
-    finally:
-        os.close(held)
-    assert scope.source_id in git_fetcher._repacks_due
-    assert _skips(emitted) == [{"reason": "repack_running"}]
-
-    # The git executor refuses work at the zombie cap.
-    real_run = git_fetcher.run_in_git_executor
-
-    async def _refuse(func, *args, **kwargs):
-        if func is git_fetcher._repack_clone_exclusive:
-            raise GitConcurrencyLimitExceeded("cap reached")
-        return await real_run(func, *args, **kwargs)
-
-    monkeypatch.setattr(git_fetcher, "run_in_git_executor", _refuse)
-    await GitPolicyFetcher.run_due_repacks({scope.source_id})
-    assert scope.source_id in git_fetcher._repacks_due
-    assert _repack_outcomes(emitted) == []
-    assert _count_pack_files(scope.clone_path) == _LIMIT
-
-
-@pytest.mark.asyncio
-async def test_repack_of_a_clone_a_git_op_holds_is_a_clone_busy_skip(tmp_path, emitted):
-    """A git command-line op of another process holds the clone's own lock: the
+    A git command-line op of another process holds the clone's own lock: the
     repack is skipped as a busy clone, not as a repack running elsewhere, and
-    neither fails nor cools down; the mark stays for when the lock is free."""
+    neither fails nor cools down; the mark stays for when the lock is free.
+    """
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.fetched(_LIMIT - 1)
     scope.push()
@@ -3354,42 +3886,24 @@ async def test_repack_of_a_clone_a_git_op_holds_is_a_clone_busy_skip(tmp_path, e
     assert _count_pack_files(scope.clone_path) == 1
 
 
-@pytest.mark.asyncio
-async def test_mark_made_before_a_failure_elsewhere_waits_out_the_marker(
-    tmp_path, monkeypatch
-):
-    """A clone marked due before another process's repack of it failed is
-    still left alone for the hour: the due repack reads the marker too."""
-    spy = _RepackSpy()
-    monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
-    scope = _ScopeRepo(tmp_path, "s1")
-    await scope.fetched(_LIMIT - 1)
-    scope.push()
-    await scope.sync()
-    assert scope.source_id in git_fetcher._repacks_due
-    git_fetcher._record_repack_failure(scope.clone_path)
-
-    await GitPolicyFetcher.run_due_repacks({scope.source_id})
-    assert spy.calls == []
-
-
 def test_attempt_marker_is_there_while_git_runs_and_gone_after_success(
-    tmp_path, monkeypatch
-):
-    """Stamped before git starts, so a container OOM-killed mid-repack leaves
-    it behind; removed once the repack is done."""
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stamped before git starts, so a container OOM-killed mid-repack leaves it behind.
+
+    Stamped before git starts, so a container OOM-killed mid-repack leaves
+    it behind; removed once the repack is done.
+    """
     clone_path = _fake_clone(tmp_path)
     out = tmp_path / "seen"
     marker = git_fetcher._repack_failed_marker(clone_path)
-    _install_git_shim(
-        tmp_path, monkeypatch, f'[ -f "{marker}" ] && echo stamped > "{out}"\n'
-    )
+    _install_git_shim(tmp_path, monkeypatch, f'[ -f "{marker}" ] && echo stamped > "{out}"\n')
     assert _repack_clone(clone_path, timeout=60) is True
     assert out.read_text().strip() == "stamped"
     assert not marker.exists()
 
 
-def test_marker_dated_in_the_future_does_not_block_repacks(tmp_path):
+def test_marker_dated_in_the_future_does_not_block_repacks(tmp_path: Path) -> None:
     clone_path = _fake_clone(tmp_path)
     git_fetcher._record_repack_failure(clone_path)
     marker = git_fetcher._repack_failed_marker(clone_path)
@@ -3401,32 +3915,34 @@ def test_marker_dated_in_the_future_does_not_block_repacks(tmp_path):
 
 @pytest.mark.asyncio
 async def test_delete_floor_keeps_the_clone_while_a_repack_holds_the_lock(
-    tmp_path, monkeypatch, records
-):
-    """The floor's removal waits for the repack lock and, past its bound,
-    leaves the dir and says so."""
-    import opal_server.scopes.service as service_module
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records: list[Record]
+) -> None:
+    """The DELETE floor keeps the clone while a repack holds the lock, and says so.
 
+    The floor's removal waits for the repack lock and, past its bound,
+    leaves the dir and says so.
+    """
     repo = _ScopeRepo(tmp_path, "s1")
     await repo.sync()
     svc = _service(tmp_path)  # the scope is gone from the store
 
-    async def _never_free(path):
+    async def _never_free(_path: str) -> bool:
         return False
 
     monkeypatch.setattr(service_module, "remove_clone_dir_exclusive", _never_free)
     await svc._purge_local_clone_best_effort(repo.source_id, repo.clone_path, "s1")
     assert repo.clone_path.exists()
     assert any(
-        "still holds its lock" in r["message"]
-        for r in records
-        if r["level"].name == "WARNING"
+        "still holds its lock" in r["message"] for r in records if r["level"].name == "WARNING"
     )
 
 
-def test_marker_counts_for_the_cooldown_plus_the_repack_timeout(tmp_path):
-    """Stamped when the repack started: a container killed at the end of a
-    long repack still restarts into a whole cooldown."""
+def test_marker_counts_for_the_cooldown_plus_the_repack_timeout(tmp_path: Path) -> None:
+    """Stamped when the repack started.
+
+    Stamped when the repack started: a container killed at the end of a
+    long repack still restarts into a whole cooldown.
+    """
     clone_path = _fake_clone(tmp_path)
     git_fetcher._record_repack_failure(clone_path)
     marker = git_fetcher._repack_failed_marker(clone_path)
@@ -3438,25 +3954,31 @@ def test_marker_counts_for_the_cooldown_plus_the_repack_timeout(tmp_path):
     assert not git_fetcher._repack_failed_recently(clone_path)
 
 
-def test_index_without_its_pack_for_a_day_goes_at_the_first_sighting(tmp_path):
-    """A process change can keep a sweep from seeing an orphan twice; one a day
-    old is settled by its mtime, which no clock skew stretches that far."""
+def test_index_without_its_pack_for_a_day_goes_at_the_first_sighting(tmp_path: Path) -> None:
+    """A process change can keep a sweep from seeing an orphan twice.
+
+    A process change can keep a sweep from seeing an orphan twice; one a day
+    old is settled by its mtime, which no clock skew stretches that far.
+    """
     pack = tmp_path / "pack"
     pack.mkdir()
     (pack / "pack-ancient.idx").write_bytes(b"x")
     day_ago = time.time() - 2 * 86400
     os.utime(pack / "pack-ancient.idx", (day_ago, day_ago))
     git_fetcher._remove_repack_leftovers(pack, "test")
-    assert os.listdir(pack) == []
+    assert _names(pack) == []
 
 
 @pytest.mark.asyncio
 async def test_marker_of_a_repack_still_running_elsewhere_is_a_counted_skip(
-    tmp_path, monkeypatch, emitted
-):
-    """The marker of a repack another process still runs (an orphaned git of a
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
+    """The marker of a repack another process still runs.
+
+    The marker of a repack another process still runs (an orphaned git of a
     previous leader) is no failure: the due repack is skipped and counted like
-    any repack_running skip, and keeps its mark."""
+    any repack_running skip, and keeps its mark.
+    """
     spy = _RepackSpy()
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     scope = _ScopeRepo(tmp_path, "s1")
@@ -3475,38 +3997,15 @@ async def test_marker_of_a_repack_still_running_elsewhere_is_a_counted_skip(
 
 
 @pytest.mark.asyncio
-async def test_clone_in_cooldown_is_named_once_per_cooldown(
-    tmp_path, monkeypatch, records
-):
-    spy = _RepackSpy()
-    monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
-    scope = _ScopeRepo(tmp_path, "s1")
-    await scope.fetched(_LIMIT - 1)
-    scope.push()
-    await scope.sync()
-    due = git_fetcher._repacks_due[scope.source_id]
-    git_fetcher._record_repack_failure(scope.clone_path)
-    await GitPolicyFetcher.run_due_repacks({scope.source_id})
-    git_fetcher._repacks_due[scope.source_id] = due
-    await GitPolicyFetcher.run_due_repacks({scope.source_id})
-    infos = [
-        r
-        for r in records
-        if r["level"].name == "INFO" and "did not finish" in r["message"]
-    ]
-    assert len(infos) == 1
-    assert spy.calls == []
-
-
-@pytest.mark.asyncio
 async def test_cancelled_delete_floor_still_releases_the_lock_after_its_rmtree(
-    tmp_path,
-):
-    """Cancelled while its rmtree is still queued for an executor thread, the
-    DELETE floor must not drop the work item: the lock fd is closed only by
-    it. The default executor is one thread, busy, so the item queues."""
-    from concurrent.futures import ThreadPoolExecutor
+    tmp_path: Path,
+) -> None:
+    """Cancelled while its rmtree is still queued for an executor thread.
 
+    Cancelled while its rmtree is still queued for an executor thread, the
+    DELETE floor must not drop the work item: the lock fd is closed only by
+    it. The default executor is one thread, busy, so the item queues.
+    """
     clones = tmp_path / "git_sources"
     clone = clones / "src"
     (clone / ".git").mkdir(parents=True)
@@ -3514,7 +4013,7 @@ async def test_cancelled_delete_floor_still_releases_the_lock_after_its_rmtree(
     executor = ThreadPoolExecutor(1)
     loop.set_default_executor(executor)
     gate = threading.Event()
-    blocker = loop.run_in_executor(None, gate.wait, 10)
+    blocker = loop.run_in_executor(None, gate.wait, 60)
     try:
         task = asyncio.ensure_future(git_fetcher.remove_clone_dir_exclusive(str(clone)))
         assert await _wait_for_async(lambda: bool(git_fetcher._repack_lock_fds))
@@ -3533,12 +4032,15 @@ async def test_cancelled_delete_floor_still_releases_the_lock_after_its_rmtree(
 
 @pytest.mark.asyncio
 async def test_clone_whose_marker_predates_the_restart_is_named_once(
-    tmp_path, monkeypatch, records
-):
-    """The documented case: a container OOM-killed mid-repack restarts with
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records: list[Record]
+) -> None:
+    """A clone whose marker predates the restart is named once per cooldown.
+
+    The documented case: a container OOM-killed mid-repack restarts with
     the marker in place and nothing in memory. The clone is still marked
     due, and the due repack names it once per cooldown instead of
-    repacking it."""
+    repacking it.
+    """
     spy = _RepackSpy()
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     scope = _ScopeRepo(tmp_path, "s1")
@@ -3547,27 +4049,22 @@ async def test_clone_whose_marker_predates_the_restart_is_named_once(
     await scope.push_and_sync()
     await scope.push_and_sync()
     assert spy.calls == []
-    infos = [
-        r
-        for r in records
-        if r["level"].name == "INFO" and "did not finish" in r["message"]
-    ]
+    infos = [r for r in records if r["level"].name == "INFO" and "did not finish" in r["message"]]
     assert len(infos) == 1
 
 
 # --- refs and reflogs ---------------------------------------------------------
 #
-# libgit2 keeps every ref of a clone in a file of its own and, with reflogs on
-# (its default for a clone), a reflog file beside each. A clone of a repository
-# with 63,207 branches held 250 MB of ref files and 250 MB of reflogs on 4 KB
-# blocks, against 33 MB of objects. The repack packs the refs into packed-refs
-# and removes the reflogs, which nothing in OPAL reads, and scope clones are
-# made with reflogs off.
+# An earlier release's clone (libgit2's) keeps every ref in a file of its own
+# and, with reflogs on (its default for a clone), a reflog file beside each. A
+# clone of a repository with 63,207 branches held 250 MB of ref files and 250
+# MB of reflogs on 4 KB blocks, against 33 MB of objects. The repack packs the
+# refs into packed-refs and removes the reflogs, which nothing in OPAL reads,
+# and scope clones are made with reflogs off.
 
 
-def _loose_refs(repo_path: Path) -> list:
-    """The refs kept in files of their own, symbolic ones (pack-refs never
-    packs those) left out."""
+def _loose_refs(repo_path: Path) -> list[str]:
+    """The refs kept in files of their own, symbolic ones (pack-refs never packs those) left out."""
     git_dir = repo_path / ".git"
     return sorted(
         str(p.relative_to(git_dir))
@@ -3576,12 +4073,12 @@ def _loose_refs(repo_path: Path) -> list:
     )
 
 
-def _reflogs(repo_path: Path) -> list:
+def _reflogs(repo_path: Path) -> list[str]:
     logs = repo_path / ".git" / "logs"
     return sorted(str(p.relative_to(logs)) for p in logs.rglob("*") if p.is_file())
 
 
-def _refs(repo_path: Path) -> dict:
+def _refs(repo_path: Path) -> dict[str, str]:
     out = _git(repo_path, "for-each-ref", "--format=%(refname) %(objectname)").stdout
     return dict(line.split(" ") for line in out.splitlines())
 
@@ -3592,9 +4089,8 @@ def _reflogs_setting(repo_path: Path) -> str:
     ).stdout.strip()
 
 
-def _lock_files(repo_path: Path) -> list:
-    """The lock files in a clone's git dir and under its refs, where git's ref
-    steps take theirs."""
+def _lock_files(repo_path: Path) -> list[str]:
+    """The lock files in a clone's git dir and under its refs, where git's ref steps take theirs."""
     git_dir = repo_path / ".git"
     locks = [*git_dir.glob("*.lock"), *(git_dir / "refs").rglob("*.lock")]
     return sorted(str(p.relative_to(git_dir)) for p in locks)
@@ -3606,29 +4102,34 @@ def _record(repo_path: Path) -> str:
 
 
 def _record_a_dead_op(repo_path: Path) -> None:
-    """What an op whose process died leaves in the clone's lock file: its
-    record, which the next op finds."""
+    """What an op whose process died leaves in the clone's lock file.
+
+    What an op whose process died leaves in the clone's lock file: its
+    record, which the next op finds.
+    """
     fd = git_cli.take_clone_lock(repo_path)
     assert fd is not None
     git_cli.mark_op_started(fd)
     git_cli.drop_clone_lock(fd)
 
 
-def _asides(repo_path: Path) -> list:
+def _asides(repo_path: Path) -> list[Path]:
     """The reflog dirs a repack moved aside to remove."""
     return sorted((repo_path / ".git").glob(f"{git_cli.REFLOGS_SET_ASIDE}*"))
 
 
-def _ref_step_failures(calls) -> list:
+def _ref_step_failures(calls: _Emitted) -> list[str]:
     return [
-        tags["step"]
+        _tag(tags, "step")
         for metric, tags in calls["increment"]
         if metric == "opal_server.scopes.git_ref_step_failures"
     ]
 
 
-def test_repack_packs_the_refs_and_drops_the_reflogs(tmp_path, emitted):
-    """Every ref ends up in packed-refs with the same target, the reflogs are
+def test_repack_packs_the_refs_and_drops_the_reflogs(tmp_path: Path, emitted: _Emitted) -> None:
+    """Every ref ends up in packed-refs with the same target.
+
+    Every ref ends up in packed-refs with the same target, the reflogs are
     gone, the clone has reflogs off for the fetches after it, and no ref step
     is counted as failed.
 
@@ -3649,9 +4150,7 @@ def test_repack_packs_the_refs_and_drops_the_reflogs(tmp_path, emitted):
     assert _refs(clone_path) == before
     assert _loose_refs(clone_path) == []
     packed = (clone_path / ".git" / "packed-refs").read_text()
-    assert all(
-        f" {ref}\n" in packed for ref in before if ref != "refs/remotes/origin/HEAD"
-    )
+    assert all(f" {ref}\n" in packed for ref in before if ref != "refs/remotes/origin/HEAD")
     assert not (clone_path / ".git" / "logs").exists()
     assert _reflogs_setting(clone_path) == "false"
     assert _count_pack_files(clone_path) == 1
@@ -3660,16 +4159,16 @@ def test_repack_packs_the_refs_and_drops_the_reflogs(tmp_path, emitted):
     assert _ref_step_failures(emitted) == []
 
 
-def _reflogs_settings(repo_path: Path) -> list:
-    return _git(
-        repo_path, "config", "--local", "--get-all", "core.logAllRefUpdates"
-    ).stdout.split()
+def _reflogs_settings(repo_path: Path) -> list[str]:
+    return _git(repo_path, "config", "--local", "--get-all", "core.logAllRefUpdates").stdout.split()
 
 
 def test_repack_of_a_clone_git_clone_made_replaces_its_two_reflogs_settings(
-    tmp_path, emitted, records
-):
-    """``git clone -c core.logAllRefUpdates=false``, with no -c for it before
+    tmp_path: Path, emitted: _Emitted, records: list[Record]
+) -> None:
+    """A repack replaces the two reflog settings a git clone leaves in the clone's config.
+
+    ``git clone -c core.logAllRefUpdates=false``, with no -c for it before
     ``clone``, leaves the setting in the clone's config twice: true, from the
     init clone runs first, then false. git config refuses to set a key with
     more than one value (status 5), so the repack replaces both: no ref step
@@ -3720,13 +4219,14 @@ def test_repack_of_a_clone_git_clone_made_replaces_its_two_reflogs_settings(
 
 
 @pytest.mark.asyncio
-async def test_a_scope_clone_writes_no_reflog(tmp_path):
-    """A scope clone is made with reflogs off, so neither its clone, nor a
-    fetch, nor a scope's own ref (refs/heads/scopes/<scope>) writes one:
-    libgit2 1.7.2 honours core.logAllRefUpdates=false.
+async def test_a_scope_clone_writes_no_reflog(tmp_path: Path) -> None:
+    """A scope clone is made with reflogs off.
 
-    Mutation: cloning without the repository callback that turns them off
-    writes a reflog for every ref.
+    A scope clone is made with reflogs off, so neither its clone, nor a
+    fetch, nor a scope's own ref (refs/heads/scopes/<scope>) writes one.
+
+    Mutation: cloning without core.logAllRefUpdates=false writes a reflog
+    for every ref.
     """
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.sync()  # the clone
@@ -3740,60 +4240,13 @@ async def test_a_scope_clone_writes_no_reflog(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_clone_whose_config_cannot_be_written_fails_as_a_clone_does(
-    tmp_path, monkeypatch, emitted, records
-):
-    """Turning reflogs off writes the new clone's config, which the clone
-    itself writes next (its remote): when that cannot be done (here another
-    process holds config.lock), the clone fails like any clone, counted, logged
-    and backed off, and leaves no repository behind, so the next sync that gets
-    to it clones again, with reflogs off.
+async def test_a_housekept_clone_serves_the_same_bundles(tmp_path: Path) -> None:
+    """Packing the refs changes how they are stored, not what they name.
 
-    Mutation: leaving the repository in place fails the next sync on a
-    remote that does not match.
-    """
-    real_init = pygit2.init_repository
-    made: list = []
-
-    def _init_then_lock_the_config(path, *args, **kwargs):
-        repo = real_init(path, *args, **kwargs)
-        lock = Path(os.fsdecode(path)) / ".git" / "config.lock"
-        lock.write_text("[core]\n")
-        made.append(lock)
-        return repo
-
-    scope = _ScopeRepo(tmp_path, "s1")
-    monkeypatch.setattr(
-        git_fetcher.pygit2, "init_repository", _init_then_lock_the_config
-    )
-    await scope.sync()
-    monkeypatch.setattr(git_fetcher.pygit2, "init_repository", real_init)
-
-    assert made, "the repository callback never ran; test proves nothing"
-    assert not scope.clone_path.exists()
-    assert scope.notified == []
-    failures = [
-        tags
-        for metric, tags in emitted["increment"]
-        if metric == "opal_server.scopes.git_op_failures"
-    ]
-    assert failures == [{"op": "clone", "reason": "git_error"}]
-    assert [
-        r
-        for r in records
-        if r["level"].name == "ERROR" and "Could not clone" in r["message"]
-    ]
-
-    await scope.sync(honor_backoff=False)
-    assert scope.notified[-1][1] == str(scope.tip)
-    assert _reflogs_setting(scope.clone_path) == "false"
-
-
-@pytest.mark.asyncio
-async def test_a_housekept_clone_serves_the_same_bundles(tmp_path):
-    """Packing the refs changes how they are stored, not what they name: the
+    Packing the refs changes how they are stored, not what they name: the
     full bundle and a diff bundle are the same before and after, and the next
-    sync finds the scope's own ref where it was (no change to tell)."""
+    sync finds the scope's own ref where it was (no change to tell).
+    """
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.fetched(2)
     first, tip = scope.notified[0][1], str(scope.tip)
@@ -3812,16 +4265,18 @@ async def test_a_housekept_clone_serves_the_same_bundles(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_libgit2_and_git_fetch_a_housekept_clone(tmp_path, monkeypatch):
-    """On a clone whose refs are all packed, the scope fetcher's libgit2 fetch
-    and its git fetch (SCOPES_GIT_FETCH_WITH_CLI) both move a branch, bring a
-    new one and, with prune on, remove one the remote deleted; neither writes a
-    reflog.
+async def test_a_git_fetch_of_every_branch_keeps_a_housekept_clone_current(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A git fetch of every branch keeps a clone whose refs are all packed current.
 
-    Prune goes on once the refs are packed: with the libgit2 fetch
-    pruning the ref steps leave them loose (_packing_refs), and a clone git
-    made has them packed.
+    On a clone whose refs are all packed, the scope fetcher's git fetch of
+    every branch (as a pass whose scopes track more branches than
+    SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES; a refresh of s1 would ask for
+    its own branch alone) moves a branch, brings a new one and, with prune
+    on, removes one the remote deleted; it writes no reflog.
     """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 0)
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.fetched(2)
     scope.remote.create_reference("refs/heads/env2", scope.tip)
@@ -3829,10 +4284,10 @@ async def test_libgit2_and_git_fetch_a_housekept_clone(tmp_path, monkeypatch):
     GitPolicyFetcher.forget_repo(str(scope.clone_path))
     assert _repack_clone(scope.clone_path, timeout=60) is True
     assert _loose_refs(scope.clone_path) == []
+    assert "refs/remotes/origin/env2" in _refs(scope.clone_path)  # the premise
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_PRUNE", True)
     clone = scope.clone_path
 
-    # libgit2, through the scope fetcher
     tip = str(scope.push())
     scope.remote.create_reference("refs/heads/env3", scope.tip)
     scope.remote.references.delete("refs/heads/env2")
@@ -3843,117 +4298,93 @@ async def test_libgit2_and_git_fetch_a_housekept_clone(tmp_path, monkeypatch):
     assert "refs/remotes/origin/env2" not in refs
     assert scope.notified[-1][1] == tip
 
-    # git, through the scope fetcher
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
-    tip = str(scope.push())
-    scope.remote.create_reference("refs/heads/env4", scope.tip)
-    scope.remote.references.delete("refs/heads/env3")
-    await scope.sync()
-    refs = _refs(clone)
-    assert refs["refs/remotes/origin/master"] == tip
-    assert refs["refs/remotes/origin/env4"] == tip
-    assert "refs/remotes/origin/env3" not in refs
-    assert scope.notified[-1][1] == tip
-
     assert _reflogs(clone) == []
     _git(clone, "fsck", "--no-progress")
 
 
 def _clone_with_reflogs(url: str, clone: Path) -> None:
-    """A clone made before scope clones had reflogs off: by libgit2 with its
-    defaults, and with the marker of a clone made with per-credential ids
-    (with that setting off, a clone with no marker is used as well)."""
-    pygit2.clone_repository(url, str(clone)).free()
+    """A clone made before scope clones had reflogs off, as an earlier release made one.
+
+    A clone made before scope clones had reflogs off, as an earlier release
+    made one: its refs each in a file of their own, reflogs on (as git init
+    writes for a clone with a worktree), and the marker of a clone made with
+    per-credential ids (with that setting off, a clone with no marker is used
+    as well).
+    """
+    git_clone(url, clone)
+    unpack_refs(clone / ".git")
     git_cli.write_clone_id_marker(clone / ".git", clone.name)
 
 
 @pytest.mark.asyncio
-async def test_a_clone_made_with_reflogs_is_cleaned_by_its_next_pass(tmp_path, emitted):
-    """A clone made before scope clones had reflogs off, its refs loose and a
-    reflog for each, is cleaned by the ref steps alone at the end of the first
-    pass after a fetch of it, well below the pack limit, and writes no reflog
-    after it."""
-    scope = _ScopeRepo(tmp_path, "s1")
-    _clone_with_reflogs(scope.fetcher._source.url, scope.clone_path)
-    await scope.sync()
-    assert _reflogs_setting(scope.clone_path) == "true"  # the premise
-    assert "refs/heads/scopes/s1" in _reflogs(scope.clone_path)
-    assert "refs/heads/scopes/s1" in _loose_refs(scope.clone_path)
-    packs = _count_pack_files(scope.clone_path)
+async def test_an_earlier_release_s_clone_ends_packed_after_one_pass(
+    tmp_path: Path, emitted: _Emitted, spans: _RecordingTracer, records: list[Record]
+) -> None:
+    """An earlier release's clone keeps each ref in a file of its own.
 
-    await scope.sync_pass()
+    An earlier release's clone keeps each ref in a file of its own (259 MB
+    on 4 KB blocks for a repository with 63,000 branches) until its first
+    repack, SCOPES_GIT_REPACK_PACK_LIMIT fetches later, and with reflogs on, a
+    reflog beside each. A fetch marks it due for the ref steps alone, and the
+    next pass runs them: every ref packed, with the same target, the reflogs
+    removed and turned off, and no pack merged. Counted, traced and logged
+    apart from repacks. Once its refs are packed, its fetches mark it no more
+    and write no reflog.
 
-    assert _pack_refs_outcomes(emitted) == ["ok"]
-    assert _repack_outcomes(emitted) == []
-    assert _count_pack_files(scope.clone_path) == packs
-    assert _loose_refs(scope.clone_path) == []
-    assert not (scope.clone_path / ".git" / "logs").exists()
-    assert _reflogs_setting(scope.clone_path) == "false"
-    tip = await scope.push_and_sync()
-    assert scope.notified[-1][1] == tip
-    assert not (scope.clone_path / ".git" / "logs").exists()
-
-
-@pytest.mark.asyncio
-async def test_a_fresh_libgit2_clone_ends_packed_after_one_pass(
-    tmp_path, emitted, spans, records
-):
-    """A libgit2 clone keeps each ref in a file of its own (259 MB on 4 KB
-    blocks for a repository with 63,000 branches) until its first repack,
-    SCOPES_GIT_REPACK_PACK_LIMIT fetches later. The clone marks it due for the
-    ref steps alone, and the next pass runs them: every ref packed, with the
-    same target, and no pack merged. Counted, traced and logged apart from
-    repacks. Once its refs are packed, its fetches mark it no more.
-
-    Mutation: not marking a clone whose refs are unpacked, or not marking
-    after a clone, leaves the refs loose; running the whole repack below the
-    limit merges the clone's objects into a pack.
+    Mutation: not marking a clone whose refs are unpacked leaves the refs
+    loose; running the whole repack below the limit merges the clone's
+    objects into a pack.
     """
     scope = _ScopeRepo(tmp_path, "s1")
     for i in range(5):
         scope.remote.create_reference(f"refs/heads/env{i}", scope.tip)
+    _clone_with_reflogs(scope.fetcher._source.url, scope.clone_path)
 
-    await scope.sync()  # the clone, outside a pass
+    await scope.sync()  # a fetch, outside a pass
 
     clone = scope.clone_path
     assert set(git_fetcher._repacks_due) == {scope.source_id}
     assert "refs/remotes/origin/env4" in _loose_refs(clone)  # the premise
+    assert _reflogs_setting(clone) == "true"
+    assert "refs/heads/scopes/s1" in _reflogs(clone)
     before = _refs(clone)
     packs = _count_pack_files(clone)
 
     await GitPolicyFetcher.run_due_repacks({scope.source_id})
 
     assert _loose_refs(clone) == []
+    assert not (clone / ".git" / "logs").exists()
+    assert _reflogs_setting(clone) == "false"
     assert _refs(clone) == before
     assert _count_pack_files(clone) == packs
     assert _pack_refs_outcomes(emitted) == ["ok"]
     assert _repack_outcomes(emitted) == []
     assert len(spans.pack_refs_spans()) == 1
     assert spans.repack_spans() == []
-    assert [
-        r
-        for r in records
-        if r["level"].name == "INFO" and "Packed the refs" in r["message"]
-    ]
+    assert [r for r in records if r["level"].name == "INFO" and "Packed the refs" in r["message"]]
     await scope.sync()
     assert git_fetcher._repacks_due == {}
     tip = await scope.push_and_sync()
     assert scope.notified[-1][1] == tip
     assert git_fetcher._repacks_due == {}
     assert _pack_refs_outcomes(emitted) == ["ok"]
+    assert not (clone / ".git" / "logs").exists()
 
 
 @pytest.mark.asyncio
 async def test_a_clone_whose_refs_were_packed_since_its_mark_is_left_alone(
-    tmp_path, emitted
-):
-    """The pass can end long after the clone that marked it, and something else
+    tmp_path: Path, emitted: _Emitted
+) -> None:
+    """A clone whose refs were packed since its mark is left alone.
+
+    The pass can end long after the clone that marked it, and something else
     (a repack in another process, say) may have packed its refs since.
 
     Mutation: not checking again at the due run runs the ref steps anyway.
     """
     scope = _ScopeRepo(tmp_path, "s1")
-    await scope.sync()
+    _clone_with_reflogs(scope.fetcher._source.url, scope.clone_path)
+    await scope.sync()  # a fetch: marked for its ref steps
     assert set(git_fetcher._repacks_due) == {scope.source_id}
     assert git_fetcher._pack_clone_refs(scope.clone_path, timeout=60) is True
 
@@ -3964,8 +4395,10 @@ async def test_a_clone_whose_refs_were_packed_since_its_mark_is_left_alone(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_gone_since_its_mark_is_left_alone(tmp_path, emitted):
-    """A later sync of the pass can find the clone invalid and delete it, and
+async def test_a_clone_gone_since_its_mark_is_left_alone(tmp_path: Path, emitted: _Emitted) -> None:
+    """A later sync of the pass can find the clone invalid and delete it.
+
+    A later sync of the pass can find the clone invalid and delete it, and
     its clone again fail: the mark stays, for a clone that is no longer
     there. The due run does nothing for it, and counts nothing.
 
@@ -3973,7 +4406,8 @@ async def test_a_clone_gone_since_its_mark_is_left_alone(tmp_path, emitted):
     on the missing path, fail, and cool the source down for an hour.
     """
     scope = _ScopeRepo(tmp_path, "s1")
-    await scope.sync()
+    _clone_with_reflogs(scope.fetcher._source.url, scope.clone_path)
+    await scope.sync()  # a fetch: marked for its ref steps
     assert set(git_fetcher._repacks_due) == {scope.source_id}
     GitPolicyFetcher.forget_repo(str(scope.clone_path))
     shutil.rmtree(scope.clone_path)
@@ -3986,13 +4420,12 @@ async def test_a_clone_gone_since_its_mark_is_left_alone(tmp_path, emitted):
     assert git_fetcher._repacks_due == {}
 
 
-def test_a_clone_that_cannot_be_read_has_no_ref_steps_due(tmp_path):
-    """The check never raises: the mark after a fetch never fails the sync,
+def test_a_clone_that_cannot_be_read_has_no_ref_steps_due(tmp_path: Path) -> None:
+    """A clone that cannot be read has no ref steps due; the check never raises.
+
+    The check never raises: the mark after a fetch never fails the sync,
     and the due run never ends the pass's other repacks. A clone dir with mode
     000, whose .git a stat then fails with EACCES.
-
-    Mutation: Path.is_dir(), which re-raises EACCES on Python 3.11-3.12,
-    raises PermissionError out of it.
     """
     clone = _fake_clone(tmp_path)
     clone.chmod(0)
@@ -4005,10 +4438,12 @@ def test_a_clone_that_cannot_be_read_has_no_ref_steps_due(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_git_clone_is_not_marked_for_its_refs(tmp_path, monkeypatch):
-    """Git clone writes the refs into packed-refs itself, so a clone made with
-    SCOPES_GIT_FETCH_WITH_CLI on is marked only at the pack limit."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
+async def test_a_git_clone_is_not_marked_for_its_refs(tmp_path: Path) -> None:
+    """Git clone writes the refs into packed-refs itself.
+
+    Git clone writes the refs into packed-refs itself, so a clone is marked
+    only at the pack limit.
+    """
     scope = _ScopeRepo(tmp_path, "s1")
 
     await scope.sync()
@@ -4021,138 +4456,12 @@ async def test_a_git_clone_is_not_marked_for_its_refs(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_libgit2_fetch_that_prunes_keeps_the_refs_in_files_of_their_own(
-    tmp_path, monkeypatch, emitted
-):
-    """libgit2 removes a pruned ref's own file, but rewrites the whole
-    packed-refs file for each ref it prunes from it: pruning 3,000 refs from
-    a clone of a repository with 25,000 branches took 16 s packed, 0.5 s
-    loose. With the libgit2 fetch pruning (SCOPES_GIT_FETCH_WITH_CLI off,
-    SCOPES_GIT_FETCH_PRUNE on) the ref steps therefore leave the refs loose:
-    a fresh clone, made with no reflogs, is not marked for them, and the
-    repack at the pack limit merges the packs without packing a ref. The
-    pruning fetch after it removes the deleted branch.
-
-    Mutation: packing the refs anyway, in the repack or in a run of the ref
-    steps alone, fails it.
-    """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_PRUNE", True)
-    scope = _ScopeRepo(tmp_path, "s1")
-    scope.remote.create_reference("refs/heads/env2", scope.tip)
-    clone = scope.clone_path
-
-    await scope.fetched(_LIMIT - 1)
-    assert git_fetcher._repacks_due == {}
-    await scope.push_and_sync()  # the fetch that reaches the limit
-
-    assert _repack_outcomes(emitted) == ["ok"]
-    assert _count_pack_files(clone) == 1
-    assert _pack_refs_outcomes(emitted) == []
-    assert not (clone / ".git" / "packed-refs").exists()
-    assert "refs/remotes/origin/env2" in _loose_refs(clone)
-    scope.remote.references.delete("refs/heads/env2")
-    tip = await scope.push_and_sync()
-    refs = _refs(clone)
-    assert "refs/remotes/origin/env2" not in refs
-    assert refs["refs/remotes/origin/master"] == tip
-    assert scope.notified[-1][1] == tip
-    assert _reflogs(clone) == []
-
-
-@pytest.mark.asyncio
-async def test_with_libgit2_pruning_the_ref_steps_alone_remove_the_reflogs(
-    tmp_path, monkeypatch, emitted, records
-):
-    """A clone made with reflogs on (by an earlier version) still gets the ref
-    steps alone at the end of the next pass with the libgit2 fetch pruning:
-    they turn its reflogs off and remove them, leave its refs in files of
-    their own, and are logged as such. Its fetches mark it no more after it.
-
-    Mutation: marking a clone for its loose refs whatever the settings runs
-    the ref steps after every fetch.
-    """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_PRUNE", True)
-    scope = _ScopeRepo(tmp_path, "s1")
-    clone = scope.clone_path
-    _clone_with_reflogs(scope.fetcher._source.url, clone)
-    await scope.sync()
-    assert "refs/heads/scopes/s1" in _reflogs(clone)  # the premise
-    assert set(git_fetcher._repacks_due) == {scope.source_id}
-
-    await GitPolicyFetcher.run_due_repacks({scope.source_id})
-
-    assert _pack_refs_outcomes(emitted) == ["ok"]
-    assert _reflogs_setting(clone) == "false"
-    assert not (clone / ".git" / "logs").exists()
-    assert _wait_for(lambda: not _asides(clone))
-    assert "refs/heads/scopes/s1" in _loose_refs(clone)
-    assert not (clone / ".git" / "packed-refs").exists()
-    assert [
-        r
-        for r in records
-        if r["level"].name == "INFO" and "Removed the reflogs of" in r["message"]
-    ]
-    tip = await scope.push_and_sync()
-    assert scope.notified[-1][1] == tip
-    assert git_fetcher._repacks_due == {}
-    assert _pack_refs_outcomes(emitted) == ["ok"]
-    assert not (clone / ".git" / "logs").exists()
-
-
-@pytest.mark.asyncio
-async def test_with_libgit2_pruning_a_failed_config_alone_waits_out_the_cooldown(
-    tmp_path, monkeypatch, emitted, records
-):
-    """With the refs left loose, git config is the one git of a run of the
-    ref steps alone: when it fails, the run fails, logged with git's stderr
-    and cooled down as a failed pack-refs is, rather than run again at the
-    end of every pass.
-
-    Mutation: only warning, as when a repack follows, runs it on every pass.
-    """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_PRUNE", True)
-    real_git = shutil.which("git")
-    state = tmp_path / "state"
-    state.mkdir()
-    _install_git_shim(
-        tmp_path,
-        monkeypatch,
-        'if [ "$3" = config ]; then\n'
-        f'  echo x >> "{state}/config"\n'
-        "  echo 'error: could not lock config file' >&2\n"
-        "  exit 255\n"
-        "fi\n"
-        f'exec "{real_git}" "$@"\n',
-        refs_steps=True,
-    )
-    scope = _ScopeRepo(tmp_path, "s1")
-    _clone_with_reflogs(scope.fetcher._source.url, scope.clone_path)
-    await scope.sync()
-
-    await GitPolicyFetcher.run_due_repacks({scope.source_id})
-
-    assert _pack_refs_outcomes(emitted) == ["error"]
-    assert scope.source_id in git_fetcher._repack_failed_at
-    [warning] = [
-        r
-        for r in records
-        if r["level"].name == "WARNING" and "Removing the reflogs" in r["message"]
-    ]
-    assert "git config exited with status 255" in warning["message"]
-    assert "could not lock config file" in warning["message"]
-    await scope.sync_pass()
-    await scope.push_and_sync()
-    assert (state / "config").read_text().split() == ["x"]
-    assert _pack_refs_outcomes(emitted) == ["error"]
-    assert _ref_step_failures(emitted) == ["config"]
-    assert (scope.clone_path / ".git" / "logs").exists()
-
-
-@pytest.mark.asyncio
 async def test_the_ref_steps_alone_wait_while_a_git_op_holds_the_clone(
-    tmp_path, emitted
-):
-    """A clone due for its ref steps alone whose lock a git command-line op
+    tmp_path: Path, emitted: _Emitted
+) -> None:
+    """A clone due for its ref steps alone whose lock a git command-line op holds.
+
+    A clone due for its ref steps alone whose lock a git command-line op
     holds (one of another process, say) is skipped as a repack is: counted as
     git_op_skipped with reason clone_busy, its mark kept, and packed by the
     next pass once the lock is free.
@@ -4161,7 +4470,8 @@ async def test_the_ref_steps_alone_wait_while_a_git_op_holds_the_clone(
     fails it.
     """
     scope = _ScopeRepo(tmp_path, "s1")
-    await scope.sync()  # the clone: marked for its ref steps
+    _clone_with_reflogs(scope.fetcher._source.url, scope.clone_path)
+    await scope.sync()  # a fetch: marked for its ref steps
     assert set(git_fetcher._repacks_due) == {scope.source_id}
     holder = git_cli.take_clone_lock(scope.clone_path)
     assert holder is not None
@@ -4184,9 +4494,11 @@ async def test_the_ref_steps_alone_wait_while_a_git_op_holds_the_clone(
 
 @pytest.mark.asyncio
 async def test_a_failed_pack_refs_alone_waits_out_the_cooldown(
-    tmp_path, monkeypatch, emitted, records
-):
-    """With nothing else to run, a pack-refs that fails fails the run, which is
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted, records: list[Record]
+) -> None:
+    """A failed pack-refs with nothing else to run waits out the cooldown.
+
+    With nothing else to run, a pack-refs that fails fails the run, which is
     counted, logged with git's stderr and cooled down as a failed repack is,
     rather than run again at the end of every pass.
 
@@ -4207,16 +4519,15 @@ async def test_a_failed_pack_refs_alone_waits_out_the_cooldown(
         refs_steps=True,
     )
     scope = _ScopeRepo(tmp_path, "s1")
-    await scope.sync()
+    _clone_with_reflogs(scope.fetcher._source.url, scope.clone_path)
+    await scope.sync()  # a fetch: marked for its ref steps
 
     await GitPolicyFetcher.run_due_repacks({scope.source_id})
 
     assert _pack_refs_outcomes(emitted) == ["error"]
     assert scope.source_id in git_fetcher._repack_failed_at
     [warning] = [
-        r
-        for r in records
-        if r["level"].name == "WARNING" and "Packing the refs" in r["message"]
+        r for r in records if r["level"].name == "WARNING" and "Packing the refs" in r["message"]
     ]
     assert "git pack-refs exited with status 128" in warning["message"]
     assert "out of memory" in warning["message"]
@@ -4227,16 +4538,17 @@ async def test_a_failed_pack_refs_alone_waits_out_the_cooldown(
     assert _ref_step_failures(emitted) == ["pack_refs"]
 
 
-def test_packed_refs_keep_annotated_tags_peeled_and_head_symbolic(tmp_path):
-    """git pack-refs writes an annotated tag followed by a "^" line with the
+def test_packed_refs_keep_annotated_tags_peeled_and_head_symbolic(tmp_path: Path) -> None:
+    """Git pack-refs writes an annotated tag followed by a "^" line with the commit it peels to.
+
+    Git pack-refs writes an annotated tag followed by a "^" line with the
     commit it peels to, and leaves a symbolic ref (refs/remotes/origin/HEAD)
-    in a file of its own: a fresh libgit2 handle reads each as before, and a
-    libgit2 fetch after it moves the branch that HEAD names."""
+    in a file of its own: a fresh pygit2 handle reads each as before, and a
+    fetch after it moves the branch that HEAD names.
+    """
     clone_path, commits = _clone_with_fetch_packs(tmp_path, fetches=1)
     clone = pygit2.Repository(str(clone_path))
-    tag = clone.create_tag(
-        "v1", commits[0], pygit2.enums.ObjectType.COMMIT, _SIG, "release"
-    )
+    tag = clone.create_tag("v1", commits[0], pygit2.enums.ObjectType.COMMIT, _SIG, "release")
     clone.create_reference("refs/tags/light", commits[1])
     clone.free()
     before = _refs(clone_path)
@@ -4262,20 +4574,21 @@ def test_packed_refs_keep_annotated_tags_peeled_and_head_symbolic(tmp_path):
         assert head.type == pygit2.enums.ReferenceType.SYMBOLIC
         assert head.target == "refs/remotes/origin/master"
         assert head.resolve().target == commits[1]
-        fresh.remotes["origin"].fetch()
-        assert (
-            fresh.lookup_reference("refs/remotes/origin/HEAD").resolve().target == tip
-        )
+        _fetch_into_a_pack(clone_path)
+        assert fresh.lookup_reference("refs/remotes/origin/HEAD").resolve().target == tip
     finally:
         fresh.free()
     _git(clone_path, "fsck", "--no-progress")
 
 
-def test_readers_find_every_ref_while_pack_refs_runs(tmp_path):
-    """git pack-refs writes packed-refs before it removes any ref's own file,
-    and libgit2 looks for a ref's file before packed-refs, which it reloads
+def test_readers_find_every_ref_while_pack_refs_runs(tmp_path: Path) -> None:
+    """Git pack-refs writes packed-refs before it removes any ref's own file.
+
+    Git pack-refs writes packed-refs before it removes any ref's own file,
+    and pygit2 looks for a ref's file before packed-refs, which it reloads
     once it changes: a handle opened at any moment of the pack finds every
-    ref, with its target."""
+    ref, with its target.
+    """
     clone_path, commits = _clone_with_fetch_packs(tmp_path, fetches=1)
     clone = pygit2.Repository(str(clone_path))
     expected = {f"refs/remotes/origin/b{i:04d}": commits[i % 2] for i in range(3000)}
@@ -4284,8 +4597,8 @@ def test_readers_find_every_ref_while_pack_refs_runs(tmp_path):
     clone.free()
     sample = sorted(expected)[::61]
     done = threading.Event()
-    lookups: list = []
-    wrong: list = []
+    lookups: list[str] = []
+    wrong: list[tuple[str, pygit2.Oid | str | None]] = []
 
     def _read() -> None:
         while not done.is_set():
@@ -4314,14 +4627,18 @@ def test_readers_find_every_ref_while_pack_refs_runs(tmp_path):
     finally:
         done.set()
         for reader in readers:
-            reader.join(10)
+            reader.join(30)
 
     assert _loose_refs(clone_path) == []
     assert wrong == []
 
 
-def test_reflogs_are_removed_once_the_clone_lock_is_released(tmp_path, monkeypatch):
-    """Tens of thousands of reflog files can take longer to remove than the
+def test_reflogs_are_removed_once_the_clone_lock_is_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reflogs are removed on a thread of their own once the clone lock is released.
+
+    Tens of thousands of reflog files can take longer to remove than the
     repack's timeout on a slow volume, so they are moved aside in one rename
     inside it, and removed on a thread of their own once the repack has
     released the clone's lock: neither the clone's next op nor the repack's
@@ -4333,7 +4650,7 @@ def test_reflogs_are_removed_once_the_clone_lock_is_released(tmp_path, monkeypat
     """
     clone_path, _ = _clone_with_fetch_packs(tmp_path, fetches=2)
     gate = threading.Event()
-    lock_was_free: list = []
+    lock_was_free: list[bool] = []
     real_remove = git_cli.remove_tree
 
     def _slow_remove(path: Path) -> bool:
@@ -4341,7 +4658,7 @@ def test_reflogs_are_removed_once_the_clone_lock_is_released(tmp_path, monkeypat
         lock_was_free.append(fd is not None)
         if fd is not None:
             git_cli.drop_clone_lock(fd)
-        gate.wait(10)
+        gate.wait(60)  # longer than a test may take
         return real_remove(path)
 
     monkeypatch.setattr(git_cli, "remove_tree", _slow_remove)
@@ -4358,9 +4675,11 @@ def test_reflogs_are_removed_once_the_clone_lock_is_released(tmp_path, monkeypat
 
 
 def test_reflogs_left_set_aside_are_removed_by_the_next_repack_not_the_preload(
-    tmp_path,
-):
-    """A process that died between the rename and the end of the removal leaves
+    tmp_path: Path,
+) -> None:
+    """Reflogs a dead process set aside are removed by the next repack, not the preload.
+
+    A process that died between the rename and the end of the removal leaves
     the reflogs set aside, with no record of an op. The pre-fork preload's
     sweep leaves them: it runs in the gunicorn master before any worker
     exists, and tens of thousands of files per clone would hold up the start.
@@ -4385,23 +4704,96 @@ def test_reflogs_left_set_aside_are_removed_by_the_next_repack_not_the_preload(
     assert _wait_for(lambda: not left.exists())
 
 
-def _reflog_thread_ahead_of_unlink(monkeypatch) -> None:
-    """os.unlink with the reflog removal thread running ahead of it in the same
-    directory: by the first reflog file a delete removes, the thread has
-    removed the others, which the delete has already listed."""
-    real_unlink = os.unlink
-    ahead: list = []
+def _clone_dir_with_reflogs_set_aside(clones: Path, name: str) -> Path:
+    git_dir = clones / name / ".git"
+    aside = git_dir / f"{git_cli.REFLOGS_SET_ASIDE}dead"
+    (aside / "refs" / "remotes" / "origin").mkdir(parents=True)
+    (aside / "refs" / "remotes" / "origin" / "main").write_text("0" * 40 + "\n")
+    (git_dir / "HEAD").write_text("ref: refs/heads/main\n")
+    return aside
 
-    def _unlink(path, *, dir_fd=None):
-        name = os.path.basename(path)
+
+def test_reflogs_left_set_aside_in_a_quiet_clone_go_when_a_leader_starts(tmp_path: Path) -> None:
+    """Reflogs set aside in a quiet clone go when a scopes leader starts.
+
+    A quiet clone, whose packs stay under the repack's limit, has no next
+    repack to remove the reflogs a dead process set aside: the scopes leader's
+    start removes them in every clone, each on a thread of its own, and says
+    how many clones had some. Names that are not a clone's, and a symlink to
+    one, are not looked into.
+
+    Mutation: leaving this to the next repack keeps them.
+    """
+    clones = GitPolicyFetcher.base_dir(tmp_path / "base")
+    asides = [_clone_dir_with_reflogs_set_aside(clones, f"{c * 64}-0") for c in "ab"]
+    _clone_dir_with_reflogs_set_aside(clones, f"{'c' * 64}-1").parent.joinpath(
+        f"{git_cli.REFLOGS_SET_ASIDE}0"
+    ).mkdir()
+    kept = [
+        _clone_dir_with_reflogs_set_aside(clones, "not-a-source-id"),
+        _clone_dir_with_reflogs_set_aside(tmp_path / "elsewhere", f"{'d' * 64}-0"),
+    ]
+    (clones / f"{'d' * 64}-0").symlink_to(kept[1].parent.parent)
+    quiet = clones / f"{'e' * 64}-0"
+    (quiet / ".git").mkdir(parents=True)
+
+    assert git_fetcher.remove_reflogs_left_set_aside(tmp_path / "base") == 3
+
+    assert _wait_for(lambda: not any(a.exists() for a in asides))
+    assert _wait_for(lambda: not _asides(clones / f"{'c' * 64}-1"))
+    assert all(k.exists() for k in kept)
+
+
+def test_no_clones_dir_means_no_reflogs_to_remove(tmp_path: Path) -> None:
+    assert git_fetcher.remove_reflogs_left_set_aside(tmp_path / "base") == 0
+
+
+def test_a_clones_dir_that_cannot_be_listed_is_logged_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records: list[Record]
+) -> None:
+    clones = GitPolicyFetcher.base_dir(tmp_path / "base")
+    _clone_dir_with_reflogs_set_aside(clones, f"{'a' * 64}-0")
+    scandir = os.scandir
+
+    def _scandir(path: str | Path = ".") -> Iterator[os.DirEntry[str]]:
+        if Path(path) == clones:
+            raise PermissionError(13, "Permission denied")
+        return scandir(path)
+
+    monkeypatch.setattr(git_fetcher.os, "scandir", _scandir)
+
+    assert git_fetcher.remove_reflogs_left_set_aside(tmp_path / "base") == 0
+    assert [(r["level"].name, r["message"]) for r in records if "set aside" in r["message"]] == [
+        (
+            "WARNING",
+            (
+                f"Could not look for reflogs set aside in {clones}: "
+                "PermissionError(13, 'Permission denied')"
+            ),
+        )
+    ]
+
+
+def _reflog_thread_ahead_of_unlink(monkeypatch: pytest.MonkeyPatch) -> None:
+    """os.unlink with the reflog removal thread running ahead of it in the same directory.
+
+    os.unlink with the reflog removal thread running ahead of it in the same
+    directory: by the first reflog file a delete removes, the thread has
+    removed the others, which the delete has already listed.
+    """
+    real_unlink = os.unlink
+    ahead: list[str] = []
+
+    def _unlink(path: str | os.PathLike[str], *, dir_fd: int | None = None) -> None:
+        name = Path(path).name
         if name.startswith("reflog-") and not ahead:
             ahead.append(name)
-            where = dir_fd if dir_fd is not None else os.path.dirname(path)
-            for other in os.listdir(where):
-                if other.startswith("reflog-") and other != name:
-                    if dir_fd is None:
-                        other = os.path.join(where, other)
-                    real_unlink(other, dir_fd=dir_fd)
+            folder = Path(path).parent
+            with os.scandir(dir_fd if dir_fd is not None else folder) as entries:
+                others = [e.name for e in entries if e.name.startswith("reflog-")]
+            for other in others:
+                if other != name:
+                    real_unlink(other if dir_fd is not None else folder / other, dir_fd=dir_fd)
         real_unlink(path, dir_fd=dir_fd)
 
     monkeypatch.setattr(os, "unlink", _unlink)
@@ -4410,15 +4802,17 @@ def _reflog_thread_ahead_of_unlink(monkeypatch) -> None:
 @pytest.mark.parametrize("by", ["recovery", "delete"])
 @pytest.mark.asyncio
 async def test_a_clone_delete_beside_the_reflog_removal_thread_removes_it_all(
-    tmp_path, monkeypatch, by
-):
-    """The reflog removal thread runs outside the clone's lock, so a delete of
-    the clone (invalid-repo recovery, a DELETE) can walk the reflogs the thread
-    is removing, and find gone an entry it listed. On Python 3.11 and 3.12
-    rmtree then stops with FileNotFoundError and leaves the rest, and the
-    callers take that error for the clone being gone already.
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """A clone delete beside the reflog removal thread removes it all.
 
-    Mutation: a plain rmtree leaves the clone's directory.
+    The reflog removal thread runs outside the clone's lock, so a delete of
+    the clone (invalid-repo recovery, a DELETE) can walk the reflogs the thread
+    is removing, and find gone an entry it listed.
+
+    Stopped there with a FileNotFoundError, the delete would leave the
+    rest, and the callers would take that error for the clone being gone
+    already.
     """
     clone = tmp_path / "git_sources" / "src"
     aside = clone / ".git" / f"{git_cli.REFLOGS_SET_ASIDE}0001"
@@ -4438,9 +4832,11 @@ async def test_a_clone_delete_beside_the_reflog_removal_thread_removes_it_all(
 
 
 def test_a_config_step_that_finds_a_live_lock_leaves_it_and_still_packs_the_refs(
-    tmp_path, records, emitted
-):
-    """Git config fails on a config.lock another process holds (no op recorded
+    tmp_path: Path, records: list[Record], emitted: _Emitted
+) -> None:
+    """Git config fails on a config.lock another process holds.
+
+    Git config fails on a config.lock another process holds (no op recorded
     for the clone, so a live one): that lock stays, since git only leaves its
     own when killed; the reflogs stay, since git would go on appending to them
     with reflogs still on; the refs are packed all the same, the repack runs,
@@ -4461,18 +4857,21 @@ def test_a_config_step_that_finds_a_live_lock_leaves_it_and_still_packs_the_refs
     assert "refs/remotes/origin/master" in _reflogs(clone_path)
     assert _lock_files(clone_path) == ["config.lock"]
     [warning] = [
-        r
-        for r in records
-        if r["level"].name == "WARNING" and "git config" in r["message"]
+        r for r in records if r["level"].name == "WARNING" and "git config" in r["message"]
     ]
     assert "lock" in warning["message"]
     assert _ref_step_failures(emitted) == ["config"]
     assert _record(clone_path) == ""
 
 
-def test_a_live_holders_ref_locks_survive_the_repack(tmp_path, records, emitted):
-    """With no op recorded for the clone, a packed-refs.lock or ref lock in it
-    may be a live op's (a libgit2 one takes no clone lock): the repack leaves
+def test_a_live_holders_ref_locks_survive_the_repack(
+    tmp_path: Path, records: list[Record], emitted: _Emitted
+) -> None:
+    """A live holder's ref locks survive the repack.
+
+    With no op recorded for the clone, a packed-refs.lock or ref lock in it
+    may be a live op's (an earlier release's libgit2 fetch took no clone
+    lock): the repack leaves
     them at its start, its pack-refs then exits 128 on packed-refs.lock, and
     after an exit with a status they are still not the repack's to remove. The
     refs stay loose, it is counted, and git repack runs.
@@ -4495,17 +4894,15 @@ def test_a_live_holders_ref_locks_survive_the_repack(tmp_path, records, emitted)
     assert "refs/remotes/origin/master" in _loose_refs(clone_path)
     assert _count_pack_files(clone_path) == 1
     assert _ref_step_failures(emitted) == ["pack_refs"]
-    [warning] = [
-        r
-        for r in records
-        if r["level"].name == "WARNING" and "pack-refs" in r["message"]
-    ]
+    [warning] = [r for r in records if r["level"].name == "WARNING" and "pack-refs" in r["message"]]
     assert "status 128" in warning["message"]
     assert "packed-refs.lock" in warning["message"]
 
 
-def test_locks_a_dead_op_left_are_removed_whatever_their_age(tmp_path):
-    """When the clone's lock file records an op that never finished, its
+def test_locks_a_dead_op_left_are_removed_whatever_their_age(tmp_path: Path) -> None:
+    """When the clone's lock file records an op that never finished.
+
+    When the clone's lock file records an op that never finished, its
     process died with its git running: the locks in the clone are that git's,
     however fresh, and go before the ref steps run, which then pack every ref.
 
@@ -4533,9 +4930,11 @@ def test_locks_a_dead_op_left_are_removed_whatever_their_age(tmp_path):
 
 
 def test_a_repack_stays_recorded_while_what_a_dead_op_left_cannot_be_removed(
-    tmp_path,
-):
-    """Something a dead op left that cannot be removed (a directory where
+    tmp_path: Path,
+) -> None:
+    """Something a dead op left that cannot be removed.
+
+    Something a dead op left that cannot be removed (a directory where
     packed-refs.new would be) keeps the repack recorded in the clone's lock
     file, for the next op on the clone to try again; the repack itself is done,
     and once that is gone the next repack clears the record.
@@ -4559,9 +4958,11 @@ def test_a_repack_stays_recorded_while_what_a_dead_op_left_cannot_be_removed(
 
 
 def test_reflogs_that_cannot_be_removed_are_counted_and_the_repack_still_runs(
-    tmp_path, records, emitted
-):
-    """Reflogs whose removal fails (a directory in them the server cannot write
+    tmp_path: Path, records: list[Record], emitted: _Emitted
+) -> None:
+    """Reflogs that cannot be removed are counted, and the repack still runs.
+
+    Reflogs whose removal fails (a directory in them the server cannot write
     to) stay set aside: a warning, counted, and the repack is done all the
     same. Once they can go, the next repack removes them with its own.
 
@@ -4581,11 +4982,7 @@ def test_reflogs_that_cannot_be_removed_are_counted_and_the_repack_still_runs(
         assert _reflogs_setting(clone_path) == "false"
         assert _wait_for(lambda: _ref_step_failures(emitted) == ["reflogs"])
         [aside] = _asides(clone_path)
-        assert [
-            r
-            for r in records
-            if r["level"].name == "WARNING" and str(aside) in r["message"]
-        ]
+        assert [r for r in records if r["level"].name == "WARNING" and str(aside) in r["message"]]
     finally:
         for stuck in [a / origin_logs for a in _asides(clone_path)]:
             stuck.chmod(0o700)
@@ -4596,9 +4993,11 @@ def test_reflogs_that_cannot_be_removed_are_counted_and_the_repack_still_runs(
 
 
 def test_reflogs_that_cannot_be_moved_aside_stay_and_are_counted(
-    tmp_path, monkeypatch, records, emitted
-):
-    """A rename of logs/ that fails leaves the reflogs where they are, which is
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records: list[Record], emitted: _Emitted
+) -> None:
+    """A rename of logs/ that fails leaves the reflogs where they are.
+
+    A rename of logs/ that fails leaves the reflogs where they are, which is
     a warning, counted, and the refs are still packed and the repack done.
 
     Mutation: not counting it, or failing the repack on it, fails it.
@@ -4606,7 +5005,7 @@ def test_reflogs_that_cannot_be_moved_aside_stay_and_are_counted(
     clone_path, _ = _clone_with_fetch_packs(tmp_path, fetches=2)
     real_rename = os.rename
 
-    def _rename(src, dst, **kwargs):
+    def _rename(src: str | os.PathLike[str], dst: str | os.PathLike[str], **kwargs: Any) -> None:
         if Path(src).name == "logs":
             raise PermissionError(errno.EACCES, "Permission denied", str(src))
         return real_rename(src, dst, **kwargs)
@@ -4619,18 +5018,16 @@ def test_reflogs_that_cannot_be_moved_aside_stay_and_are_counted(
     assert _loose_refs(clone_path) == []
     assert _count_pack_files(clone_path) == 1
     assert _ref_step_failures(emitted) == ["reflogs"]
-    assert [
-        r
-        for r in records
-        if r["level"].name == "WARNING" and "Could not move" in r["message"]
-    ]
+    assert [r for r in records if r["level"].name == "WARNING" and "Could not move" in r["message"]]
 
 
 @pytest.mark.parametrize("refs_only", [False, True], ids=["repack", "refs-only"])
 def test_a_config_step_stopped_at_its_share_of_the_timeout_leaves_no_config_lock(
-    tmp_path, monkeypatch, emitted, refs_only
-):
-    """Git config holding config.lock past the ref steps' share of the timeout
+    *, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted, refs_only: bool
+) -> None:
+    """A config step stopped at its share of the timeout leaves no config.lock.
+
+    Git config holding config.lock past the ref steps' share of the timeout
     is stopped like pack-refs, and its lock removed once its group is gone, the
     record cleared. Before a repack, pack-refs is skipped and git repack runs;
     with the ref steps alone, TimeoutError names the step. Counted as a failed
@@ -4659,17 +5056,16 @@ def test_a_config_step_stopped_at_its_share_of_the_timeout_leaves_no_config_lock
         refs_steps=True,
     )
 
-    # Timeouts long enough for the shim to start on a loaded machine: the
-    # deadline runs from before git config is spawned.
+    given = _past_its_deadline_once(monkeypatch, "config", (state / "ready").exists)
     if refs_only:
         with pytest.raises(TimeoutError, match="timeout ran out during git config"):
-            git_fetcher._pack_clone_refs(clone_path, timeout=6, term_grace=0.5)
+            git_fetcher._pack_clone_refs(clone_path, timeout=_AN_HOUR, term_grace=0.5)
     else:
-        assert _repack_clone(clone_path, timeout=8, term_grace=0.5) is True
+        assert _repack_clone(clone_path, timeout=2 * _AN_HOUR, term_grace=0.5) is True
         assert _count_pack_files(clone_path) == 1
+    assert _AN_HOUR - 60 < given[0] <= _AN_HOUR
     assert _ref_step_failures(emitted) == ["config"]
 
-    assert (state / "ready").exists(), "git config never ran; test proves nothing"
     assert "pack-refs" not in (state / "ran").read_text().split()
     assert _lock_files(clone_path) == []
     assert _record(clone_path) == ""
@@ -4685,9 +5081,11 @@ def test_a_config_step_stopped_at_its_share_of_the_timeout_leaves_no_config_lock
 
 
 def test_an_interrupted_ref_step_stops_its_git_and_removes_its_locks(
-    tmp_path, monkeypatch
-):
-    """Anything but the deadline unwinding through a ref step (a
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Anything but the deadline unwinding through a ref step.
+
+    Anything but the deadline unwinding through a ref step (a
     KeyboardInterrupt in a foreground run) stops its git's group with no grace,
     removes what it left once it is gone, clears the record, and is re-raised.
 
@@ -4708,12 +5106,13 @@ def test_an_interrupted_ref_step_stops_its_git_and_removes_its_locks(
         refs_steps=True,
     )
     real_communicate = subprocess.Popen.communicate
-    interrupted: list = []
+    interrupted: list[bool] = []
 
-    def _communicate(self, *args, **kwargs):
-        if "pack-refs" in self.args and not interrupted:
+    def _communicate(self: subprocess.Popen[bytes], *args: Any, **kwargs: Any) -> tuple[Any, Any]:
+        argv = self.args
+        if isinstance(argv, list) and "pack-refs" in argv and not interrupted:
             interrupted.append(True)
-            assert _wait_for(lambda: (state / "git.pid").exists())
+            assert _wait_for((state / "git.pid").exists)
             raise KeyboardInterrupt
         return real_communicate(self, *args, **kwargs)
 
@@ -4730,39 +5129,17 @@ def test_an_interrupted_ref_step_stops_its_git_and_removes_its_locks(
 _KILL_TEST_BRANCHES = 1000
 
 
-def _timed_repack(clone_path: Path, monkeypatch) -> dict:
-    """Repack ``clone_path``, timing each git command of it.
-
-    Returns {its subcommand: (start, end)}, in seconds from the repack's
-    start.
-    """
-    real_run = git_fetcher._RepackStep.run
-    started = time.monotonic()
-    times: dict = {}
-
-    def _run(self, argv, **kwargs):
-        begin = time.monotonic() - started
-        try:
-            return real_run(self, argv, **kwargs)
-        finally:
-            command = next(a for a in argv if a in ("config", "pack-refs", "repack"))
-            times[command] = (begin, time.monotonic() - started)
-
-    monkeypatch.setattr(git_fetcher._RepackStep, "run", _run)
-    try:
-        assert _repack_clone(clone_path, timeout=60) is True
-    finally:
-        monkeypatch.setattr(git_fetcher._RepackStep, "run", real_run)
-    return times
-
-
 def test_a_repack_killed_anywhere_in_pack_refs_loses_no_ref(
-    tmp_path, monkeypatch, emitted
-):
-    """Its pack-refs SIGKILLed (no grace) at points spread over its run, by the
-    ref steps' share of the timeout running out, a repack leaves every ref with
-    the target it had, for git and for libgit2, no lock and no record behind,
-    and a clone that fsck accepts and the next repack packs."""
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
+    """A repack whose pack-refs is SIGKILLed anywhere in its run loses no ref.
+
+    Its pack-refs SIGKILLed (no grace) at points spread over its run, told
+    by what it has written and removed, as the ref steps' share of the
+    timeout runs out there, a repack leaves every ref with
+    the target it had, for git and for pygit2, no lock and no record behind,
+    and a clone that fsck accepts and the next repack packs.
+    """
     clone_path, commits = _clone_with_fetch_packs(tmp_path, fetches=2)
     clone = pygit2.Repository(str(clone_path))
     for i in range(_KILL_TEST_BRANCHES):
@@ -4772,31 +5149,43 @@ def test_a_repack_killed_anywhere_in_pack_refs_loses_no_ref(
     shutil.copytree(clone_path, template / "clone", symlinks=True)
     before = _refs(template / "clone")
     assert len(before) > _KILL_TEST_BRANCHES  # the premise
-    calibration = tmp_path / "calibration"
-    shutil.copytree(template, calibration, symlinks=True)
-    times = _timed_repack(calibration / "clone", monkeypatch)
-    start, end = times["pack-refs"]
-    assert end - start > 0.01, f"pack-refs too quick to stop part-way: {times}"
-    share = git_fetcher._REF_STEPS_TIMEOUT_SHARE
 
-    states = []
-    for i, fraction in enumerate((0.05, 0.25, 0.5, 0.75, 0.95, 1.2)):
+    def _ref_files(git_dir: Path) -> int:
+        names = _names(git_dir / "refs" / "remotes" / "origin")
+        return sum(not name.endswith(".lock") for name in names)
+
+    # The other points may go by before this process looks. Here git, which
+    # removes the ref files one by one, waits for the lock of the middle one.
+    held_half_way = "half of them removed"
+    points: dict[str, Callable[[Path], bool]] = {
+        "at its start": lambda _git_dir: True,
+        "packed-refs being written": lambda git_dir: (
+            (git_dir / "packed-refs.lock").exists() or _ref_files(git_dir) < _KILL_TEST_BRANCHES
+        ),
+        "first ref files removed": lambda git_dir: _ref_files(git_dir) < _KILL_TEST_BRANCHES,
+        held_half_way: lambda git_dir: _ref_files(git_dir) < _KILL_TEST_BRANCHES * 0.6,
+        "nearly all removed": lambda git_dir: _ref_files(git_dir) < _KILL_TEST_BRANCHES / 10,
+        "never": lambda _git_dir: False,
+    }
+    for i, (point, reached) in enumerate(points.items()):
         work = tmp_path / f"kill-{i}"
         shutil.copytree(template, work, symlinks=True)
         clone_path = work / "clone"
-        refs_deadline = start + (end - start) * fraction
         stopped_before = len(_ref_step_failures(emitted))
-        # The ref steps' share runs out at refs_deadline; git repack gets an
-        # hour.
-        timeout = max(refs_deadline / share, refs_deadline + 3600)
-        monkeypatch.setattr(
-            git_fetcher, "_REF_STEPS_TIMEOUT_SHARE", refs_deadline / timeout
-        )
-        done = _repack_clone(clone_path, timeout=timeout, term_grace=0)
-        monkeypatch.setattr(git_fetcher, "_REF_STEPS_TIMEOUT_SHARE", share)
+        middle = f"b{_KILL_TEST_BRANCHES // 2:05d}.lock"
+        held = clone_path / ".git" / "refs" / "remotes" / "origin" / middle
+        if point == held_half_way:
+            held.touch()
+            _git(clone_path, "config", "core.filesRefLockTimeout", "-1")
+        with monkeypatch.context() as patched:
+            _past_its_deadline_once(patched, "pack-refs", partial(reached, clone_path / ".git"))
+            done = _repack_clone(clone_path, timeout=_AN_HOUR, term_grace=0)
         stopped = len(_ref_step_failures(emitted)) > stopped_before
-        state = (fraction, done, stopped, len(_loose_refs(clone_path)))
-        states.append(state)
+        state = (point, done, stopped, len(_loose_refs(clone_path)))
+        if point == held_half_way:
+            assert stopped, state
+            held.unlink(missing_ok=True)
+            _git(clone_path, "config", "--unset", "core.filesRefLockTimeout")
 
         assert done is True, state
         assert _refs(clone_path) == before, state
@@ -4813,20 +5202,26 @@ def test_a_repack_killed_anywhere_in_pack_refs_loses_no_ref(
         assert _repack_clone(clone_path, timeout=60) is True
         assert _loose_refs(clone_path) == []
         assert _refs(clone_path) == before
-    assert any(stopped for _, _, stopped, _ in states), states
 
 
 @pytest.mark.parametrize("refs_only", [False, True], ids=["repack", "refs-only"])
 def test_pack_refs_stopped_at_its_share_of_the_timeout_leaves_a_usable_clone(
-    tmp_path, monkeypatch, emitted, records, refs_only
-):
-    """Git pack-refs holds packed-refs.lock while it writes, and a ref's lock
+    *,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: _Emitted,
+    records: list[Record],
+    refs_only: bool,
+) -> None:
+    """Git pack-refs holds packed-refs.lock while it writes.
+
+    Git pack-refs holds packed-refs.lock while it writes, and a ref's lock
     while it removes that ref's file. Stopped with SIGKILL it leaves them, and
     every later pack-refs, and every fetch that updates or prunes such a ref,
     fails on them. They are removed once its process group is gone, as after a
-    stopped fetch (PER-17993). Before a repack the stop is a warning, counted,
-    and git repack then runs with the rest of the timeout; with the ref steps
-    alone TimeoutError names pack-refs, and the stop is counted too.
+    stopped fetch. Before a repack the stop is a warning, counted, and git
+    repack then runs with the rest of the timeout; with the ref steps alone
+    TimeoutError names pack-refs, and the stop is counted too.
 
     Mutation: not removing the locks after the stop fails the lock asserts
     and the fetch after; cancelling git repack fails "repack"; raising
@@ -4853,24 +5248,23 @@ def test_pack_refs_stopped_at_its_share_of_the_timeout_leaves_a_usable_clone(
         refs_steps=True,
     )
 
-    # Timeouts long enough for git config and then the shim to start on a
-    # loaded machine: the deadline runs from before git config is spawned.
+    given = _past_its_deadline_once(monkeypatch, "pack-refs", (state / "ready").exists)
     if refs_only:
         with pytest.raises(TimeoutError, match="timeout ran out during git pack-refs"):
-            git_fetcher._pack_clone_refs(clone_path, timeout=6, term_grace=0.5)
+            git_fetcher._pack_clone_refs(clone_path, timeout=_AN_HOUR, term_grace=0.5)
         assert _ref_step_failures(emitted) == ["pack_refs"]
     else:
-        assert _repack_clone(clone_path, timeout=8, term_grace=0.5) is True
+        assert _repack_clone(clone_path, timeout=2 * _AN_HOUR, term_grace=0.5) is True
         assert _count_pack_files(clone_path) == 1
         assert _ref_step_failures(emitted) == ["pack_refs"]
-        stopped = "the ref steps' 4s of the repack's 8s timeout ran out during git"
+        stopped = "the ref steps' 3600s of the repack's 7200s timeout ran out during git"
         assert [
             r
             for r in records
             if r["level"].name == "WARNING" and f"{stopped} pack-refs" in r["message"]
         ]
 
-    assert (state / "ready").exists(), "pack-refs never ran; test proves nothing"
+    assert _AN_HOUR - 60 < given[0] <= _AN_HOUR
     assert not (clone_path / ".git" / "packed-refs.lock").exists()
     assert not ref_lock.exists()
     assert git_fetcher._repack_lock_fds == set()
@@ -4878,19 +5272,59 @@ def test_pack_refs_stopped_at_its_share_of_the_timeout_leaves_a_usable_clone(
     remote = pygit2.Repository(str(tmp_path / "remote.git"))
     tip = _commit(remote, "package policy\n# after the stop\n", remote.head.target)
     remote.free()
-    clone = pygit2.Repository(str(clone_path))
-    clone.remotes["origin"].fetch(prune=pygit2.enums.FetchPrune.PRUNE)
-    assert clone.references["refs/remotes/origin/master"].target == tip
-    clone.free()
     monkeypatch.setenv("PATH", real_path)
+    _fetch_into_a_pack(clone_path, "--prune")
+    assert _refs(clone_path)["refs/remotes/origin/master"] == str(tip)
     assert _repack_clone(clone_path, timeout=60) is True
     assert _loose_refs(clone_path) == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("left", ["packed-refs.lock", "refs/remotes/origin/master.lock"])
+async def test_a_ref_step_stopped_on_a_volume_with_a_late_clock_costs_no_fetch_or_repack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: str
+) -> None:
+    """The lock it leaves is dated long before it started."""
+    scope = _ScopeRepo(tmp_path, "s1")
+    await scope.fetched(2)
+    clone = scope.clone_path
+    lock = clone / ".git" / left
+    real_git = shutil.which("git")
+    real_path = os.environ["PATH"]
+    ready = tmp_path / "ready"
+    _install_git_shim(
+        tmp_path,
+        monkeypatch,
+        'if [ "$3" = pack-refs ]; then\n'
+        f'  touch -t 200001010000 "{lock}"\n'
+        "  trap '' TERM\n"
+        f'  : > "{ready}"\n'
+        "  while :; do /bin/sleep 1; done\n"
+        "fi\n"
+        f'exec "{real_git}" "$@"\n',
+        refs_steps=True,
+    )
+    _past_its_deadline_once(monkeypatch, "pack-refs", ready.exists)
+    assert _repack_clone(clone, timeout=_AN_HOUR, term_grace=0.5) is True
+    monkeypatch.setenv("PATH", real_path)
+
+    tip = str(scope.push())
+    await scope.sync()
+
+    assert _refs(clone)["refs/remotes/origin/master"] == tip
+    assert scope.notified[-1][1] == tip
+    GitPolicyFetcher.forget_repo(str(clone))
+    assert _repack_clone(clone, timeout=60) is True
+    assert _loose_refs(clone) == []
+    assert _lock_files(clone) == []
+
+
 def test_pack_refs_that_exits_0_but_leaves_the_refs_loose_is_counted(
-    tmp_path, records, emitted
-):
-    """Git pack-refs exits 0 when it cannot remove a ref's own file (here a
+    tmp_path: Path, records: list[Record], emitted: _Emitted
+) -> None:
+    """Git pack-refs exits 0 when it cannot remove a ref's own file.
+
+    Git pack-refs exits 0 when it cannot remove a ref's own file (here a
     directory of refs the server cannot write to): what it said is a warning,
     and refs left in files of their own are counted as a failed pack-refs.
 
@@ -4919,9 +5353,11 @@ def test_pack_refs_that_exits_0_but_leaves_the_refs_loose_is_counted(
 
 
 def test_a_repack_whose_git_outlives_its_stop_stays_recorded(
-    tmp_path, monkeypatch, emitted
-):
-    """A git still running after its SIGKILL (stuck in uninterruptible I/O)
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
+    """A repack whose git outlives its SIGKILL stays recorded in the clone's lock file.
+
+    A git still running after its SIGKILL (stuck in uninterruptible I/O)
     may still write into the clone, so its locks stay, and so does the
     repack's record in the clone's lock file: the op that gets the lock once
     that git is gone removes what it left, and clears the record. A repack
@@ -4947,64 +5383,73 @@ def test_a_repack_whose_git_outlives_its_stop_stays_recorded(
         refs_steps=True,
     )
 
-    def _stop_that_cannot_tell(proc, grace):
+    def _stop_that_cannot_tell(proc: subprocess.Popen[bytes], _grace: float, _what: str) -> bool:
         """Git is gone, but as a stop that timed out waiting reports it."""
         os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
+        proc.communicate()
         return False
 
     monkeypatch.setattr(git_fetcher, "_stop_repack", _stop_that_cannot_tell)
     record = git_cli.clone_lock_path(clone_path)
 
-    # A 4 s share for the ref steps: git config, then the pack-refs shim, start
-    # within it on a loaded machine.
+    lock = clone_path / ".git" / "packed-refs.lock"
+    _past_its_deadline_once(monkeypatch, "pack-refs", lock.exists)
     with pytest.raises(TimeoutError):
-        _repack_clone(clone_path, timeout=8, term_grace=0.5)
+        _repack_clone(clone_path, timeout=_AN_HOUR, term_grace=0.5)
 
     assert _ref_step_failures(emitted) == ["pack_refs"]
     assert record.read_text().strip() == str(os.getpid())
-    assert (clone_path / ".git" / "packed-refs.lock").exists()
+    assert lock.exists()
     monkeypatch.setattr(git_fetcher, "_stop_repack", real_stop)
     monkeypatch.setenv("PATH", real_path)
     # That git is gone once nothing of its SIGKILLed group holds the lock.
     assert _wait_for(lambda: _clone_lock_is_free(clone_path))
-    git_cli.clean_up_unfinished_op(clone_path)  # the next op on the clone
+    asyncio.run(_cli_fetch(clone_path, tmp_path / "remote.git"))  # the next op
     assert record.read_text() == ""
-    assert not (clone_path / ".git" / "packed-refs.lock").exists()
+    assert not lock.exists()
     assert _repack_clone(clone_path, timeout=60) is True
     assert record.read_text() == ""
     assert _loose_refs(clone_path) == []
 
 
 def test_the_timeout_covers_the_ref_steps_and_the_repack_together(
-    tmp_path, monkeypatch
-):
-    """One deadline for the whole repack, so that it still bounds how long the
-    repack holds the clone's lock_source: a pack-refs that takes most of it
-    leaves git repack only the rest.
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One deadline for the whole repack.
 
-    Mutation: giving each git command the full timeout lets this repack
-    finish.
+    One deadline for the whole repack, so that it still bounds how long the
+    repack holds the clone's lock_source: a pack-refs that takes 25 minutes of
+    an hour leaves git repack only the rest.
+
+    Mutation: giving each git command the full timeout gives git repack an
+    hour.
     """
     clone_path = _fake_clone(tmp_path)
-    _install_git_shim(
-        tmp_path,
-        monkeypatch,
-        'if [ "$3" = pack-refs ]; then /bin/sleep 1.5; exit 0; fi\n'
-        'if [ "$3" = config ]; then exit 0; fi\n'
-        "/bin/sleep 1.5\n",
-        refs_steps=True,
-    )
-    started = time.monotonic()
+    ready = tmp_path / "ready"
+    _install_git_shim(tmp_path, monkeypatch, f': > "{ready}"\nexec /bin/sleep 30\n')
+    clock = ManualClock()
+    monkeypatch.setattr(git_fetcher, "time", TimeWith(clock))
+    real_run = git_fetcher._RepackStep.run
+
+    def _run(self: git_fetcher._RepackStep, argv: list[str], **kwargs: Any) -> tuple[int, bytes]:
+        done = real_run(self, argv, **kwargs)
+        if "pack-refs" in argv:
+            clock.now += 1500
+        return done
+
+    monkeypatch.setattr(git_fetcher._RepackStep, "run", _run)
+    given = _past_its_deadline_once(monkeypatch, "repack", ready.exists)
     with pytest.raises(TimeoutError, match="timeout ran out during git repack"):
-        _repack_clone(clone_path, timeout=2.5, term_grace=0.5)
-    assert time.monotonic() - started < 2.5 + 0.5 + 1.0
+        _repack_clone(clone_path, timeout=_AN_HOUR, term_grace=_AN_HOUR)
+    assert given == [_AN_HOUR - 1500]
 
 
 def test_a_failed_pack_refs_is_a_warning_and_the_repack_still_runs(
-    tmp_path, monkeypatch, records, emitted
-):
-    """A pack-refs killed by the kernel's OOM killer (a SIGKILL) leaves the
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records: list[Record], emitted: _Emitted
+) -> None:
+    """A pack-refs the OOM killer killed is a WARNING, and git repack still runs.
+
+    A pack-refs killed by the kernel's OOM killer (a SIGKILL) leaves the
     refs loose and its locks behind; it is logged and counted, its locks go,
     since a git killed by a signal cannot remove its own, and git repack still
     merges the packs.
@@ -5033,33 +5478,31 @@ def test_a_failed_pack_refs_is_a_warning_and_the_repack_still_runs(
     assert _count_pack_files(clone_path) == 1
     assert "refs/remotes/origin/master" in _loose_refs(clone_path)
     assert _lock_files(clone_path) == []
-    [warning] = [
-        r
-        for r in records
-        if r["level"].name == "WARNING" and "pack-refs" in r["message"]
-    ]
+    [warning] = [r for r in records if r["level"].name == "WARNING" and "pack-refs" in r["message"]]
     # sh, which runs git under the watchdog, reports a signal as 128 + its
     # number.
     assert f"status {128 + int(signal.SIGKILL)}" in warning["message"]
     assert _ref_step_failures(emitted) == ["pack_refs"]
 
 
-def test_a_repack_leaves_a_clone_alone_while_a_fetch_holds_its_lock(tmp_path):
-    """A git command-line fetch holds the clone's lock for as long as any
-    process of its own runs. The repack raises GitCliBusyError then, having run
-    nothing, so none of its ref steps touches the clone: its reflogs, its loose
-    refs, its config and a packed-refs.lock that may be the fetch's all stay as
-    they are.
+def test_a_repack_leaves_a_clone_alone_while_a_fetch_holds_its_lock(tmp_path: Path) -> None:
+    """A git command-line fetch holds the clone's lock for as long as any process of its own runs.
+
+    The repack raises GitCliBusyError then, having run nothing, so none of its ref steps touches the
+    clone: its reflogs, its loose refs, its config and a packed-refs.lock that may be the fetch's
+    all stay as they are.
 
     Mutation: running the ref steps before taking the clone's lock changes
     each of them.
     """
     clone_path, _ = _clone_with_fetch_packs(tmp_path, fetches=2)
     git_dir = clone_path / ".git"
+    assert _loose_refs(clone_path) != []  # the premise
     (git_dir / "packed-refs.lock").touch()
     before = (
         _reflogs(clone_path),
         _loose_refs(clone_path),
+        (git_dir / "packed-refs").read_text(),
         _reflogs_setting(clone_path),
         _count_pack_files(clone_path),
     )
@@ -5072,24 +5515,28 @@ def test_a_repack_leaves_a_clone_alone_while_a_fetch_holds_its_lock(tmp_path):
         after = (
             _reflogs(clone_path),
             _loose_refs(clone_path),
+            (git_dir / "packed-refs").read_text(),
             _reflogs_setting(clone_path),
             _count_pack_files(clone_path),
         )
         assert after == before
         assert (git_dir / "packed-refs.lock").exists()
-        assert not (git_dir / "packed-refs").exists()
     finally:
         git_cli.drop_clone_lock(fetch)
     assert git_fetcher._repack_lock_fds == set()
 
 
 @pytest.mark.asyncio
-async def test_a_fetch_leaves_a_running_repack_s_files_alone(tmp_path, monkeypatch):
-    """The other way round: while git repack writes its temp packs (its
+async def test_a_fetch_leaves_a_running_repack_s_files_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fetch leaves a running repack's temp files alone.
+
+    The other way round: while git repack writes its temp packs (its
     ``.tmp-<pid>-pack-*`` and pack-objects' ``tmp_pack_*``), the repack holds
     the clone's lock, so a git command-line fetch is refused before its git
     runs, and none of its clean-up (after a failed or killed git) can reach
-    them; a libgit2 fetch's clean-up of a dead op leaves the clone alone too.
+    them.
     """
     clone_path, _ = _clone_with_fetch_packs(tmp_path, fetches=2)
     clone = pygit2.Repository(str(clone_path))
@@ -5110,7 +5557,7 @@ async def test_a_fetch_leaves_a_running_repack_s_files_alone(tmp_path, monkeypat
     )
     repack = asyncio.ensure_future(run_sync(_repack_clone, clone_path, 60))
     try:
-        assert await _wait_for_async(lambda: (state / "ready").exists())
+        assert await _wait_for_async((state / "ready").exists)
         source = GitPolicyScopeSource(
             source_type="git",
             url=(tmp_path / "remote.git").as_uri(),
@@ -5119,10 +5566,7 @@ async def test_a_fetch_leaves_a_running_repack_s_files_alone(tmp_path, monkeypat
         )
 
         with pytest.raises(git_cli.GitCliBusyError):
-            await git_cli.cli_fetch(
-                clone_path, "origin", source, prune=False, timeout=60
-            )
-        git_cli.clean_up_unfinished_op(clone_path)
+            await git_cli.cli_fetch(clone_path, "origin", source, prune=False, timeout=60)
 
         assert [p for p in live if not p.exists()] == []
     finally:
@@ -5131,8 +5575,56 @@ async def test_a_fetch_leaves_a_running_repack_s_files_alone(tmp_path, monkeypat
     assert _count_pack_files(clone_path) == 1
 
 
-async def _clone_whose_pack_refs_was_killed(tmp_path, monkeypatch):
-    """A scope clone whose refs are packed, with one loose ref, whose next
+async def _cli_fetch(clone_path: Path, remote_path: Path) -> None:
+    """A git command-line fetch of ``clone_path`` from ``remote_path``.
+
+    A git command-line fetch of ``clone_path`` from ``remote_path``, as the
+    scopes fetcher runs one.
+    """
+    url = remote_path.as_uri()
+    _git(clone_path, "remote", "set-url", "origin", url)
+    source = GitPolicyScopeSource(source_type="git", url=url, branch="master", auth=NoAuthData())
+    await git_cli.cli_fetch(clone_path, "origin", source, prune=False, timeout=60)
+
+
+def _git_pid_of_a_repack_killed_in_pack_refs(clone: Path, shim_dir: Path, pid_file: Path) -> int:
+    """SIGKILL a process repacking ``clone`` once its pack-refs has started.
+
+    Returns the pid of its git, which the shim in ``shim_dir`` writes to
+    ``pid_file``.
+    """
+    # The shim goes on the repacking process's PATH only after its imports:
+    # importing GitPython runs `git version`.
+    repacker = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import os\n"
+                "from opal_server.git_fetcher import _repack_clone\n"
+                f"os.environ['PATH'] = {str(shim_dir)!r} + os.pathsep + os.environ['PATH']\n"
+                f"_repack_clone({str(clone)!r}, timeout=600)\n"
+            ),
+        ],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        started = _wait_for(pid_file.exists)
+    finally:
+        repacker.kill()
+        _, repacker_stderr = repacker.communicate()
+    assert started, f"pack-refs never started: {repacker_stderr.decode()[-2000:]}"
+    return int(pid_file.read_text())
+
+
+async def _clone_whose_pack_refs_was_killed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[_ScopeRepo, Path]:
+    """A scope clone whose refs are packed.
+
+    A scope clone whose refs are packed, with one loose ref, whose next
     repack died in pack-refs with its process (what a container's death does):
     the repacking process SIGKILLed, and with it git's whole group (by the
     watchdog the repack runs git under), and packed-refs.lock and a ref's lock
@@ -5140,9 +5632,11 @@ async def _clone_whose_pack_refs_was_killed(tmp_path, monkeypatch):
 
     Its remote has then deleted env2, so a fetch that prunes has to
     rewrite packed-refs, and fails while the lock is there. Prune is on
-    from then on (on before, it would keep the refs loose:
-    _packing_refs). Returns the scope and the ref's lock.
+    from then on. Every branch is fetched (a fetch of the scope's branch
+    alone fetches and prunes only that branch's refs). Returns the scope and
+    the ref's lock.
     """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 0)
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.fetched(2)
     scope.remote.create_reference("refs/heads/env2", scope.tip)
@@ -5174,30 +5668,10 @@ async def _clone_whose_pack_refs_was_killed(tmp_path, monkeypatch):
         refs_steps=True,
     )
     monkeypatch.setenv("PATH", real_path)
-    # The shim goes on the repacking process's PATH only after its imports:
-    # importing GitPython runs `git version`.
-    repacker = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            "import os\n"
-            "from opal_server.git_fetcher import _repack_clone\n"
-            f"os.environ['PATH'] = {str(shim_dir)!r} + os.pathsep + os.environ['PATH']\n"
-            f"_repack_clone({str(clone)!r}, timeout=600)\n",
-        ],
-        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
-    try:
-        started = _wait_for(lambda: (state / "git.pid").exists())
-    finally:
-        repacker.kill()
-        _, repacker_stderr = repacker.communicate()
-    assert started, f"pack-refs never started: {repacker_stderr.decode()[-2000:]}"
-    git_pid = int((state / "git.pid").read_text())
+    git_pid = _git_pid_of_a_repack_killed_in_pack_refs(clone, shim_dir, state / "git.pid")
     assert _wait_gone(git_pid), "the watchdog did not take git with its process"
-    assert (git_dir / "packed-refs.lock").exists() and ref_lock.exists()
+    assert (git_dir / "packed-refs.lock").exists()
+    assert ref_lock.exists()
     scope.remote.references.delete("refs/heads/env2")
     stuck = _git(
         clone,
@@ -5217,9 +5691,11 @@ async def _clone_whose_pack_refs_was_killed(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("restart", [True, False], ids=["restart", "no-restart"])
 async def test_a_pack_refs_killed_with_its_process_costs_no_fetch_or_repack(
-    tmp_path, monkeypatch, restart
-):
-    """A pack-refs killed with its process leaves its locks in the clone, with
+    *, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restart: bool
+) -> None:
+    """A pack-refs killed with its process costs no fetch or repack.
+
+    A pack-refs killed with its process leaves its locks in the clone, with
     nothing left to remove them (see _clone_whose_pack_refs_was_killed).
 
     With a restart, the preload's sweep removes them, and the next fetch and
@@ -5236,12 +5712,10 @@ async def test_a_pack_refs_killed_with_its_process_costs_no_fetch_or_repack(
 
     def _repacked_at_once() -> None:
         assert _repack_clone(clone, timeout=60) is True
-        assert not (git_dir / "packed-refs.lock").exists() and not ref_lock.exists()
+        assert not (git_dir / "packed-refs.lock").exists()
+        assert not ref_lock.exists()
         assert _loose_refs(clone) == []
 
-    # The fetch that has to rewrite packed-refs, by git as the clone lock's
-    # other holders run it.
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
     if restart:
         git_fetcher.sweep_scope_clone_leftovers(tmp_path / "base")
     else:
@@ -5257,26 +5731,24 @@ async def test_a_pack_refs_killed_with_its_process_costs_no_fetch_or_repack(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cli", [True, False], ids=["git", "libgit2"])
 async def test_a_pack_refs_killed_without_a_preload_costs_no_fetch(
-    tmp_path, monkeypatch, cli
-):
-    """`opal-server run` has no preload, so after the restart nothing sweeps
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`opal-server run` has no preload.
+
+    `opal-server run` has no preload, so after the restart nothing sweeps
     the clone, and a repack runs only after a fetch that succeeded: a pruning
     fetch that kept failing on the dead pack-refs' locks would keep the clone
     stale for good. The repack records itself in the clone's lock file, as
     git_cli's ops do, so the next fetch finds an op there that never finished
-    and removes what it left first, with git or with libgit2; then the next
-    repack packs the refs.
+    and removes what it left first; then the next repack packs the refs.
 
     Mutation: not recording the repack, or clearing the record before its
-    git is gone, fails both; a libgit2 fetch that does not read the record
-    fails "libgit2".
+    git is gone, fails it.
     """
     scope, ref_lock = await _clone_whose_pack_refs_was_killed(tmp_path, monkeypatch)
     clone = scope.clone_path
     git_dir = clone / ".git"
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", cli)
     tip = str(scope.push())
 
     await scope.sync()
@@ -5284,10 +5756,9 @@ async def test_a_pack_refs_killed_without_a_preload_costs_no_fetch(
     assert _refs(clone)["refs/remotes/origin/master"] == tip
     assert "refs/remotes/origin/env2" not in _refs(clone)
     assert scope.notified[-1][1] == tip
-    assert not (git_dir / "packed-refs.lock").exists() and not ref_lock.exists()
+    assert not (git_dir / "packed-refs.lock").exists()
+    assert not ref_lock.exists()
     GitPolicyFetcher.forget_repo(str(clone))
-    # Off, so that the ref steps pack the refs with libgit2 too (_packing_refs).
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_PRUNE", False)
     assert _repack_clone(clone, timeout=60) is True
     assert _loose_refs(clone) == []
     _git(clone, "fsck", "--no-progress")

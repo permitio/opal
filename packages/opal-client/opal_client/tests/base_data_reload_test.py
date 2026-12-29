@@ -8,12 +8,19 @@ concurrent triggers leave exactly one poller per periodic entry.
 """
 
 import asyncio
+import json
+import ssl
+from collections.abc import Iterable
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import pytest
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.schemas.data import DataSourceConfig
+from opal_common.tests.loop_clock import loop_turns
+from opal_common.tests.redaction_fixtures import capture_logs
 
 PERIODIC_CONFIG = DataSourceConfig(
     entries=[
@@ -45,12 +52,12 @@ def _updater() -> DataUpdater:
     )
 
 
-def _running(tasks):
+def _running(tasks: Iterable[asyncio.Task[Any]]) -> list[asyncio.Task[Any]]:
     return [task for task in tasks if not task.done()]
 
 
 @pytest.mark.asyncio
-async def test_a_failed_config_fetch_leaves_polling_running():
+async def test_a_failed_config_fetch_leaves_polling_running() -> None:
     updater = _updater()
     updater.get_policy_data_config = AsyncMock(return_value=PERIODIC_CONFIG)
     await updater.get_base_policy_data()
@@ -58,7 +65,7 @@ async def test_a_failed_config_fetch_leaves_polling_running():
     assert len(_running(pollers)) == 2
 
     updater.get_policy_data_config = AsyncMock(side_effect=OSError("server down"))
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="server down"):
         await updater.get_base_policy_data(data_fetch_reason="request from sdk")
     await asyncio.sleep(0)
 
@@ -68,7 +75,7 @@ async def test_a_failed_config_fetch_leaves_polling_running():
 
 
 @pytest.mark.asyncio
-async def test_a_successful_reload_replaces_the_pollers():
+async def test_a_successful_reload_replaces_the_pollers() -> None:
     updater = _updater()
     updater.get_policy_data_config = AsyncMock(return_value=PERIODIC_CONFIG)
     await updater.get_base_policy_data()
@@ -83,18 +90,59 @@ async def test_a_successful_reload_replaces_the_pollers():
 
 
 @pytest.mark.asyncio
-async def test_concurrent_reloads_leave_one_poller_per_entry():
+async def test_concurrent_reloads_leave_one_poller_per_entry() -> None:
+    """The config comes only once all three reloads have got as far as they can without it."""
     updater = _updater()
+    config_ready = asyncio.Event()
 
-    async def slow_config(url=None):
-        await asyncio.sleep(0.2)
+    async def slow_config(*_args: object, **_kwargs: object) -> DataSourceConfig:
+        await config_ready.wait()
         return PERIODIC_CONFIG
 
     updater.get_policy_data_config = slow_config
 
-    await asyncio.gather(*(updater.get_base_policy_data() for _ in range(3)))
+    reloads = [asyncio.create_task(updater.get_base_policy_data()) for _ in range(3)]
+    await loop_turns()
+    config_ready.set()
+    await asyncio.gather(*reloads)
     await asyncio.sleep(0)
 
     assert len(updater._polling_update_tasks) == 2
     assert len(_running(updater._polling_update_tasks)) == 2
+    # nor does a poller run that the updater no longer knows of
+    pollers = {
+        task
+        for task in asyncio.all_tasks()
+        if getattr(task.get_coro(), "__name__", None) == "repeated_call"
+    }
+    assert pollers == set(updater._polling_update_tasks)
     await updater._stop_polling_update_tasks()
+
+
+def _certificate_refused() -> aiohttp.ClientConnectorCertificateError:
+    key = MagicMock(host="opal.example", port=443, ssl=True)
+    return aiohttp.ClientConnectorCertificateError(key, ssl.SSLCertVerificationError("expired"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "level"),
+    [
+        pytest.param(aiohttp.ServerDisconnectedError(), "WARNING", id="server-went-away"),
+        pytest.param(ValueError("not a config"), "ERROR", id="a-fault"),
+        pytest.param(_certificate_refused(), "ERROR", id="a-tls-failure-is-a-fault"),
+    ],
+)
+async def test_a_config_fetch_that_lost_the_server_is_one_warning(
+    error: Exception, level: str
+) -> None:
+    """One line for a server that went away; a fault is an ERROR with its traceback."""
+    updater = _updater()
+    updater.get_policy_data_config = AsyncMock(side_effect=error)
+    with capture_logs() as logs, pytest.raises(type(error)):
+        await updater.get_base_policy_data()
+
+    records = [json.loads(line)["record"] for line in logs.serialized]
+    failed = [r for r in records if r["message"].startswith("Failed to load data sources config")]
+    assert [r["level"]["name"] for r in failed] == [level]
+    assert (failed[0]["exception"] is not None) is (level == "ERROR")

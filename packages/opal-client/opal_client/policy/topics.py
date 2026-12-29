@@ -1,11 +1,12 @@
 from pathlib import Path
-from typing import List
 
 from opal_client.config import opal_client_config
 from opal_common.paths import PathUtils
 
 
-def resolve_policy_source_ids(single_source_id=None, source_ids=None) -> List[str]:
+def resolve_policy_source_ids(
+    single_source_id: str | None = None, source_ids: list[str] | None = None
+) -> list[str]:
     if single_source_id and source_ids:
         raise ValueError(
             "Configure either POLICY_SOURCE_ID or POLICY_SOURCE_IDS, not both"
@@ -32,9 +33,10 @@ def resolve_policy_source_ids(single_source_id=None, source_ids=None) -> List[st
     return selected_ids
 
 
-def default_subscribed_policy_directories(directories=None) -> List[str]:
-    """Wraps the configured value of POLICY_SUBSCRIPTION_DIRS, but dedups
-    intersecting dirs."""
+def default_subscribed_policy_directories(
+    directories: list[str] | None = None,
+) -> list[str]:
+    """Wraps POLICY_SUBSCRIPTION_DIRS, deduplicating intersecting directories."""
     subscription_directories = [
         Path(d)
         for d in (
@@ -43,7 +45,5 @@ def default_subscribed_policy_directories(directories=None) -> List[str]:
             else directories
         )
     ]
-    non_intersecting_directories = PathUtils.non_intersecting_directories(
-        subscription_directories
-    )
+    non_intersecting_directories = PathUtils.non_intersecting_directories(subscription_directories)
     return [str(directory) for directory in non_intersecting_directories]

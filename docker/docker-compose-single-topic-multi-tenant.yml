@@ -21,6 +21,9 @@ services:
     # by default we run opal-server from latest official image
     image: permitio/opal-server:latest
     environment:
+      # Authentication off, for local use only: this example runs without keys, so every
+      # route and /ws take requests without a token. See docker-compose-with-security.yml.
+      - OPAL_AUTH_DISABLED=true
       # the broadcast backbone uri used by opal server workers (see comments above for: broadcast_channel)
       - OPAL_BROADCAST_URI=postgres://postgres:postgres@broadcast_channel:5432/postgres
       # number of uvicorn workers to run inside the opal-server container
@@ -52,7 +55,7 @@ services:
     # OPAL will clone the repo and sync policies automatically
     ports:
       # exposes opal server on the host machine, you can access the server at: http://localhost:7002
-      - "7002:7002"
+      - "127.0.0.1:7002:7002"
     depends_on:
       - broadcast_channel
 
@@ -62,6 +65,9 @@ services:
     # by default we run opal-client from latest official image
     image: permitio/opal-client:latest
     environment:
+      # Authentication off, for local use only: without the server's public key, the
+      # client's API takes requests without a token. See docker-compose-with-security.yml.
+      - OPAL_AUTH_DISABLED=true
       # Server connection
       - OPAL_SERVER_URL=http://opal_server:7002
       - OPAL_LOG_FORMAT_INCLUDE_PID=true
@@ -70,7 +76,10 @@ services:
       # OPA configuration with v0 compatibility for old rego syntax
       # Using inline OPA instead of external opa container
       - OPAL_POLICY_STORE_URL=http://localhost:8181
-      - 'OPAL_INLINE_OPA_CONFIG={"v0_compatible": true}'
+      # OPA listens on 127.0.0.1 by default. It listens on every interface here, so that the
+      # published port reaches it, and it checks no caller: it answers anyone who reaches
+      # the port. For local use only.
+      - 'OPAL_INLINE_OPA_CONFIG={"v0_compatible": true, "addr": "0.0.0.0:8181"}'
 
       # Policy subscription configuration
       - OPAL_POLICY_SUBSCRIPTION_DIRS=single-topic-multi-tenant
@@ -92,9 +101,9 @@ services:
       - "host.docker.internal:host-gateway"
     ports:
       # exposes opal client on the host machine, you can access the client at: http://localhost:7001
-      - "7001:7000"
+      - "127.0.0.1:7001:7000"
       # exposes inline OPA on the host machine, you can access OPA at: http://localhost:8181
-      - "8181:8181"
+      - "127.0.0.1:8181:8181"
     depends_on:
       - opal_server
     # this command is not necessary when deploying OPAL for real, it is simply a trick for dev environments
@@ -111,7 +120,7 @@ services:
     image: nginx:alpine
     ports:
       # exposes the data provider on the host machine at: http://localhost:8090
-      - "8090:80"
+      - "127.0.0.1:8090:80"
     volumes:
       # Mount nginx configuration with inline JSON data (no external files needed)
       - ./docker_files/example-external-data-provider/nginx.conf:/etc/nginx/nginx.conf:ro

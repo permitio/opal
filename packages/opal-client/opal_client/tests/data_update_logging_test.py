@@ -1,10 +1,13 @@
-"""Data update notifications and saves are logged without the update's fetcher
-auth headers or credentialed source urls."""
+"""Data update notifications and saves are logged without the update's credentials.
+
+They are logged without the update's fetcher auth headers or credentialed source urls.
+"""
 
 import asyncio
-from typing import List, Optional
+from typing import override
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -12,7 +15,7 @@ from opal_client.data.rpc import TenantAwareRpcEventClientMethods
 from opal_client.data.updater import DataUpdater
 from opal_client.limiter import StartupLoadLimiter
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
-from opal_common.schemas.data import DataSourceEntry, DataUpdate
+from opal_common.schemas.data import DataSourceEntry, DataUpdate, JsonableValue
 from opal_common.schemas.store import StoreTransaction
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import stop_after_attempt
@@ -33,7 +36,7 @@ UPDATE = {
 
 
 @pytest.mark.asyncio
-async def test_update_notification_log_omits_update_contents():
+async def test_update_notification_log_omits_update_contents() -> None:
     client = MagicMock()
     client.trigger_topic = AsyncMock()
     methods = TenantAwareRpcEventClientMethods(client)
@@ -48,7 +51,7 @@ async def test_update_notification_log_omits_update_contents():
 
 
 @pytest.mark.asyncio
-async def test_data_save_log_redacts_source_url():
+async def test_data_save_log_redacts_source_url() -> None:
     store = MockPolicyStoreClient()
     fetcher = MagicMock()
     fetcher.handle_url = AsyncMock(return_value={"alice": {"role": "admin"}})
@@ -62,11 +65,7 @@ async def test_data_save_log_redacts_source_url():
         should_send_reports=False,
     )
     update = DataUpdate(
-        entries=[
-            DataSourceEntry(
-                url=CREDENTIALED_URL, topics=["policy_data"], dst_path="/users"
-            )
-        ]
+        entries=[DataSourceEntry(url=CREDENTIALED_URL, topics=["policy_data"], dst_path="/users")]
     )
 
     with capture_logs() as logs:
@@ -82,41 +81,53 @@ async def test_data_save_log_redacts_source_url():
 
 
 class _RecordingStore(MockPolicyStoreClient):
-    def __init__(self, save_error: Optional[Exception] = None):
+    def __init__(self, save_error: Exception | None = None) -> None:
         super().__init__()
-        self.transactions: List[StoreTransaction] = []
+        self.transactions: list[StoreTransaction] = []
         self.transaction_logged = asyncio.Event()
         self._save_error = save_error
 
-    async def set_policy_data(self, policy_data, path="", transaction_id=None):
+    # the store's transaction proxy reads this signature, annotations included, at runtime
+    @override
+    async def set_policy_data(
+        self,
+        policy_data: JsonableValue,
+        path: str = "",
+        transaction_id: str | None = None,
+    ) -> None:
         if self._save_error is not None:
             raise self._save_error
         await super().set_policy_data(policy_data, path, transaction_id)
 
-    async def log_transaction(self, transaction: StoreTransaction):
+    @override
+    async def log_transaction(self, transaction: StoreTransaction) -> None:
         self.transactions.append(transaction)
         self.transaction_logged.set()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "fetch_error,save_error,expected",
+    ("fetch_error", "save_error", "expected"),
     [
         (
             TimeoutError(),
             None,
-            "Exception: Failed to fetch data for entry "
-            "https://***@data.example.com/users?token=***: TimeoutError",
+            (
+                "Exception: Failed to fetch data for entry "
+                "https://***@data.example.com/users?token=***: TimeoutError"
+            ),
         ),
         (None, TimeoutError(), "Failed to save data to policy store: TimeoutError"),
     ],
     ids=["fetch", "save"],
 )
 async def test_stored_data_error_names_an_exception_without_a_message(
-    fetch_error, save_error, expected
-):
-    """str() of a TimeoutError is empty, which left the stored error ending in
-    ": " - the transaction recorded no cause at all."""
+    fetch_error: Exception | None, save_error: Exception | None, expected: str
+) -> None:
+    """str() of a TimeoutError is empty, which left the stored error ending in ": ".
+
+    The transaction recorded no cause at all.
+    """
     store = _RecordingStore(save_error=save_error)
     fetcher = MagicMock()
     if fetch_error is not None:
@@ -133,28 +144,27 @@ async def test_stored_data_error_names_an_exception_without_a_message(
         should_send_reports=False,
     )
     update = DataUpdate(
-        entries=[
-            DataSourceEntry(
-                url=CREDENTIALED_URL, topics=["policy_data"], dst_path="/users"
-            )
-        ]
+        entries=[DataSourceEntry(url=CREDENTIALED_URL, topics=["policy_data"], dst_path="/users")]
     )
 
     await updater.trigger_data_update(update)
     await asyncio.wait_for(store.transaction_logged.wait(), timeout=5)
 
     (transaction,) = store.transactions
-    (remote,) = transaction.remotes_status
+    remotes = transaction.remotes_status
+    assert remotes is not None
+    (remote,) = remotes
     assert remote.error == expected
     assert FAKE_KEY not in transaction.model_dump_json()
 
 
-async def _redirect_loop(request: web.Request) -> web.Response:
-    raise web.HTTPFound("/loadlimit")
+async def _redirect_loop(_request: web.Request) -> web.Response:
+    msg = "/loadlimit"
+    raise web.HTTPFound(msg)
 
 
 @pytest.mark.asyncio
-async def test_load_limiter_connection_error_log_omits_client_token():
+async def test_load_limiter_connection_error_log_omits_client_token() -> None:
     app = web.Application()
     app.router.add_get("/loadlimit", _redirect_loop)
     async with TestServer(app) as server:
@@ -162,9 +172,8 @@ async def test_load_limiter_connection_error_log_omits_client_token():
             backend_url=str(server.make_url("")).rstrip("/"), token=CLIENT_TOKEN
         )
         wait_once = limiter.wait_for_server_ready.retry_with(stop=stop_after_attempt(1))
-        with capture_logs() as logs:
-            with pytest.raises(Exception) as exc_info:
-                await wait_once(limiter)
+        with capture_logs() as logs, pytest.raises(aiohttp.TooManyRedirects) as exc_info:
+            await wait_once(limiter)
 
     assert CLIENT_TOKEN in repr(exc_info.value)  # what the log line must not render
     assert "server connection error: TooManyRedirects" in logs.combined

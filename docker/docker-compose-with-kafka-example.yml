@@ -6,7 +6,7 @@ services:
     image: confluentinc/cp-zookeeper:6.2.0
     hostname: zookeeper
     ports:
-      - 2181:2181
+      - "127.0.0.1:2181:2181"
     environment:
       - ZOOKEEPER_CLIENT_PORT=2181
       - ZOOKEEPER_TICK_TIME=2000
@@ -24,8 +24,8 @@ services:
     ports:
       # To learn about configuring Kafka for access across networks see
       # https://www.confluent.io/blog/kafka-client-cannot-connect-to-broker-on-aws-on-docker-etc/
-      - 9092:9092
-      - 29092:29092
+      - "127.0.0.1:9092:9092"
+      - "127.0.0.1:29092:29092"
     depends_on:
       - zookeeper
     environment:
@@ -43,7 +43,7 @@ services:
     container_name: kafka-ui
     image: provectuslabs/kafka-ui:latest
     ports:
-      - 8080:8080
+      - "127.0.0.1:8080:8080"
     depends_on:
       - kafka_broadcast_channel
     environment:
@@ -54,6 +54,9 @@ services:
     # which uses the opal-server image from Docker Hub while adding the brodcaster Kafka module
     image: permitio/opal-server:latest
     environment:
+      # Authentication off, for local use only: this example runs without keys, so every
+      # route and /ws take requests without a token. See docker-compose-with-security.yml.
+      - OPAL_AUTH_DISABLED=true
       # the broadcast backbone uri used by opal server workers (see comments above for: broadcast_channel)
       - OPAL_BROADCAST_URI=kafka://kafka:9092
       # number of uvicorn workers to run inside the opal-server container
@@ -74,7 +77,7 @@ services:
       - OPAL_LOG_FORMAT_INCLUDE_PID=true
     ports:
       # exposes opal server on the host machine, you can access the server at: http://localhost:7002
-      - "7002:7002"
+      - "127.0.0.1:7002:7002"
     depends_on:
       - kafka_broadcast_channel
     command: sh -c "exec /usr/wait-for.sh kafka:9092 --timeout=60 -- /start.sh"
@@ -83,16 +86,23 @@ services:
     # by default we run opal-client from latest official image
     image: permitio/opal-client:latest
     environment:
+      # Authentication off, for local use only: without the server's public key, the
+      # client's API takes requests without a token. See docker-compose-with-security.yml.
+      - OPAL_AUTH_DISABLED=true
       - OPAL_SERVER_URL=http://opal_server:7002
+      # OPA listens on 127.0.0.1 by default. It listens on every interface here, so that the
+      # published port reaches it, and it checks no caller: it answers anyone who reaches
+      # the port. For local use only.
+      - 'OPAL_INLINE_OPA_CONFIG={"addr": "0.0.0.0:8181"}'
       - OPAL_LOG_FORMAT_INCLUDE_PID=true
       - OPAL_INLINE_OPA_LOG_FORMAT=http
     ports:
       # exposes opal client on the host machine, you can access the client at: http://localhost:7766
-      - "7766:7000"
+      - "127.0.0.1:7766:7000"
       # exposes the OPA agent (being run by OPAL) on the host machine
       # you can access the OPA api that you know and love at: http://localhost:8181
       # OPA api docs are at: https://www.openpolicyagent.org/docs/latest/rest-api/
-      - "8181:8181"
+      - "127.0.0.1:8181:8181"
     depends_on:
       - opal_server
     # this command is not necessary when deploying OPAL for real, it is simply a trick for dev environments

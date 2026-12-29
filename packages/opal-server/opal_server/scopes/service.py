@@ -1,67 +1,104 @@
 import asyncio
-import datetime
+import itertools
+import math
 import os
+import weakref
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
-from typing import List, Optional, Set, cast
+from typing import TYPE_CHECKING, cast, override
 
 import git
-from ddtrace import tracer
-from fastapi_websocket_pubsub import PubSubEndpoint
-from opal_common.git_utils.commit_viewer import VersionedFile
+from ddtrace.trace import tracer
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.monitoring import metrics
-from opal_common.schemas.policy import PolicyUpdateMessageNotification
 from opal_common.schemas.policy_source import GitPolicyScopeSource
 from opal_common.topics.publisher import ScopedServerSideTopicPublisher
 from opal_common.topics.utils import policy_topics
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
-    GitConcurrencyLimitExceeded,
+    GitConcurrencyLimitExceededError,
     GitPolicyFetcher,
+    HostReserveSemaphore,
     PolicyFetcherCallbacks,
     emit_sources_in_backoff,
     git_op_in_flight,
     remove_clone_dir_exclusive,
+    share_host,
 )
 from opal_server.policy.watcher.callbacks import (
     create_policy_update,
     create_update_all_directories_in_repo,
+    publications_of,
 )
 from opal_server.scopes.purge import (
     ScopePurgeCommand,
     confined_clone_path,
     find_scope_sharing_source,
 )
+from opal_server.scopes.readiness import required_clones, warn_unmatched_required_repos
 from opal_server.scopes.scope_repository import (
     Scope,
     ScopeNotFoundError,
     ScopeRepository,
 )
+from opal_server.scopes.source_url import (
+    ALLOW_PRIVATE_ADDRESSES_SETTING,
+    ALLOWED_HOSTS_SETTING,
+)
+
+if TYPE_CHECKING:
+    import datetime as dt
+    from collections.abc import Awaitable, Callable, Iterable
+    from contextlib import AbstractAsyncContextManager
+
+    from fastapi_websocket_pubsub import PubSubEndpoint
+    from opal_common.git_utils.commit_viewer import VersionedFile
+    from opal_common.schemas.policy import PolicyUpdateMessageNotification
 
 # How many of one clone's scopes a sync pass syncs at once, in the clone's one
 # slot: they take its lock_source one at a time, and the next ones read their
 # records from the store meanwhile instead of after it. 8 keeps about as many
 # of them queued at the lock as before, so request syncs on it don't starve
-# the pass.
+# the pass. Not a setting: a leader runs one sync pass at a time, so the
+# scopes in flight, and the Redis connections their reads take, stay at most
+# this many times SCOPES_GIT_MAX_WORKERS, the setting that bounds them.
 _SCOPES_IN_FLIGHT_PER_CLONE = 8
 
 
-def is_rego_source_file(
-    f: VersionedFile, extensions: Optional[List[str]] = None
-) -> bool:
-    """Filters only rego files or data.json files."""
-    REGO = ".rego"
-    JSON = ".json"
-    OPA_JSON = "data.json"
+def _scope_hosts(scope: Scope) -> tuple[str, ...]:
+    """The host a sync pass takes a scope's slot for.
+
+    The host a sync pass takes a scope's slot for (share_host), before
+    any lookup: its source's host name, or none.
+    """
+    host = share_host(scope.policy.url)
+    return () if host is None else (host,)
+
+
+def is_rego_source_file(f: VersionedFile, extensions: list[str] | None = None) -> bool:
+    """Filters only rego files or data.json files.
+
+    Args:
+        f: The file to check.
+        extensions: The file extensions of policy files; .rego and .json
+            when None.
+
+    Returns:
+        Whether ``f`` has one of ``extensions``, and when it is a .json
+        file, whether it is a data.json file.
+    """
+    rego_suffix = ".rego"
+    json_suffix = ".json"
+    opa_json = "data.json"
 
     if extensions is None:
-        extensions = [REGO, JSON]
-    if JSON in extensions and f.path.suffix == JSON:
-        return f.path.name == OPA_JSON
+        extensions = [rego_suffix, json_suffix]
+    if json_suffix in extensions and f.path.suffix == json_suffix:
+        return f.path.name == opa_json
     return f.path.suffix in extensions
 
 
@@ -70,33 +107,105 @@ def is_rego_source_file(
 # once) queued policy bundle requests behind them and took the GIL from them:
 # in a cold pass of 2,000 scopes, bundles took p50 63-78 ms there against 28
 # ms with the builds on the loop, and 32 ms with 2 threads of their own (62 ms
-# with 20). A clone's builds run one at a time (its scopes' syncs hold its
-# lock_source while their notifications are built), so a clone whose builds
-# are slow, a huge tree or diff, holds one of the threads, never both.
-_NOTIFICATION_BUILD_THREADS = 2
-_notification_builds: Optional[ThreadPoolExecutor] = None
-_notification_builds_pid = 0
+# with 20). The pool has a thread per CPU the process may run on, from 2 to 8.
+# A clone's builds run one at a time (its scopes' syncs hold its lock_source
+# while their notifications are built), so a clone whose builds are slow, a
+# huge tree or diff, holds one of the threads; and the clones of one source
+# host hold at most SCOPES_GIT_HOST_SHARE of them (_NotificationBuilds), so
+# that slow builds of one host never keep every other scope's notification
+# waiting.
+_NOTIFICATION_BUILD_THREADS_MIN = 2
+_NOTIFICATION_BUILD_THREADS_MAX = 8
 
 
-def _notification_build_pool() -> ThreadPoolExecutor:
-    """This process's pool for change notification builds.
+def _notification_build_threads() -> int:
+    """How many threads build change notifications.
+
+    How many threads build change notifications: one per CPU this process
+    may run on, at least 2 and at most 8.
+
+    The CPUs are os.process_cpu_count's, which a container's CPU quota
+    does not lower; PYTHON_CPU_COUNT sets them, for all of Python.
+    """
+    cpus = os.process_cpu_count() or 1
+    return min(_NOTIFICATION_BUILD_THREADS_MAX, max(_NOTIFICATION_BUILD_THREADS_MIN, cpus))
+
+
+def _notification_builds_per_host(threads: int) -> int:
+    """How many of the ``threads`` one source host's builds may hold.
+
+    How many of the ``threads`` one source host's builds may hold:
+    SCOPES_GIT_HOST_SHARE of them, rounded down and at least 1, or all of
+    them with a share that sets no limit per host (1 or more, 0 or less, nan
+    or inf).
+    """
+    share = opal_server_config.SCOPES_GIT_HOST_SHARE
+    if not 0 < share < 1:
+        return threads
+    return max(1, math.floor(share * threads))
+
+
+class _NotificationBuilds:
+    """One process's threads for change notification builds, and the slots that hand them out.
+
+    One process's threads for change notification builds, and the slots
+    that hand them out (a HostReserveSemaphore per event loop, of a slot per
+    thread).
+
+    A build takes a slot before it takes a thread. Once builds of more than
+    one source host were asked, one host's builds hold at most
+    _notification_builds_per_host of the threads; its further builds wait
+    for a slot, holding no thread, and start in the order they asked,
+    while the other hosts' builds take the threads left. Until then one
+    host's builds may take every thread, as one host's git ops may take
+    every git slot (SCOPES_GIT_MAX_WORKERS). A build counts for the host
+    name its scope's clones and fetches count for (share_host), as a sync
+    pass's slots do: POLICY_REPO_URL's and a local source's count for none,
+    and are never held back.
+    """
+
+    def __init__(self) -> None:
+        self.pid = os.getpid()
+        self._threads = _notification_build_threads()
+        self._per_host = _notification_builds_per_host(self._threads)
+        self.pool = ThreadPoolExecutor(
+            max_workers=self._threads, thread_name_prefix="scope-notification"
+        )
+        self._slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, HostReserveSemaphore] = (
+            weakref.WeakKeyDictionary()
+        )
+
+    def slots(self) -> HostReserveSemaphore:
+        """The running loop's slots for this pool's threads."""
+        loop = asyncio.get_running_loop()
+        slots = self._slots.get(loop)
+        if slots is None:
+            slots = HostReserveSemaphore(self._threads, per_host=self._per_host)
+            self._slots[loop] = slots
+        return slots
+
+
+_notification_builds: _NotificationBuilds | None = None
+
+
+def _notification_builds_of_process() -> _NotificationBuilds:
+    """This process's threads for change notification builds.
 
     Made on first use in each process: a pool made before a fork has no
     threads in the child.
     """
-    global _notification_builds, _notification_builds_pid
-    if _notification_builds is None or _notification_builds_pid != os.getpid():
-        _notification_builds = ThreadPoolExecutor(
-            max_workers=_NOTIFICATION_BUILD_THREADS,
-            thread_name_prefix="scope-notification",
-        )
-        _notification_builds_pid = os.getpid()
+    global _notification_builds  # noqa: PLW0603  # per-process state that tests set by name
+    if _notification_builds is None or _notification_builds.pid != os.getpid():
+        _notification_builds = _NotificationBuilds()
     return _notification_builds
 
 
-async def _wait_out(work: "asyncio.Future") -> Optional[BaseException]:
-    """Wait until ``work`` (on a thread, which no cancel stops) is done,
-    whatever cancels come meanwhile, and return what it raised, if anything."""
+async def _wait_out[T](work: asyncio.Future[T]) -> BaseException | None:
+    """Wait until ``work`` is done, whatever cancels come, and return what it raised.
+
+    Wait until ``work`` (on a thread, which no cancel stops) is done,
+    whatever cancels come meanwhile, and return what it raised, if anything.
+    """
     while not work.done():
         try:
             await asyncio.wait({work})
@@ -106,31 +215,51 @@ async def _wait_out(work: "asyncio.Future") -> Optional[BaseException]:
 
 
 class NewCommitsCallbacks(PolicyFetcherCallbacks):
+    """A scope sync's callbacks: tell the scope's clients of the changes its sync finds."""
+
     def __init__(
         self,
         base_dir: Path,
         scope_id: str,
         source: GitPolicyScopeSource,
         pubsub_endpoint: PubSubEndpoint,
+        *,
         notify_all: bool = False,
-    ):
+    ) -> None:
         self._scope_repo_dir = GitPolicyFetcher.repo_clone_path(base_dir, source)
         self._scope_id = scope_id
         self._source = source
+        host = share_host(source.url)
+        # What the notification build counts for in its host's share of the
+        # build threads (_NotificationBuilds).
+        self._hosts: tuple[str, ...] = () if host is None else (host,)
         self._pubsub_endpoint = pubsub_endpoint
         # A repoint's sync (see ScopesService.sync_scope): notify the scope's
         # clients of every directory even when the head has not moved.
         self._notify_all = notify_all
+        # Set once on_update has told the scope's clients of the head, or
+        # found nothing to tell them.
+        self.told = False
 
-    async def on_update(self, previous_head: str, head: str):
-        if previous_head == head and not self._notify_all:
-            logger.debug(
-                f"scope '{self._scope_id}': No new commits, HEAD is at '{head}'"
-            )
+    @override
+    async def on_update(self, old_head: str | None, head: str) -> None:
+        """Tell the scope's clients of the change from ``old_head`` to ``head``.
+
+        Args:
+            old_head: The head the scope's branch was at in the clone, or
+                None for a branch new to it.
+            head: The head the branch is at now.
+        """
+        if old_head == head and not self._notify_all:
+            logger.debug("scope '{}': No new commits, HEAD is at '{}'", self._scope_id, head)
+            self.told = True
             return
 
         logger.debug(
-            f"scope '{self._scope_id}': Found new commits: old HEAD was '{previous_head}', new HEAD is '{head}'"
+            "scope '{}': Found new commits: old HEAD was '{}', new HEAD is '{}'",
+            self._scope_id,
+            old_head,
+            head,
         )
         # Built on a thread: building it reads the clone through git processes
         # (a diff of the two heads, or a walk of the head's whole tree) for as
@@ -138,31 +267,38 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         # stall every request this worker serves. The sync awaiting this holds
         # the clone's lock_source, which keeps this process's other git work
         # off the clone meanwhile: a cancel waits for the thread to be done
-        # with the clone before it goes on.
-        build = asyncio.get_running_loop().run_in_executor(
-            _notification_build_pool(),
-            self._build_notification,
-            previous_head,
-            head,
-        )
-        try:
-            notification = await asyncio.shield(build)
-        except asyncio.CancelledError:
-            failed = await _wait_out(build)
-            if failed is not None:
-                logger.warning(
-                    "Could not build the change notification of scope "
-                    "{scope_id}, whose sync was cancelled meanwhile: {err}",
-                    scope_id=self._scope_id,
-                    err=repr(failed),
-                )
-            raise
+        # with the clone before it goes on, and so does the build's slot.
+        builds = _notification_builds_of_process()
+        async with builds.slots().held(self._hosts):
+            build = asyncio.get_running_loop().run_in_executor(
+                builds.pool,
+                self._build_notification,
+                old_head,
+                head,
+            )
+            try:
+                notification = await asyncio.shield(build)
+            except asyncio.CancelledError:
+                failed = await _wait_out(build)
+                if failed is not None:
+                    logger.warning(
+                        "Could not build the change notification of scope "
+                        "{scope_id}, whose sync was cancelled meanwhile: {err}",
+                        scope_id=self._scope_id,
+                        err=repr(failed),
+                    )
+                raise
         if notification is not None:
             await self.trigger_notification(notification)
+        # Without notify-all, None is a change no tracked file is in, or a
+        # clone that could not be read (logged): either way the head counts as
+        # told. With notify-all it is the latter, and the notification is
+        # still owed.
+        self.told = notification is not None or not self._notify_all
 
     def _build_notification(
-        self, previous_head: Optional[str], head: str
-    ) -> Optional[PolicyUpdateMessageNotification]:
+        self, previous_head: str | None, head: str
+    ) -> PolicyUpdateMessageNotification | None:
         """Build the notification of the scope's change to ``head``; blocking.
 
         Returns None when there is nothing to publish, or when the clone
@@ -170,19 +306,24 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         """
         if not self._scope_repo_dir.exists():
             logger.error(
-                f"on_update({self._scope_id}) was triggered, but repo path is not found: {self._scope_repo_dir}"
+                "on_update({}) was triggered, but repo path is not found: {}",
+                self._scope_id,
+                self._scope_repo_dir,
             )
             return None
 
         try:
             repo = git.Repo(self._scope_repo_dir)
         except git.GitError as exc:
-            logger.error(
-                f"Got exception for repo in path: {self._scope_repo_dir}, scope_id: {self._scope_id}, error: {exc}"
+            logger.error(  # noqa: TRY400  # a repoint's is retried every pass: one line per try
+                "Got exception for repo in path: {}, scope_id: {}, error: {}",
+                self._scope_repo_dir,
+                self._scope_id,
+                exc,
             )
             return None
 
-        notification: Optional[PolicyUpdateMessageNotification] = None
+        notification: PolicyUpdateMessageNotification | None = None
         predicate = partial(is_rego_source_file, extensions=self._source.extensions)
         # Closed once the notification is built, as in make_bundle: an open
         # Repo's `git cat-file` processes would hold the packs they read open
@@ -195,7 +336,7 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
                 if self._notify_all and not notification.topics:
                     # A repoint to a head with no policy files: no directory to
                     # name, but the clients must still drop the old repo's.
-                    root = Path(".")
+                    root = Path()
                     notification.topics = policy_topics([root])
                     notification.update.changed_directories = [str(root)]
             else:
@@ -213,44 +354,178 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
                     )
         return notification
 
-    async def trigger_notification(self, notification: PolicyUpdateMessageNotification):
+    async def trigger_notification(self, notification: PolicyUpdateMessageNotification) -> None:
+        """Publish ``notification`` to the scope's clients, a publication per topic.
+
+        Args:
+            notification: The change to tell the scope's clients of.
+        """
         logger.info(
-            f"Triggering policy update for scope {self._scope_id}: {notification.model_dump()}"
+            "Triggering policy update for scope {}: {}",
+            self._scope_id,
+            notification.model_dump(),
         )
         async with ScopedServerSideTopicPublisher(
             self._pubsub_endpoint, self._scope_id
         ) as publisher:
-            await publisher.publish(notification.topics, notification.update)
+            for publication in publications_of(notification, f"{self._scope_id}:"):
+                await publisher.publish(publication.topics, publication.update)
+
+
+# Whether the start's count of the scopes on private addresses was made
+# (_log_private_sources_at_start). The preload's, in gunicorn's master, is made
+# before the fork, so the workers inherit it and do not log it again.
+_private_sources_counted = False
+
+
+def _log_private_sources_at_start(scopes_with_ids: list[tuple[Scope, str]]) -> None:
+    """Log one ERROR with how many scopes are refused for a private address at the first pass.
+
+    From the last clone or fetch of each source, the pass's own, or one before
+    it that left the source in its backoff, whose checks looked the host names
+    up side by side: nothing is looked up here. A source with a clone counts as
+    well: the policy route may still serve what that clone holds. The line
+    names no scope and no URL, only how many there are; the line logged for
+    each refused source names one of its scopes.
+
+    Args:
+        scopes_with_ids: every stored scope, each with its source id.
+    """
+    global _private_sources_counted  # noqa: PLW0603  # module state that tests set by name
+    if _private_sources_counted:
+        return
+    _private_sources_counted = True
+    refused = GitPolicyFetcher.private_sources
+    count = sum(source_id in refused for _, source_id in scopes_with_ids)
+    if count:
+        logger.error(
+            "{count} of {total} stored scopes are not cloned or fetched: their git "
+            "source is on a private network address, or on one of this server's own, "
+            "which OPAL refuses by default. They are not served, or keep an old "
+            "policy. If these are git servers of yours, set "
+            "{allow_setting}=true, or list every host your scopes use in "
+            "{hosts_setting}",
+            count=count,
+            total=len(scopes_with_ids),
+            allow_setting=ALLOW_PRIVATE_ADDRESSES_SETTING,
+            hosts_setting=ALLOWED_HOSTS_SETTING,
+        )
+
+
+def _log_refused_sync(
+    scope_id: str, err: GitConcurrencyLimitExceededError, *, notify_all: bool
+) -> None:
+    """Log a scope sync the zombie cap refused: a pass skips it, or its next sync does it."""
+    if GitPolicyFetcher.current_pass_started() is not None:
+        logger.warning(
+            "Skipping scope {scope_id} this pass: {err}",
+            scope_id=scope_id,
+            err=err,
+        )
+    else:
+        owed = (
+            ", and tells the scope's clients to load its whole "
+            "policy unless this leader stops first"
+            if notify_all
+            else ""
+        )
+        logger.warning(
+            "Did not sync scope {scope_id}: {err}; the scope's next sync does it{owed}",
+            scope_id=scope_id,
+            err=err,
+            owed=owed,
+        )
+
+
+async def _remove_deleted_scope_clone(safe_path: str, scope_id: str) -> None:
+    """Remove the clone dir of a deleted scope's source, logging a removal that fails."""
+    try:
+        # Under the pod's repack lock: the leader, another
+        # process, may be repacking this very clone, and an
+        # rmtree beside it fails half-way.
+        removed = await remove_clone_dir_exclusive(safe_path)
+    except FileNotFoundError:
+        pass  # never cloned (or already gone) — nothing to clean
+    except OSError as e:
+        logger.warning(
+            "Failed to remove clone dir {} of deleted scope {}: {!r}",
+            safe_path,
+            scope_id,
+            e,
+        )
+    else:
+        if not removed:
+            logger.warning(
+                "Not removing clone dir {} of deleted "
+                "scope {}: a repack or a git op in this "
+                "pod still holds its lock; the dir stays",
+                safe_path,
+                scope_id,
+            )
+
+
+# What ScopesService keeps per scope of what its clients were told: a number
+# no other record of the service has, so that a sync can tell whether another
+# sync recorded since it read the record, and the source and branch whose head
+# they were told of, or None while a notification of every directory is owed.
+_Told = tuple[int, tuple[str, str] | None]
 
 
 class ScopesService:
+    """Syncs the scopes' policy sources and tells the scopes' clients of their changes."""
+
     def __init__(
         self,
         base_dir: Path,
         scopes: ScopeRepository,
-        pubsub_endpoint: PubSubEndpoint,
-    ):
+        pubsub_endpoint: PubSubEndpoint | None,
+    ) -> None:
         self._base_dir = base_dir
         self._scopes = scopes
         self._pubsub_endpoint = pubsub_endpoint
         # Strong refs to the best-effort local clone purges delete_scope spawns
         # (create_task results are otherwise GC-able); discarded on completion.
-        self._local_purges: Set[asyncio.Task] = set()
+        self._local_purges: set[asyncio.Task[None]] = set()
+        # Per stored scope this service synced, its last record of what the
+        # scope's clients were told (_Told; see sync_scope).
+        self._told: dict[str, _Told] = {}
+        self._told_numbers = itertools.count(1)
+
+    def _record_told(self, scope_id: str, told: tuple[str, str] | None) -> _Told:
+        record = (next(self._told_numbers), told)
+        self._told[scope_id] = record
+        return record
+
+    def forget_scope(self, scope_id: str) -> None:
+        """Drop what this service keeps for a deleted scope.
+
+        A sync pass drops it for every scope no longer stored too; the
+        leader calls this when a scope's delete reaches it, since by
+        default a pass runs only at start, after a backbone gap, and on
+        POST /scopes/refresh.
+        """
+        self._told.pop(scope_id, None)
 
     async def sync_scope(
         self,
-        scope_id: str = None,
-        scope: Scope = None,
-        hinted_hash: Optional[str] = None,
+        *,
+        scope_id: str | None = None,
+        scope: Scope | None = None,
+        hinted_hash: str | None = None,
         force_fetch: bool = False,
         notify_on_changes: bool = True,
-        req_time: datetime.datetime = None,
+        req_time: dt.datetime | None = None,
         honor_backoff: bool = False,
         notify_all: bool = False,
-        *,
-        expected_source_id: Optional[str] = None,
-    ) -> Optional[str]:
+        expected_source_id: str | None = None,
+        fresh_within: float | None = None,
+    ) -> str | None:
         """Sync one scope's policy source.
+
+        ``fresh_within`` is set by the sync a policy bundle request with no
+        base_hash, or with one this server's clone has not reached, asks for,
+        to that request's wait in seconds (see
+        GitPolicyFetcher.fetch_and_notify_on_changes).
 
         ``notify_all`` is set by a repoint (PUT /scopes that changes the source
         or its branch): once the sync has the head, the scope's clients are told
@@ -259,6 +534,19 @@ class ScopesService:
         used before, or a stale PUT followed by the corrective one, notifies
         nobody, and a client that fetched in between keeps that policy until the
         next commit.
+
+        The flag reaches only the sync the repoint's refresh starts, so the
+        service also keeps, per scope, the source and branch whose head it
+        last told the scope's clients of. A later sync notifies every
+        directory too when the scope has moved since (a repoint whose own sync
+        was refused, gave up, or never ran because its refresh was published
+        during a backbone gap), and when a sync that was to do so did not get
+        to tell them. A sync that is to do so records the notification as
+        owed when it starts, and a sync records what it told only while no
+        other sync of the scope recorded since it started: a sync of the
+        scope's old source that is still running when the repoint's sync
+        starts ends without recording. Kept in this process's memory: a new
+        leader starts without it.
 
         ``honor_backoff`` marks this call as pass-originated, or as the sync
         a bundle request asked for because the scope's branch was missing from
@@ -281,14 +569,13 @@ class ScopesService:
         skipped because it moved.
         """
         if scope is None:
-            assert scope_id, ValueError("scope_id not set for sync_scope")
-            scope = await self._scopes.get(scope_id)
+            scope = await self._scope_to_sync(scope_id)
 
         with tracer.trace("scopes_service.sync_scope", resource=scope.scope_id):
-            if not isinstance(scope.policy, GitPolicyScopeSource):
+            if not isinstance(scope.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types
                 logger.warning("Non-git scopes are currently not supported!")
                 return None
-            source = cast(GitPolicyScopeSource, scope.policy)
+            source = scope.policy
             source_id = GitPolicyFetcher.source_id(source)
             if expected_source_id is not None and source_id != expected_source_id:
                 logger.debug(
@@ -300,38 +587,35 @@ class ScopesService:
                 return None
 
             logger.debug(
-                f"Sync scope: {scope.scope_id} (remote: {redact_url(source.url)}, branch: {source.branch}, req_time: {req_time})"
+                "Sync scope: {} (remote: {}, branch: {}, req_time: {})",
+                scope.scope_id,
+                redact_url(source.url),
+                source.branch,
+                req_time,
             )
 
+            told_as = (source_id, source.branch)
             callbacks = PolicyFetcherCallbacks()
+            record = self._told.get(scope.scope_id)
             if notify_on_changes:
+                if record is not None and record[1] != told_as:
+                    notify_all = True
+                if notify_all:
+                    record = self._record_told(scope.scope_id, None)
                 callbacks = NewCommitsCallbacks(
                     base_dir=self._base_dir,
                     scope_id=scope.scope_id,
                     source=source,
-                    pubsub_endpoint=self._pubsub_endpoint,
+                    pubsub_endpoint=self._pubsub_endpoint,  # ty: ignore[invalid-argument-type]  # None only in the preload's service, which never notifies
                     notify_all=notify_all,
                 )
-
-            async def _scope_still_exists() -> bool:
-                # Also confirms the scope still points at the source this
-                # fetcher is syncing: after a repoint the old source was
-                # already purged, so cloning it again would strand a dir that
-                # nothing reclaims (no later purge names that source).
-                try:
-                    fresh = await self._scopes.get(scope.scope_id)
-                except ScopeNotFoundError:
-                    return False
-                if not isinstance(fresh.policy, GitPolicyScopeSource):
-                    return False
-                return GitPolicyFetcher.source_id(fresh.policy) == source_id
 
             fetcher = GitPolicyFetcher(
                 self._base_dir,
                 scope.scope_id,
                 source,
                 callbacks=callbacks,
-                liveness_probe=_scope_still_exists,
+                liveness_probe=self._liveness_probe(scope.scope_id, source_id),
             )
 
             try:
@@ -340,19 +624,20 @@ class ScopesService:
                     force_fetch=force_fetch,
                     req_time=req_time,
                     honor_backoff=honor_backoff,
+                    fresh_within=fresh_within,
                 )
-            except GitConcurrencyLimitExceeded as e:
+            except GitConcurrencyLimitExceededError as e:
                 # Expected backpressure, not a fault: the zombie cap
                 # (SCOPES_GIT_MAX_ZOMBIES) is refusing new git ops because too
                 # many are stuck on unreachable remotes. Log it cleanly at
                 # warning — a full stack trace per refused scope per pass would
                 # bury the one cap-reached signal under noise during an outage.
-                logger.warning(
-                    "Skipping scope {scope_id} this pass: {err}",
-                    scope_id=scope.scope_id,
-                    err=e,
-                )
-            except Exception as e:
+                # Outside a pass (a PUT, a refresh, a webhook, the sync a policy
+                # bundle request asks for) no pass retries it: the scope's next
+                # sync, whatever starts it, does, with the notification of
+                # every directory this one owed (self._told).
+                _log_refused_sync(scope.scope_id, e, notify_all=notify_all)
+            except Exception as e:  # noqa: BLE001  # one scope's failure is logged, traceback at DEBUG
                 # ERROR without the traceback: with a broken tail of dozens of
                 # sources this line is emitted per source per pass, and the
                 # ~40-line traceback that used to ride along rotated the
@@ -362,9 +647,8 @@ class ScopesService:
                 # traceback is still there at DEBUG for anyone chasing a
                 # specific source; the source, scope and reason are in the
                 # ERROR line.
-                logger.error(
-                    "Could not fetch policy for scope {scope_id} "
-                    "(remote: {url}): {etype}: {err}",
+                logger.error(  # noqa: TRY400  # retried every pass: one line per try, traceback at DEBUG
+                    "Could not fetch policy for scope {scope_id} (remote: {url}): {etype}: {err}",
                     scope_id=scope.scope_id,
                     url=redact_url(scope.policy.url),
                     etype=type(e).__name__,
@@ -374,19 +658,62 @@ class ScopesService:
                     "traceback for the failed sync of scope {scope_id}",
                     scope_id=scope.scope_id,
                 )
+            finally:
+                # A record another sync of the scope made since this one
+                # started (a repoint's) is newer than what this one told, and
+                # stands. An owed record this sync made stays until it tells.
+                if (
+                    isinstance(callbacks, NewCommitsCallbacks)
+                    and callbacks.told
+                    and self._told.get(scope.scope_id) == record
+                ):
+                    self._record_told(scope.scope_id, told_as)
             return source_id
 
-    async def delete_scope(self, scope_id: str):
+    async def _scope_to_sync(self, scope_id: str | None) -> Scope:
+        """The stored scope ``scope_id`` names, for sync_scope called without a scope."""
+        if scope_id is None or scope_id == "":
+            msg = "scope_id not set for sync_scope"
+            raise AssertionError(ValueError(msg))
+        return await self._scopes.get(scope_id)
+
+    def _liveness_probe(self, scope_id: str, source_id: str) -> Callable[[], Awaitable[bool]]:
+        """The probe a scope's fetcher asks whether the scope is still stored on ``source_id``."""
+
+        async def _scope_still_exists() -> bool:
+            # Also confirms the scope still points at the source this
+            # fetcher is syncing: after a repoint the old source was
+            # already purged, so cloning it again would strand a dir that
+            # nothing reclaims (no later purge names that source).
+            try:
+                fresh = await self._scopes.get(scope_id)
+            except ScopeNotFoundError:
+                return False
+            if not isinstance(fresh.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types
+                return False
+            return GitPolicyFetcher.source_id(fresh.policy) == source_id
+
+        return _scope_still_exists
+
+    async def delete_scope(self, scope_id: str) -> None:
+        """Delete the scope, and purge its clone unless another scope shares it.
+
+        Args:
+            scope_id: The scope to delete.
+
+        Raises:
+            ScopeNotFoundError: No scope ``scope_id`` is stored.
+        """
         with tracer.trace("scopes_service.delete_scope", resource=scope_id):
-            logger.info(f"Delete scope: {scope_id}")
+            logger.info("Delete scope: {}", scope_id)
             scope = await self._scopes.get(scope_id)
 
-            if not isinstance(scope.policy, GitPolicyScopeSource):
+            if not isinstance(scope.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types
                 # Mirrors sync_scope: only git sources have a clone dir and
                 # fetcher caches to clean up.
                 logger.warning(
-                    f"Scope {scope_id} has a non-git policy source, "
-                    "deleting the scope record only"
+                    "Scope {} has a non-git policy source, deleting the scope record only",
+                    scope_id,
                 )
                 await self._scopes.delete(scope_id)
                 return
@@ -443,9 +770,7 @@ class ScopesService:
                 # path; this only guarantees that a delete reclaims at least the
                 # serving pod's copy regardless of broadcaster state.
                 task = asyncio.create_task(
-                    self._purge_local_clone_best_effort(
-                        deleted_source_id, scope_dir, scope_id
-                    )
+                    self._purge_local_clone_best_effort(deleted_source_id, scope_dir, scope_id)
                 )
                 self._local_purges.add(task)
                 task.add_done_callback(self._local_purges.discard)
@@ -462,8 +787,10 @@ class ScopesService:
 
     async def _purge_local_clone_best_effort(
         self, deleted_source_id: str, scope_dir: Path, scope_id: str
-    ):
-        """Remove THIS process's clone dir + fetcher cache entries for a
+    ) -> None:
+        """Remove THIS process's clone dir and fetcher cache entries for a deleted scope's source.
+
+        Remove THIS process's clone dir + fetcher cache entries for a
         deleted scope's source, unless a surviving scope still shares them.
 
         Restores the floor master had (``_purge_source_cache_if_unshared``),
@@ -473,10 +800,11 @@ class ScopesService:
           taken under ``lock_source`` and the Redis client has no socket timeout;
         - the removal is skipped while a git op is in flight for the source.
           Master freed the handle unconditionally; freeing one a lingering
-          timed-out pygit2 call still holds on a pool thread is the
-          use-after-free class 89e090be fixed. NOTHING else owns that case:
-          the leader does no disk work and the deferred retry was cut, so a
-          delete whose remote is hung leaves the dir until PER-15612.
+          timed-out call still holds on a pool thread is the
+          use-after-free class 89e090be fixed. Only the orphan sweep owns that
+          case: the leader's purge does no disk work and the
+          deferred retry was cut, so a delete whose remote is hung leaves the
+          dir until the sweep reclaims it.
         """
         # Every other destructive path in this series derives its target from
         # source_id via confined_clone_path and refuses a malformed id; this one
@@ -487,8 +815,11 @@ class ScopesService:
         safe_path = confined_clone_path(self._base_dir, deleted_source_id)
         if safe_path is None or safe_path != str(scope_dir):
             logger.warning(
-                f"Skipping the local clone purge for scope {scope_id}: derived "
-                f"path {safe_path!r} does not match {str(scope_dir)!r}"
+                "Skipping the local clone purge for scope {}: derived "
+                "path {!r} does not match {!r}",
+                scope_id,
+                safe_path,
+                str(scope_dir),
             )
             return
         try:
@@ -503,48 +834,51 @@ class ScopesService:
                 try:
                     try:
                         timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
-                        check = find_scope_sharing_source(
-                            self._scopes, deleted_source_id
-                        )
+                        check = find_scope_sharing_source(self._scopes, deleted_source_id)
                         sharer = await (
-                            asyncio.wait_for(check, timeout=timeout)
-                            if timeout > 0
-                            else check
+                            asyncio.wait_for(check, timeout=timeout) if timeout > 0 else check
                         )
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001  # any failure keeps the clone (logged)
                         # KEEP the clone, unlike master. Master purged defensively
                         # on any scan failure, reasoning that over-purging
                         # self-heals. It does not self-heal cheaply here: if a
                         # sibling scope does share this source, deleting its clone
                         # takes a LIVE tenant's policy offline until the re-clone
                         # completes — and the trigger is a transient store blip.
-                        # The cost of keeping is an orphan dir (PER-15612): disk
-                        # against availability, and this is a best-effort floor,
-                        # so it takes the conservative branch when it cannot tell.
+                        # The cost of keeping is an orphan dir, the orphan
+                        # sweep's to reclaim: disk against availability, and this
+                        # is a best-effort floor, so it takes the conservative
+                        # branch when it cannot tell.
                         logger.warning(
-                            f"Local sibling check for {deleted_source_id} failed "
-                            f"after deleting scope {scope_id}; keeping this "
-                            f"worker's clone (it stays until PER-15612's sweep "
-                            f"lands): {e!r}"
+                            "Local sibling check for {} failed "
+                            "after deleting scope {}; keeping this "
+                            "worker's clone (it stays until the orphan sweep "
+                            "reclaims it): {}",
+                            deleted_source_id,
+                            scope_id,
+                            describe_error(e),
                         )
                         return
                     if sharer is not None:
                         logger.info(
-                            f"Scope {sharer} still shares source "
-                            f"{deleted_source_id}, keeping this worker's clone"
+                            "Scope {} still shares source {}, keeping this worker's clone",
+                            sharer,
+                            deleted_source_id,
                         )
                         minted = None  # live source — leave its lock alone
                         return
                     if git_op_in_flight(deleted_source_id):
                         logger.info(
-                            f"Skipping the local clone purge for "
-                            f"{deleted_source_id}: a git operation is still in "
-                            "flight; the dir stays until PER-15612's sweep lands"
+                            "Skipping the local clone purge for "
+                            "{}: a git operation is still in "
+                            "flight; the dir stays until the orphan sweep "
+                            "reclaims it",
+                            deleted_source_id,
                         )
                         return
                     GitPolicyFetcher.forget_repo(safe_path)
-                    GitPolicyFetcher.repos_last_fetched.pop(deleted_source_id, None)
-                    # Same reason as repos_last_fetched: no live scope on this
+                    GitPolicyFetcher.forget_fetches(deleted_source_id)
+                    # Same reason as the fetches: no live scope on this
                     # worker points at the source any more, so an entry kept
                     # here is counted in the sources_in_backoff gauge for the
                     # life of the process — and would suppress the first sync
@@ -552,25 +886,7 @@ class ScopesService:
                     # strength of a deleted scope's failure history.
                     GitPolicyFetcher.forget_source_backoff(deleted_source_id)
                     GitPolicyFetcher.forget_repack_due(deleted_source_id)
-                    try:
-                        # Under the pod's repack lock: the leader, another
-                        # process, may be repacking this very clone, and an
-                        # rmtree beside it fails half-way.
-                        removed = await remove_clone_dir_exclusive(safe_path)
-                    except FileNotFoundError:
-                        pass  # never cloned (or already gone) — nothing to clean
-                    except OSError as e:
-                        logger.warning(
-                            f"Failed to remove clone dir {safe_path} of deleted "
-                            f"scope {scope_id}: {e!r}"
-                        )
-                    else:
-                        if not removed:
-                            logger.warning(
-                                f"Not removing clone dir {safe_path} of deleted "
-                                f"scope {scope_id}: a repack or a git op in this "
-                                "pod still holds its lock; the dir stays"
-                            )
+                    await _remove_deleted_scope_clone(safe_path, scope_id)
                 finally:
                     if (
                         minted is not None
@@ -584,8 +900,9 @@ class ScopesService:
             # Detached background task: without this an unexpected failure
             # surfaces only as asyncio's unretrieved-exception noise.
             logger.exception(
-                f"Best-effort local clone purge for source {deleted_source_id} "
-                f"(scope {scope_id}) failed"
+                "Best-effort local clone purge for source {} (scope {}) failed",
+                deleted_source_id,
+                scope_id,
             )
 
     async def stop(self) -> None:
@@ -593,8 +910,8 @@ class ScopesService:
 
         Without this a DELETE that returns 204 and is followed by SIGTERM loses
         its floor: the task is detached, nothing else references it, and the
-        clone dir it was about to remove survives with nothing left to reclaim
-        it (no reconciliation in this PR — PER-15612).
+        clone dir it was about to remove survives until the orphan sweep, when
+        on, reclaims it.
 
         Best-effort and expected to be bounded by the caller: each task takes
         lock_source, which a sync can hold across a whole clone/fetch. The
@@ -604,13 +921,41 @@ class ScopesService:
         if self._local_purges:
             await asyncio.gather(*list(self._local_purges), return_exceptions=True)
 
+    @staticmethod
+    def _forget_unstored_scope_branches(
+        scopes_with_ids: list[tuple[Scope, str]],
+    ) -> None:
+        """Drop the GitPolicyFetcher.scope_branches entry of every scope not stored on its source.
+
+        Drop the GitPolicyFetcher.scope_branches entry of every scope that
+        is not stored on that source: a deleted scope, and a repointed scope
+        under its old clone.
+
+        forget_fetches drops a whole source, and only once no scope uses it,
+        so without this a deleted scope that shared its clone kept its entry
+        for the life of the process. A scope stored or repointed after the
+        pass read the scopes may lose its entry too; its next sync then
+        reports no rewritten history, as a scope's first sync in a process
+        does.
+
+        Args:
+            scopes_with_ids: every stored scope, each with its source id.
+        """
+        stored = {(src_id, scope.scope_id) for scope, src_id in scopes_with_ids}
+        for src_id, by_scope in list(GitPolicyFetcher.scope_branches.items()):
+            for scope_id in [s for s in by_scope if (src_id, s) not in stored]:
+                del by_scope[scope_id]
+            if not by_scope:
+                del GitPolicyFetcher.scope_branches[src_id]
+
     async def sync_scopes(
         self,
-        only_poll_updates=False,
-        notify_on_changes=True,
-        honor_backoff=True,
-        run_due_repacks=True,
-    ):
+        *,
+        only_poll_updates: bool = False,
+        notify_on_changes: bool = True,
+        honor_backoff: bool = True,
+        run_due_repacks: bool = True,
+    ) -> None:
         """Sync every scope, in two phases, then repack the due clones.
 
         ``honor_backoff`` defaults to True because a whole-fleet pass is what
@@ -633,6 +978,10 @@ class ScopesService:
         """
         with tracer.trace("scopes_service.sync_scopes"):
             scopes = await self._scopes.all()
+            stored = {scope.scope_id for scope in scopes}
+            for scope_id in self._told.keys() - stored:
+                del self._told[scope_id]
+            warn_unmatched_required_repos(scopes)
             # Emitted before the poll-updates filter below, so this is always the
             # true total rather than flapping with the caller's filter.
             metrics.gauge("opal_server.scopes.count", len(scopes))
@@ -644,6 +993,16 @@ class ScopesService:
                 (scope, GitPolicyFetcher.source_id(scope.policy)) for scope in scopes
             ]
             live_source_ids = {src_id for _, src_id in scopes_with_ids}
+            self._forget_unstored_scope_branches(scopes_with_ids)
+            # The clones readiness waits for (SCOPES_READY_REQUIRED_REPOS): a
+            # URL alone does not name the clone of a source with credentials.
+            required_clones.note_stored_sources(scopes_with_ids)
+            # Also from before the filter: a git command-line fetch of the pass
+            # asks for every branch the clone's scopes track, so that phase 2,
+            # and the scopes this pass does not poll, find theirs fetched.
+            tracked_branches: dict[str, set[str]] = defaultdict(set)
+            for scope, src_id in scopes_with_ids:
+                tracked_branches[src_id].add(scope.policy.branch)
             # Once per pass as well as on transitions: a DogStatsD gauge is
             # NO DATA between sends, and the steady state the backoff creates
             # (dead sources parked for the cap) has almost no transitions.
@@ -657,7 +1016,9 @@ class ScopesService:
                 ]
 
             logger.info(
-                f"OPAL Scopes: syncing {len(scopes_with_ids)} scopes in the background (polling updates: {only_poll_updates})"
+                "OPAL Scopes: syncing {} scopes in the background (polling updates: {})",
+                len(scopes_with_ids),
+                only_poll_updates,
             )
 
             # Partition into distinct repos (cloned/fetched once, with priority
@@ -677,24 +1038,40 @@ class ScopesService:
             # In flight until both phases are done, so that no repack starts
             # meanwhile (see GitPolicyFetcher.sync_pass), this pass's own
             # included.
-            with GitPolicyFetcher.sync_pass():
+            with GitPolicyFetcher.sync_pass(tracked_branches):
                 # Phase 1 clones/fetches every distinct repo; phase 2 then checks the
                 # duplicates against those now-present repos.
                 #
                 # The two phases have different cost profiles, so they get separate
                 # bounds. Phase 1 does the network clone/fetch, so it is capped at
                 # SCOPES_GIT_MAX_WORKERS: one unreachable repo then only stalls its
-                # own slot (for the fetch timeout), not the whole pass.
-                git_semaphore = asyncio.Semaphore(
-                    max(1, opal_server_config.SCOPES_GIT_MAX_WORKERS)
+                # own slot, not the whole pass. Its scope holds that slot until
+                # its sync returns: up to the fetch timeout for a fetch, and up
+                # to the clone timeout for a clone, whose git op gives its live
+                # slot back at the fetch timeout but not this one, so more
+                # stalled clones than slots make the pass move on in rounds of
+                # the clone timeout. A scope
+                # takes its slot here before its git op asks for a live one, so
+                # these slots keep the live slots' reserve for other hosts too:
+                # otherwise one host's scopes first in line would take them all,
+                # and the other hosts' scopes would wait for them as before.
+                pass_hosts = {host for s in unique_scopes for host in _scope_hosts(s)}
+                git_semaphore = HostReserveSemaphore(
+                    opal_server_config.SCOPES_GIT_MAX_WORKERS,
+                    several_hosts=len(pass_hosts) > 1,
                 )
                 await self._sync_scopes_concurrently(
                     [[scope] for scope in unique_scopes],
                     git_semaphore,
+                    hosts_of=_scope_hosts,
                     force_fetch=True,
                     notify_on_changes=notify_on_changes,
                     honor_backoff=honor_backoff,
                 )
+                # Every stored source is checked by now; a poll's pass, which
+                # leaves scopes out, does not count them.
+                if not only_poll_updates:
+                    _log_private_sources_at_start(scopes_with_ids)
 
                 # Phase 2 is local-only in the common case: the repos were just
                 # handled in phase 1, so _should_fetch returns False and no network
@@ -731,16 +1108,21 @@ class ScopesService:
 
     async def _sync_scopes_concurrently(
         self,
-        scope_groups,
-        semaphore,
+        scope_groups: Iterable[list[Scope]],
+        semaphore: AbstractAsyncContextManager[object] | HostReserveSemaphore,
         *,
-        force_fetch,
-        notify_on_changes,
-        honor_backoff=False,
-    ):
-        """Sync the groups concurrently, each holding one slot of ``semaphore``
+        force_fetch: bool,
+        notify_on_changes: bool,
+        honor_backoff: bool = False,
+        hosts_of: Callable[[Scope], tuple[str, ...]] | None = None,
+    ) -> None:
+        """Sync the groups concurrently, each holding one slot of ``semaphore`` while it runs.
+
+        Sync the groups concurrently, each holding one slot of ``semaphore``
         while it runs and syncing up to _SCOPES_IN_FLIGHT_PER_CLONE of its
-        scopes at once in it. A group is the scopes of one clone.
+        scopes at once in it. A group is the scopes of one clone. With
+        ``hosts_of``, ``semaphore`` is a HostReserveSemaphore, and a group
+        takes its slot for the hosts ``hosts_of`` gives for its first scope.
 
         Each scope's failure is logged and isolated so one bad repo
         never fails the whole pass.
@@ -751,7 +1133,7 @@ class ScopesService:
         dead scope's repo and re-populating the fetcher caches for it.
         """
 
-        async def _sync_one(scope):
+        async def _sync_one(scope: Scope) -> None:
             try:
                 await self.sync_scope(
                     scope_id=scope.scope_id,
@@ -761,14 +1143,12 @@ class ScopesService:
                     expected_source_id=GitPolicyFetcher.source_id(scope.policy),
                 )
             except ScopeNotFoundError:
-                logger.info(
-                    f"scope {scope.scope_id} was deleted while sync was queued, skipping"
-                )
-            except Exception as e:
+                logger.info("scope {} was deleted while sync was queued, skipping", scope.scope_id)
+            except Exception as e:  # noqa: BLE001  # one scope's failure is logged, traceback at DEBUG
                 # sync_scope already logs its own git failures without a
                 # traceback (see there); this catches anything that escaped
                 # it. Same rule: one ERROR line, traceback at DEBUG.
-                logger.error(
+                logger.error(  # noqa: TRY400  # retried every pass: one line per try, traceback at DEBUG
                     "sync_scope failed for {scope_id}: {etype}: {err}",
                     scope_id=scope.scope_id,
                     etype=type(e).__name__,
@@ -779,11 +1159,16 @@ class ScopesService:
                     scope_id=scope.scope_id,
                 )
 
-        async def _sync_group(group):
-            async with semaphore:
+        async def _sync_group(group: list[Scope]) -> None:
+            slot = (
+                cast("AbstractAsyncContextManager[object]", semaphore)
+                if hosts_of is None
+                else cast("HostReserveSemaphore", semaphore).held(hosts_of(group[0]))
+            )
+            async with slot:
                 pending = iter(group)
 
-                async def lane():
+                async def lane() -> None:
                     for scope in pending:
                         await _sync_one(scope)
 

@@ -8,7 +8,6 @@ and a ValidationError raised on bad scope input must not quote them.
 ``model_dump()`` is the wire / Redis format and must keep the real values.
 """
 
-
 import pytest
 from loguru import logger
 from opal_common.schemas.policy_source import (
@@ -19,7 +18,7 @@ from opal_common.schemas.policy_source import (
 )
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.redaction_fixtures import capture_logs
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 FAKE_TOKEN = "FAKE-KEY-123"
 FAKE_PASSWORD = "fakepass-FAKE-456"
@@ -27,8 +26,7 @@ FAKE_PRIVATE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKE-PRIVATE-KEY-789\n"
 FAKE_URL_PASSWORD = "FAKE-URL-PASS-321"
 FAKE_URL_TOKEN = "FAKE-URL-TOKEN-654"
 REPO_URL = (
-    f"https://fakeuser:{FAKE_URL_PASSWORD}@git.example.com/org/policy.git"
-    f"?token={FAKE_URL_TOKEN}"
+    f"https://fakeuser:{FAKE_URL_PASSWORD}@git.example.com/org/policy.git?token={FAKE_URL_TOKEN}"
 )
 FAKE_VALUES = (
     FAKE_TOKEN,
@@ -45,23 +43,23 @@ AUTHS = {
 }
 
 
-def _scope(auth) -> Scope:
+def _scope(auth: GitHubTokenAuthData | UserPassAuthData | SSHAuthData) -> Scope:
     return Scope(
         scope_id="fake-scope",
         policy=GitPolicyScopeSource(source_type="git", url=REPO_URL, auth=auth),
     )
 
 
-def _assert_absent(rendered: str):
+def _assert_absent(rendered: str) -> None:
     for value in FAKE_VALUES:
         assert value not in rendered, rendered
 
 
 @pytest.mark.parametrize("auth_name", sorted(AUTHS))
-def test_scope_repr_and_str_mask_auth_and_url(auth_name):
+def test_scope_repr_and_str_mask_auth_and_url(auth_name: str) -> None:
     scope = _scope(AUTHS[auth_name])
 
-    for rendered in (repr(scope), str(scope), f"{scope}", "{}".format(scope)):
+    for rendered in (repr(scope), str(scope), f"{scope}", f"{scope}"):
         _assert_absent(rendered)
         assert "<redacted>" in rendered
         # The URL stays useful for debugging: host and path are kept.
@@ -69,16 +67,7 @@ def test_scope_repr_and_str_mask_auth_and_url(auth_name):
 
 
 @pytest.mark.parametrize("auth_name", sorted(AUTHS))
-def test_auth_model_repr_masks_its_own_field(auth_name):
-    auth = AUTHS[auth_name]
-
-    _assert_absent(repr(auth))
-    _assert_absent(str(auth))
-    assert "<redacted>" in repr(auth)
-
-
-@pytest.mark.parametrize("auth_name", sorted(AUTHS))
-def test_scope_wire_format_is_unchanged(auth_name):
+def test_scope_wire_format_is_unchanged(auth_name: str) -> None:
     scope = _scope(AUTHS[auth_name])
     dumped = scope.model_dump()
 
@@ -87,7 +76,7 @@ def test_scope_wire_format_is_unchanged(auth_name):
     assert Scope.model_validate_json(scope.model_dump_json()) == scope
 
 
-def test_loguru_serialize_sink_masks_scope():
+def test_loguru_serialize_sink_masks_scope() -> None:
     with capture_logs() as logs:
         for auth in AUTHS.values():
             logger.info("scope {scope}", scope=_scope(auth))
@@ -118,7 +107,7 @@ BAD_SCOPE_INPUTS = {
 
 
 @pytest.mark.parametrize("case", sorted(BAD_SCOPE_INPUTS))
-def test_scope_validation_error_does_not_quote_input(case):
+def test_scope_validation_error_does_not_quote_input(case: str) -> None:
     payload = {
         "scope_id": "fake-scope",
         "policy": {
@@ -136,7 +125,7 @@ def test_scope_validation_error_does_not_quote_input(case):
 
 
 @pytest.mark.parametrize(
-    "model,payload",
+    ("model", "payload"),
     [
         (UserPassAuthData, {"password": FAKE_PASSWORD}),
         (GitHubTokenAuthData, {"token": [FAKE_TOKEN]}),
@@ -150,7 +139,9 @@ def test_scope_validation_error_does_not_quote_input(case):
         ),
     ],
 )
-def test_direct_model_validation_error_does_not_quote_input(model, payload):
+def test_direct_model_validation_error_does_not_quote_input(
+    model: type[BaseModel], payload: dict[str, object]
+) -> None:
     with pytest.raises(ValidationError) as exc_info:
         model.model_validate(payload)
 

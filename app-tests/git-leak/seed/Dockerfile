@@ -1,6 +1,24 @@
-FROM python:3.11-slim
-RUN apt-get update && apt-get install -y --no-install-recommends git \
-    && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir requests==2.34.2 GitPython==3.2.1
-COPY seed_gitea.py /seed_gitea.py
+# UV ------------------------------------------------
+# The uv that exports the bed's lock from uv.lock at build time. The official image, pinned by its
+# index digest, as docker/Dockerfile pins it.
+# ---------------------------------------------------
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
+
+# The same digest-pinned wolfi-base as docker/Dockerfile. The build context is the repository root
+# (docker-compose.yml's seed service), so the seed exports the git-leak group from the root uv.lock
+# with every file's hash, as docker/Dockerfile exports the images' lock.
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc
+COPY --from=uv /uv /usr/local/bin/uv
+RUN apk add --no-cache python-3.14 git && python3.14 -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+WORKDIR /lock
+COPY pyproject.toml uv.lock ./
+COPY packages/opal-common/pyproject.toml ./packages/opal-common/pyproject.toml
+COPY packages/opal-client/pyproject.toml ./packages/opal-client/pyproject.toml
+COPY packages/opal-server/pyproject.toml ./packages/opal-server/pyproject.toml
+RUN UV_NO_CACHE=1 uv export --frozen --only-group git-leak --no-emit-workspace \
+    --format requirements.txt --output-file /tmp/requirements.txt && \
+  pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt && \
+  rm /tmp/requirements.txt
+COPY app-tests/git-leak/seed/seed_gitea.py /seed_gitea.py
 ENTRYPOINT ["python", "/seed_gitea.py"]

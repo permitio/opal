@@ -1,7 +1,9 @@
-"""The client derives its websocket URLs from OPAL_SERVER_URL by changing the
-scheme only: http:// becomes ws:// and https:// becomes wss://, in any case.
+"""The client derives its websocket URLs from OPAL_SERVER_URL by changing the scheme only.
+
+http:// becomes ws:// and https:// becomes wss://, in any case.
 The host, port, path and query are kept byte for byte, even where they contain
-"http", and a URL with any other scheme is kept as given."""
+"http", and a URL with any other scheme is kept as given.
+"""
 
 import os
 
@@ -10,7 +12,7 @@ from opal_client.config import OpalClientConfig
 from opal_common.config import opal_common_config
 
 
-def _load(monkeypatch, **env: str) -> OpalClientConfig:
+def _load(monkeypatch: pytest.MonkeyPatch, **env: str) -> OpalClientConfig:
     for name in [name for name in os.environ if name.startswith("OPAL_")]:
         monkeypatch.delenv(name)
     for key, value in env.items():
@@ -25,7 +27,7 @@ def _load(monkeypatch, **env: str) -> OpalClientConfig:
 
 
 @pytest.mark.parametrize(
-    "server_url, ws_url",
+    ("server_url", "ws_url"),
     [
         ("http://localhost:7002", "ws://localhost:7002"),
         ("https://opal.example.com", "wss://opal.example.com"),
@@ -43,11 +45,13 @@ def _load(monkeypatch, **env: str) -> OpalClientConfig:
         ),
     ],
 )
-def test_the_websocket_url_changes_only_the_scheme(monkeypatch, server_url, ws_url):
+def test_the_websocket_url_changes_only_the_scheme(
+    monkeypatch: pytest.MonkeyPatch, server_url: str, ws_url: str
+) -> None:
     config = _load(monkeypatch, SERVER_URL=server_url)
 
-    assert config.SERVER_WS_URL == ws_url
-    assert config.SERVER_PUBSUB_URL == f"{ws_url}/ws"
+    assert ws_url == config.SERVER_WS_URL
+    assert f"{ws_url}/ws" == config.SERVER_PUBSUB_URL
 
 
 @pytest.mark.parametrize(
@@ -59,21 +63,25 @@ def test_the_websocket_url_changes_only_the_scheme(monkeypatch, server_url, ws_u
         "opal-http.example:7002",
     ],
 )
-def test_a_server_url_without_an_http_scheme_is_kept_as_given(monkeypatch, server_url):
+def test_a_server_url_without_an_http_scheme_is_kept_as_given(
+    monkeypatch: pytest.MonkeyPatch, server_url: str
+) -> None:
     config = _load(monkeypatch, SERVER_URL=server_url)
 
-    assert config.SERVER_WS_URL == server_url
-    assert config.SERVER_PUBSUB_URL == f"{server_url}/ws"
+    assert server_url == config.SERVER_WS_URL
+    assert f"{server_url}/ws" == config.SERVER_PUBSUB_URL
 
 
-def test_the_default_server_url_gives_the_default_websocket_urls(monkeypatch):
+def test_the_default_server_url_gives_the_default_websocket_urls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     config = _load(monkeypatch)
 
     assert config.SERVER_WS_URL == "ws://localhost:7002"
     assert config.SERVER_PUBSUB_URL == "ws://localhost:7002/ws"
 
 
-def test_set_websocket_urls_are_used_as_given(monkeypatch):
+def test_set_websocket_urls_are_used_as_given(monkeypatch: pytest.MonkeyPatch) -> None:
     config = _load(
         monkeypatch,
         SERVER_URL="https://opal.example.com",

@@ -1,0 +1,523 @@
+"""The data entries that were not saved yet, and the newer data that they must not undo.
+
+The policy store must end as if each entry had been saved when it came, and must never show an
+older value after a newer one. So:
+
+- An entry that was not saved is *late*, until it is saved, until newer data that was saved
+  replaces all it writes, or until the client gives it up. It gives up no entry of the data
+  sources configuration for the time or the room it takes, as no update would bring it.
+- A newer entry is saved at once. While an older one that is late could undo it, its data is kept,
+  and put into what the older one writes before that is written: see ``Write.merged``.
+- Only a patch waits, for an older patch of the same data that is late. It may add to a list, or
+  remove an item by its place, which is right only in the order the patches came. It waits until
+  ten minutes after the older one came, if that cannot be fetched or the store refuses it: what
+  it lacks may never come.
+
+The caller holds the lock of an entry's path when it passes the entry here, so entries that
+overlap come one at a time.
+"""
+
+import asyncio
+import json
+from bisect import insort
+from dataclasses import dataclass, field
+from itertools import count
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+from opal_client.data.dst_path import normalize_data_path
+from opal_client.policy_store.data_files import (
+    ABSENT,
+    DataPath,
+    parse_action_path,
+    parse_data_path,
+    wrap_root_list,
+)
+from opal_client.utils import policy_store_json
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator, Sequence
+
+    from opal_common.schemas.data import DataSourceEntry, DataUpdate, JsonableValue
+
+#: How many entries may be late at once, besides those of the data sources configuration, which
+#: are as many as it has. Each may hold its data, and a long outage can bring any number.
+MAX_LATE_ENTRIES = 1000
+#: How much data, as JSON, is kept for entries that are late: newer data, and their own, but for
+#: those of the data sources configuration.
+MAX_KEPT_BYTES = 32 * 1024 * 1024
+# how many times as much there may be before an entry whose data is here is given up: it may
+# have waited for a source that was given up, and need no more than the time to be saved
+_FETCHED_FACTOR = 2
+
+# what a saved entry that is kept takes besides its data, about
+_WRITE_BYTES = 2000
+
+
+class _Change(NamedTuple):
+    """A change of the store's data: ``put``, or the operation of a patch action."""
+
+    op: str
+    path: DataPath
+    value: Any = None
+
+
+class Write:
+    """What an entry writes, and which parts of the store's data that changes."""
+
+    def __init__(self, entry: DataSourceEntry, order: int, *, split_root_data: bool) -> None:
+        """Reads the paths from the entry, and from its data when that came with it.
+
+        Args:
+            entry: the entry.
+            order: its place among the entries, in the order they came.
+            split_root_data: whether a document for the data root is saved key by key
+                (OPAL_SPLIT_ROOT_DATA).
+        """
+        self.order = order
+        self.is_patch = entry.save_method != "PUT"
+        self._path = normalize_data_path(entry.dst_path)
+        base = parse_data_path(self._path)
+        self._is_split = split_root_data and not base
+        self._replaces_root = not (base or split_root_data or self.is_patch)
+        #: Whether to write it twice leaves the store as to write it once does.
+        self.is_repeatable = not self.is_patch
+        #: Its data as JSON, when that is kept.
+        self.text: str | None = None
+        #: The older entries that are late and could undo it.
+        self.older: set[PendingEntry] = set()
+        # until its data is here, all at its path may change, and for all that is known stay
+        self._set_paths([base], [] if self.is_patch or self._is_split else [base])
+        if entry.data is not None:
+            self.know(entry.data)
+
+    def know(self, data: object) -> None:
+        """Notes what of the store's data the entry's ``data`` changes."""
+        try:
+            changes = list(self._changes(data))
+        except KeyError, TypeError:
+            # not a patch, which the store refuses
+            return
+        if not self.is_patch:
+            paths = [change.path for change in changes]
+            self._set_paths(paths, paths)
+            return
+        # an item added to a list, or removed from it, moves the items after it
+        lists = [change.path[:-1] for change in changes if _may_be_an_item(change.path)]
+        keys = [change.path for change in changes if not _may_be_an_item(change.path)]
+        self._set_paths([*lists, *keys], keys)
+        self.is_repeatable = not lists and all(change.op != "remove" for change in changes)
+
+    def hold(self, data: object) -> None:
+        """Keeps the entry's ``data``."""
+        self.know(data)
+        self.text = json.dumps(data, default=_as_json)
+
+    def overlaps(self, other: Write) -> bool:
+        """Whether both change the same data, or one changes a part of what the other does."""
+        return not (self.paths.isdisjoint(other.prefixes) and other.paths.isdisjoint(self.prefixes))
+
+    def replaces(self, other: Write) -> bool:
+        """Whether nothing that ``other`` writes is left once this is written after it."""
+        # the first part is quick, and answers for most
+        return not self.replaced_paths.isdisjoint(other.prefixes) and all(
+            any(prefix in self.replaced_paths for prefix in _prefixes(path)) for path in other.paths
+        )
+
+    def merged(self, data: object, newer: Sequence[Write]) -> Any:  # noqa: ANN401  # any JSON
+        """What to write for the store to end as if ``newer`` had been written after this.
+
+        A change of ``newer`` that does not fit the data is left out, as the store would have
+        refused it.
+
+        Args:
+            data: the entry's data. It may be changed.
+            newer: what the store has already, in the order it came.
+
+        Returns:
+            The data to write in place of ``data``, and None when nothing of it is left.
+        """
+        if self.text is not None:
+            data = json.loads(self.text)
+        if self._replaces_root:
+            data = wrap_root_list(data)
+        parts = {
+            path: merged
+            for path, part in self._parts(data).items()
+            if (merged := self._merged_part(path, part, newer)) is not ABSENT
+        }
+        if self._is_split and isinstance(data, dict):
+            return {path.removeprefix("/"): part for path, part in parts.items()} or None
+        return parts.get(self._path)
+
+    def changes_around(self, path: DataPath) -> list[_Change]:
+        """Its changes of what is at ``path``, above it or under it, from the data it keeps."""
+        near = path in self.prefixes or any(prefix in self.paths for prefix in _prefixes(path))
+        if not near or self.text is None:
+            return []
+        return [
+            change
+            for change in self._changes(json.loads(self.text))
+            if _covers(path, change.path) or _covers(change.path, path)
+        ]
+
+    def _set_paths(self, paths: Sequence[DataPath], replaced: Iterable[DataPath]) -> None:
+        self.paths = frozenset(paths)
+        self.prefixes = frozenset(prefix for path in paths for prefix in _prefixes(path))
+        # the paths that hold nothing older afterwards, as far as is known
+        self.replaced_paths = frozenset(replaced)
+
+    def _parts(self, data: object) -> dict[str, object]:
+        """The data of each path that is written to with one request."""
+        if self._is_split and isinstance(data, dict):
+            return {f"/{key}": part for key, part in data.items() if parse_data_path(str(key))}
+        return {self._path: data}
+
+    def _changes(self, data: object) -> Iterator[_Change]:
+        for path, part in self._parts(data).items():
+            if not self.is_patch:
+                yield _Change("put", parse_data_path(path), part)
+            elif isinstance(part, list):
+                yield from (_patch_change(path, action) for action in part)
+
+    def _merged_part(self, path: str, part: object, newer: Sequence[Write]) -> object:
+        """What to write at ``path`` in place of ``part``, or ABSENT for nothing."""
+        if not self.is_patch:
+            document = _merged(_Change("put", parse_data_path(path), part), newer)
+            return ABSENT if document is None else document.value
+        if not isinstance(part, list):
+            return part
+        actions = []
+        for action in part:
+            change = _patch_change(path, action)
+            merged = _merged(change, newer)
+            if merged is change:
+                actions.append(action)
+            elif merged is not None:
+                actions.append({**action, "op": merged.op, "value": merged.value})
+        return actions or ABSENT
+
+
+def _prefixes(path: DataPath) -> Iterator[DataPath]:
+    """The path, and each path above it."""
+    return (path[:end] for end in range(len(path) + 1))
+
+
+def _covers(path: DataPath, other: DataPath) -> bool:
+    """Whether ``path`` is ``other``, or above it."""
+    return other[: len(path)] == path
+
+
+def _may_be_an_item(path: DataPath) -> bool:
+    """Whether a patch action's path may name an item of a list (``-`` is after its last one)."""
+    return bool(path) and (path[-1] == "-" or path[-1].isdecimal())
+
+
+def _as_json(value: object) -> object:
+    """A value that is not JSON, as the client writes it to the policy store."""
+    encoded = policy_store_json([value])
+    return encoded[0] if isinstance(encoded, list) else None
+
+
+def _patch_change(path: str, action: object) -> _Change:
+    fields = action if isinstance(action, dict) else vars(action)
+    return _Change(fields["op"], parse_action_path(path, fields["path"]), fields.get("value"))
+
+
+def _merged(change: _Change, newer: Sequence[Write]) -> _Change | None:
+    """The change to make when those of ``newer`` were made already, or None for no change."""
+    later = [
+        other
+        for write in newer
+        for other in write.changes_around(change.path)
+        # two items added at the end of a list are two items
+        if other.path != change.path or change.path[-1:] != ("-",)
+    ]
+    if any(_covers(other.path, change.path) for other in later):
+        # the store has newer data there
+        return None
+    held = {} if change.op == "remove" else {"": change.value}
+    for other in later:
+        _apply(held, ("", *other.path[len(change.path) :]), other)
+    if not held:
+        return change
+    return change._replace(op="add" if change.op == "remove" else change.op, value=held[""])
+
+
+def _apply(held: dict[str, Any], path: DataPath, change: _Change) -> None:
+    """Makes a change at ``path`` of the data that is held, if it fits.
+
+    As in the store, a ``put`` makes the parents of its path, and a patch action does not.
+    """
+    *parents, name = path
+    parent: Any = held
+    for key in parents:
+        child = _child(parent, key)
+        if not isinstance(child, (dict, list)):
+            if change.op != "put" or not isinstance(parent, dict):
+                return
+            child = parent[key] = {}
+        parent = child
+    if isinstance(parent, list):
+        _change_item(parent, name, change)
+    elif change.op == "remove":
+        parent.pop(name, None)
+    elif change.op != "replace" or name in parent:
+        parent[name] = change.value
+
+
+def _change_item(items: list[Any], name: str, change: _Change) -> None:
+    is_added = change.op == "add"
+    if is_added and name == "-":
+        items.append(change.value)
+    elif name.isdecimal() and int(name) < len(items) + is_added:
+        index = int(name)
+        # an added item takes no other's place
+        items[index : index + (not is_added)] = [] if change.op == "remove" else [change.value]
+
+
+def _child(parent: object, key: str) -> object:
+    """What ``parent`` has at ``key``, or ABSENT."""
+    if isinstance(parent, dict):
+        return parent.get(key, ABSENT)
+    if isinstance(parent, list) and key.isdecimal() and int(key) < len(parent):
+        return parent[int(key)]
+    return ABSENT
+
+
+@dataclass(eq=False, kw_only=True)
+class PendingEntry:
+    """An entry of an update, from its turn until it is saved, replaced or given up."""
+
+    entry: DataSourceEntry
+    # the update it came in, with no other entry
+    update: DataUpdate
+    write: Write
+    # the load of the data sources configuration it came in, if it came in one
+    config_load: int | None = None
+    # for a patch, until when later ones wait for it, on the event loop's clock
+    deadline: float | None = None
+    # whether its last attempt failed at the store, and not at its source
+    failed_at_store: bool = False
+    # whether the store refused it
+    refused: bool = False
+    # its order when its data was fetched: what is newer than that, the data may lack
+    fetched_order: int = 0
+    # set once the first report of its update was sent
+    reported: asyncio.Event = field(default_factory=asyncio.Event)
+    # set once no later patch waits for it
+    passed: asyncio.Event = field(default_factory=asyncio.Event)
+    # set when an older entry of the same data is late no more
+    older_gone: asyncio.Event = field(default_factory=asyncio.Event)
+    # whether it is being written to the store, once it is late: that is let end
+    is_being_saved: bool = False
+    # whether the log says that it is fetched again
+    announced: bool = False
+    retries: int = 0
+    # saves it, once it is late
+    task: asyncio.Task[object] | None = None
+    # set when it is late no more
+    gone: asyncio.Event = field(default_factory=asyncio.Event)
+
+    @property
+    def is_fetched(self) -> bool:
+        """Whether its data is here: a document is fetched anew for each attempt to save it."""
+        return self.entry.data is not None or (self.write.is_patch and self.write.text is not None)
+
+    @property
+    def data(self) -> JsonableValue | None:
+        """Its data, if it is here."""
+        if self.entry.data is not None or not self.is_fetched:
+            return self.entry.data
+        return json.loads(self.write.text or "")
+
+    @property
+    def time_limit(self) -> float | None:
+        """Its deadline, while it keeps later patches waiting for more than the store."""
+        is_stuck = self.refused or not self.is_fetched
+        return self.deadline if is_stuck and not self.passed.is_set() else None
+
+    @property
+    def kept_bytes(self) -> int:
+        """How much data the client keeps for it alone."""
+        if self.config_load is not None or self.write.text is None:
+            return 0
+        return len(self.write.text)
+
+    def is_same_fetch_as(self, other: PendingEntry) -> bool:
+        """Whether one of both can be dropped, since they fetch one document to one path.
+
+        Two patches are two changes, also when they come from one url, but for the runs of one
+        periodic entry.
+        """
+        return self.entry.data is None and (
+            self.entry is other.entry or (not self.write.is_patch and self.entry == other.entry)
+        )
+
+
+def _is_waited_for(late: PendingEntry) -> bool:
+    """Whether later patches of the same data wait for it."""
+    return late.write.is_patch and not late.passed.is_set()
+
+
+class PendingEntries:
+    """The entries that are late, and the newer data that is kept for them."""
+
+    def __init__(self) -> None:
+        # both in the order they came
+        self._late: list[PendingEntry] = []
+        self._saved: list[Write] = []
+        self._orders = count()
+        # how many data sources configurations were loaded
+        self.config_load = 0
+
+    def __len__(self) -> int:
+        return len(self._late)
+
+    def __contains__(self, item: PendingEntry) -> bool:
+        return item in self._late
+
+    def next_order(self) -> int:
+        """The order of an entry whose turn it is: after all that had their turn before it."""
+        return next(self._orders)
+
+    def older_than(self, item: PendingEntry) -> list[PendingEntry]:
+        """The late entries that came before ``item`` and change the same data, in order."""
+        return [
+            late
+            for late in self._late
+            if late.write.order < item.write.order and late.write.overlaps(item.write)
+        ]
+
+    def newer_than(self, item: PendingEntry) -> list[Write]:
+        """The saved data that ``item`` would undo, in order."""
+        return [write for write in self._saved if item in write.older]
+
+    def patch_before(self, item: PendingEntry) -> PendingEntry | None:
+        """The late patch that ``item``, a patch, must be applied after, if there is one."""
+        if not item.write.is_patch:
+            return None
+        older = reversed(self.older_than(item))
+        return next((late for late in older if _is_waited_for(late)), None)
+
+    def keep(self, item: PendingEntry) -> None:
+        """Makes ``item`` late, in place of an older one that makes the same fetch."""
+        for older in self._late:
+            if item.is_same_fetch_as(older):
+                item.retries, item.announced = older.retries, older.announced
+                self.drop(older)
+                break
+        insort(self._late, item, key=lambda late: late.write.order)
+
+    def prepare(self, item: PendingEntry, data: object) -> None:
+        """Keeps the data that is about to be saved, if an older entry could undo it."""
+        older = self.older_than(item)
+        if older:
+            item.write.know(data)
+            if not all(item.write.replaces(late.write) for late in older):
+                item.write.hold(data)
+
+    def saved(self, item: PendingEntry) -> list[PendingEntry]:
+        """Notes that the store has ``item``.
+
+        Returns:
+            The older entries that it replaces, which are late no more.
+        """
+        write = item.write
+        older = self.older_than(item)
+        replaced = [late for late in older if write.replaces(late.write)]
+        self.drop(item, *replaced)
+        write.older = set(older).difference(replaced)
+        if write.older:
+            self._saved = [
+                other
+                for other in self._saved
+                if other.order > write.order or not write.replaces(other)
+            ]
+            insort(self._saved, write, key=lambda saved: saved.order)
+        return replaced
+
+    def drop(self, *items: PendingEntry) -> None:
+        """Forgets late entries, with the newer data that no other needs, and ends their tasks.
+
+        One that is being saved ends by itself: a document can take several requests, and the
+        store must not be left with a half of it.
+        """
+        dropped = set(items).intersection(self._late)
+        if not dropped:
+            return
+        self._take_out(dropped)
+        for item in dropped:
+            item.gone.set()
+            item.passed.set()
+            if item.task is None or item.is_being_saved or item.task is asyncio.current_task():
+                continue
+            item.task.cancel()
+
+    def make_newest(self, item: PendingEntry) -> None:
+        """Has a late entry count as if it came now: nothing waits for it, or is kept for it."""
+        self._take_out({item})
+        item.write.order = self.next_order()
+        if item.entry.data is None:
+            # what it fetched may lack the newer data
+            item.write.text = None
+        item.refused = False
+        item.passed.set()
+        self._late.append(item)
+
+    def _take_out(self, items: set[PendingEntry]) -> None:
+        self._late = [late for late in self._late if late not in items]
+        for late in self._late:
+            if late.refused and any(
+                item.write.order < late.write.order and item.write.overlaps(late.write)
+                for item in items
+            ):
+                late.older_gone.set()
+        for write in self._saved:
+            write.older -= items
+        self._saved = [write for write in self._saved if write.older]
+
+    def one_too_many(self) -> PendingEntry | None:
+        """The entry that too much is kept for, when more is kept than may be.
+
+        It is the oldest whose source did not answer. An entry whose data is here is named
+        only when there is still far too much with no such source left.
+        """
+        counted = [late for late in self._late if late.config_load is None]
+        kept_bytes = sum(late.kept_bytes for late in self._late) + sum(
+            len(write.text or "") + _WRITE_BYTES for write in self._saved
+        )
+        candidates = counted if len(counted) > MAX_LATE_ENTRIES else []
+        if kept_bytes > MAX_KEPT_BYTES:
+            candidates = [*candidates, *self._late_with_data()]
+        for late in candidates:
+            if not late.is_fetched:
+                return late
+        is_far_too_much = (
+            len(counted) > _FETCHED_FACTOR * MAX_LATE_ENTRIES
+            or kept_bytes > _FETCHED_FACTOR * MAX_KEPT_BYTES
+        )
+        return candidates[0] if is_far_too_much and candidates else None
+
+    def _late_with_data(self) -> list[PendingEntry]:
+        """The late entries that data is kept for: their own, newer data, or later patches."""
+        with_newer = set[PendingEntry]().union(*(write.older for write in self._saved))
+        waited_for = {self.patch_before(late) for late in self._late if late.kept_bytes}
+        return [
+            late
+            for late in self._late
+            if late.kept_bytes or late in with_newer or late in waited_for
+        ]
+
+    def start_config_load(self) -> int:
+        """Forgets the late entries of the data sources configurations loaded before.
+
+        Returns:
+            The number of the load that replaces them.
+        """
+        self.config_load += 1
+        self.drop(*(late for late in self._late if late.config_load is not None))
+        return self.config_load
+
+    def clear(self) -> None:
+        """Forgets every entry."""
+        self.drop(*self._late)

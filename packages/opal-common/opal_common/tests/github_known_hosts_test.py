@@ -1,5 +1,6 @@
-"""The server images' known_hosts for github.com
-(``scripts/github_known_hosts``) holds GitHub's published SSH host keys, and
+"""The server images' known_hosts for github.com.
+
+That file (``scripts/github_known_hosts``) holds GitHub's published SSH host keys, and
 nothing else.
 
 GitHub publishes the keys' SHA256 fingerprints at
@@ -27,7 +28,7 @@ def _fingerprint(key: str) -> str:
     return "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
 
 
-def test_the_file_holds_exactly_githubs_published_host_keys():
+def test_the_file_holds_exactly_githubs_published_host_keys() -> None:
     entries = [line.split() for line in KNOWN_HOSTS.read_text().splitlines()]
 
     assert [hosts for hosts, _type, _key in entries] == ["github.com"] * 3

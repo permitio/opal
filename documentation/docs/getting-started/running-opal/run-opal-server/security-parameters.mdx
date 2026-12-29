@@ -4,13 +4,15 @@
 
 In this step we show how to configure the OPAL server **security parameters**.
 
-Declaring these parameters and passing them to OPAL server will cause the server to run in **secure mode**, which means client identity verification will be active. All the values in this section are sensitive, in production you should place them in a [secrets store](#security-considerations).
+Declaring these parameters and passing them to OPAL server will cause the server to run in **secure mode**, which means client identity verification will be active. All the values in this section are sensitive, in production you should place them in a [secrets store](/overview/security#running-opal-securely).
 
 #### When should I run in secure mode?
 
-In a dev environment, secure mode is optional and you can skip this section.
+OPAL server does not start without these keys unless `OPAL_AUTH_DISABLED=true` turns
+authentication off; it then checks no token, and anyone who can reach it can use its API. In a
+local dev environment you can set that instead and skip this section.
 
-However, in production environments you **should** run in secure mode.
+In production environments you **must** run in secure mode.
 
 #### 1) Generating encryption keys
 
@@ -83,18 +85,18 @@ XXX...
 Declare it like this (notice how we simply replace new lines with underscores):
 
 ```
-export OPAL_AUTH_PRIVATE_KEY=-----BEGIN OPENSSH PRIVATE KEY-----_XXX..._..._...XXX==_-----END OPENSSH PRIVATE KEY-----
+export OPAL_AUTH_PRIVATE_KEY='-----BEGIN OPENSSH PRIVATE KEY-----_XXX..._..._...XXX==_-----END OPENSSH PRIVATE KEY-----'
 ```
 
 For public keys, it should be something like this:
 
 ```
-export OPAL_AUTH_PUBLIC_KEY=ssh-rsa XXX ... XXX== some@one.com
+export OPAL_AUTH_PUBLIC_KEY='ssh-rsa XXX ... XXX== some@one.com'
 ```
 
 #### 3) Configuring the master token
 
-You can choose any secret you'd like, but as we've showed you [before](#generate-secret), the OPAL CLI can be used to generate cryptographically strong secrets easily.
+You can choose any secret you'd like, but as we've showed you [before](/getting-started/running-opal/run-opal-server/policy-repo-syncing#option-2-using-a-webhook), the OPAL CLI can be used to generate cryptographically strong secrets easily.
 
 ```
 opal-server generate-secret
@@ -110,4 +112,10 @@ Without a master token, the server's `POST /token` endpoint refuses every reques
 server issues no tokens. A server started with JWT keys and no master token logs a warning
 that says so.
 
-Ensure LOG_DIAGNOSE is set to False to disable diagnostic logging that may expose sensitive information.
+With JWT keys and a git policy repository (`OPAL_POLICY_REPO_URL` set), the server also needs
+`OPAL_POLICY_REPO_WEBHOOK_SECRET`, a random secret of at least 16 characters, even when it only
+polls the repository: without one it does not start. A server without `OPAL_POLICY_REPO_URL` is
+not checked. See [policy repository syncing](/getting-started/running-opal/run-opal-server/policy-repo-syncing).
+
+Leave [`OPAL_LOG_DIAGNOSE`](/getting-started/configuration#opal_log_diagnose) off (the default): it adds the values of
+local variables to tracebacks, which can hold credentials.

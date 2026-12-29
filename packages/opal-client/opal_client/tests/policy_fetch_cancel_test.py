@@ -8,6 +8,7 @@ is in flight.
 """
 
 import asyncio
+from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
@@ -20,14 +21,14 @@ from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreCli
 
 
 class HangingPolicyServer:
-    def __init__(self):
+    def __init__(self) -> None:
         self.requests = 0
         self.received = asyncio.Event()
         app = web.Application()
         app.router.add_get("/policy", self._policy)
         self.server = TestServer(app)
 
-    async def _policy(self, request):
+    async def _policy(self, _request: web.Request) -> web.Response:
         self.requests += 1
         self.received.set()
         await asyncio.sleep(60)
@@ -35,7 +36,7 @@ class HangingPolicyServer:
 
 
 @pytest_asyncio.fixture
-async def hanging_server(monkeypatch):
+async def hanging_server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[HangingPolicyServer]:
     stand_in = HangingPolicyServer()
     await stand_in.server.start_server()
     base_url = str(stand_in.server.make_url("")).rstrip("/")
@@ -48,20 +49,23 @@ async def hanging_server(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_fetch_raises_at_once_without_retrying(hanging_server):
+async def test_a_cancelled_fetch_raises_at_once_without_retrying(
+    hanging_server: HangingPolicyServer,
+) -> None:
     task = asyncio.create_task(PolicyFetcher().fetch_policy_bundle())
-    await asyncio.wait_for(hanging_server.received.wait(), timeout=5)
+    await asyncio.wait_for(hanging_server.received.wait(), timeout=30)
 
     task.cancel()
-    done, _ = await asyncio.wait({task}, timeout=2)
+    done, _ = await asyncio.wait({task}, timeout=30)
 
-    assert task in done and task.cancelled()
-    await asyncio.sleep(0.5)
+    # a retry runs in this task, so none can follow once it is done
+    assert task in done
+    assert task.cancelled()
     assert hanging_server.requests == 1
 
 
 @pytest.mark.asyncio
-async def test_stop_returns_while_a_fetch_is_in_flight(hanging_server):
+async def test_stop_returns_while_a_fetch_is_in_flight(hanging_server: HangingPolicyServer) -> None:
     updater = PolicyUpdater(
         token="client-token",
         pubsub_url="ws://127.0.0.1:1/ws",
@@ -69,11 +73,11 @@ async def test_stop_returns_while_a_fetch_is_in_flight(hanging_server):
     )
     updater._policy_update_task = asyncio.create_task(updater.handle_policy_updates())
     await updater.trigger_update_policy(force_full_update=True)
-    await asyncio.wait_for(hanging_server.received.wait(), timeout=5)
+    await asyncio.wait_for(hanging_server.received.wait(), timeout=30)
 
     # asyncio.wait, unlike wait_for, does not hang on a task that ignores cancel
     stop = asyncio.create_task(updater.stop())
-    done, _ = await asyncio.wait({stop}, timeout=5)
+    done, _ = await asyncio.wait({stop}, timeout=30)
 
     assert stop in done
     assert hanging_server.requests == 1

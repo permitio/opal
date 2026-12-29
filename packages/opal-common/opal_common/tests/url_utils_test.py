@@ -1,32 +1,12 @@
-import os
-import sys
-
-import pytest
-
-# Add root opal dir to use local src as package for tests (i.e, no need for python -m pytest)
-root_dir = os.path.abspath(
-    os.path.join(
-        os.path.dirname(__file__),
-        os.path.pardir,
-        os.path.pardir,
-    )
-)
-sys.path.append(root_dir)
-
-from pathlib import Path
-from typing import List
-
 from opal_common.urls import set_url_query_param
 
 
-def test_set_url_query_param():
+def test_set_url_query_param() -> None:
     base_url = "api.permit.io/opal/data/config"
 
     # https scheme, query string not empty
     assert (
-        set_url_query_param(
-            f"https://{base_url}?some=val&other=val2", "token", "secret"
-        )
+        set_url_query_param(f"https://{base_url}?some=val&other=val2", "token", "secret")
         == f"https://{base_url}?some=val&other=val2&token=secret"
     )
 
@@ -37,10 +17,7 @@ def test_set_url_query_param():
     )
 
     # no scheme, query string empty
-    assert (
-        set_url_query_param(f"{base_url}", "token", "secret")
-        == f"{base_url}?token=secret"
-    )
+    assert set_url_query_param(f"{base_url}", "token", "secret") == f"{base_url}?token=secret"
 
     # no scheme, query string not empty
     assert (

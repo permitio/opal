@@ -1,49 +1,70 @@
 import asyncio
 import os
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
 from importlib.metadata import version as module_version
 from random import uniform
-from typing import Any, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Annotated
 from uuid import uuid4
 
 import opal_server
 import pydantic
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi_websocket_pubsub.event_notifier import Subscription, TopicList
-from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
 from opal_common.async_utils import TasksPool
 from opal_common.authentication.authz import require_unscoped_datasource
-from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.logger import get_logger
-from opal_common.topics.publisher import PeriodicPublisher
 from opal_server.config import opal_server_config
+from opal_server.pubsub_resilience import topic_for_log, topics_for_log
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
+    from opal_common.authentication.deps import JWTAuthenticator
 
 
 class ChannelStats(BaseModel):
+    """The statistics record of one client channel."""
+
     rpc_id: str
     client_id: str
     topics: TopicList
+    reporter: str = Field(
+        "",
+        description="the token that reported the record: the first 16 hex digits "
+        "of the SHA-256 of the sub claim of the token its connection verified "
+        "with. Empty with authentication off, and in a record from a worker of an "
+        "earlier release.",
+    )
+    worker_id: str = Field(
+        "",
+        description="the statistics id of the server worker the channel is connected to: "
+        "every worker drops the record when that worker's keepalives stop. Empty in a "
+        "record from a worker of an earlier release, which goes only with its channel.",
+    )
 
 
 class ServerStats(BaseModel):
+    """The statistics of this server worker and the clients of the fleet."""
+
     uptime: datetime = Field(..., description="uptime for this opal server worker")
     version: str = Field(..., description="opal server version")
-    clients: Dict[str, List[ChannelStats]] = Field(
+    clients: dict[str, list[ChannelStats]] = Field(
         ...,
         description="connected opal clients, each client can have multiple subscriptions",
     )
-    servers: Set[str] = Field(
+    servers: set[str] = Field(
         ...,
         description="list of all connected opal server replicas",
     )
 
 
 class ServerStatsBrief(BaseModel):
+    """The counts of the statistics: clients and server replicas."""
+
     uptime: datetime = Field(..., description="uptime for this opal server worker")
     version: str = Field(..., description="opal server version")
     client_count: int = Field(..., description="number of connected opal clients")
@@ -51,20 +72,87 @@ class ServerStatsBrief(BaseModel):
 
 
 class SyncRequest(BaseModel):
+    """A waking-up worker's request for the other workers' statistics."""
+
     requesting_worker_id: str
 
 
 class SyncResponse(BaseModel):
+    """A worker's statistics, sent to a waking-up worker."""
+
     requesting_worker_id: str
-    clients: Dict[str, List[ChannelStats]]
-    rpc_id_to_client_id: Dict[str, str]
+    clients: dict[str, list[ChannelStats]]
+    rpc_id_to_client_id: dict[str, str]
 
 
 class ServerKeepalive(BaseModel):
+    """A worker's periodic notice that it is alive."""
+
     worker_id: str
 
 
 logger = get_logger("opal.statistics")
+
+
+def _parsed[MessageT: BaseModel](
+    model: type[MessageT], message: object, refusal: str
+) -> MessageT | None:
+    """``message`` as a ``model``, or None after a WARNING that starts with ``refusal``.
+
+    A pub/sub message is whatever its publisher sent, not always a JSON
+    object, and any token may publish on the add-client channel. The
+    WARNING says where the message is wrong and how, not the values it
+    holds, and names the handler that called this as its source. Its length
+    does not grow with the message (see ``_without_input``).
+    """
+    try:
+        return model.model_validate(message)
+    except pydantic.ValidationError as error:
+        logger.opt(depth=1).warning(
+            "{refusal}, error: {error}", refusal=refusal, error=_without_input(error)
+        )
+        return None
+
+
+# A refusal lists its problems only when it has at most this many. pydantic
+# turns each into a dict, and a message under the publish limit can have
+# hundreds of thousands of them.
+PROBLEMS_LISTED = 5
+# How many characters of a problem's place a refusal shows. The place names
+# the message's own dict keys, which can be as long as the message.
+WHERE_CHARS_SHOWN = 100
+
+
+def _without_input(error: pydantic.ValidationError) -> str:
+    """``error`` as pydantic words it, without the values it refused.
+
+    Each problem's place is cut to ``WHERE_CHARS_SHOWN`` characters. With
+    more than ``PROBLEMS_LISTED`` problems, only their count is given.
+    """
+    count = error.error_count()
+    if count > PROBLEMS_LISTED:
+        return (
+            f"{count} validation errors for {error.title} "
+            f"(more than {PROBLEMS_LISTED}, so not listed)"
+        )
+    problems = []
+    for problem in error.errors(include_url=False, include_context=False, include_input=False):
+        where = _shortened(".".join(str(part) for part in problem["loc"]))
+        problems.append(f"{where}: {problem['msg']}" if where else problem["msg"])
+    plural = "" if count == 1 else "s"
+    return f"{count} validation error{plural} for {error.title}: {'; '.join(problems)}"
+
+
+def _shortened(where: str) -> str:
+    """``where``, shortened to its first ``WHERE_CHARS_SHOWN`` characters and its length.
+
+    ``where`` is kept whole when it is at most ``WHERE_CHARS_SHOWN``
+    characters long.
+    """
+    if len(where) <= WHERE_CHARS_SHOWN:
+        return where
+    return f"{where[:WHERE_CHARS_SHOWN]}...({len(where)} chars)"
+
 
 # What a kept record holds besides its strings and its topic list: the model,
 # its field dict and field set, and its entries in the table's maps. Measured
@@ -73,14 +161,19 @@ RECORD_OVERHEAD_BYTES = 640
 
 
 def held_bytes(stats: ChannelStats) -> int:
-    """About how many bytes of memory ``stats`` holds once the table keeps it:
-    its strings and topic list as Python holds them, and the record's own
-    overhead.
+    """About how many bytes of memory ``stats`` holds once the table keeps it.
 
-    Several times its size as JSON: each string is a Python object of its
-    own.
+    That is its strings and topic list as Python holds them, and the record's
+    own overhead. Several times its size as JSON: each string is a Python
+    object of its own.
+
+    Args:
+        stats: A channel's record.
+
+    Returns:
+        The bytes.
     """
-    strings = (stats.rpc_id, stats.client_id, *stats.topics)
+    strings = (stats.rpc_id, stats.client_id, stats.reporter, stats.worker_id, *stats.topics)
     return (
         RECORD_OVERHEAD_BYTES
         + sys.getsizeof(stats.topics)
@@ -95,27 +188,35 @@ SLEEP_TIME_FOR_BROADCASTER_READER_TO_START = 2
 
 
 class OpalStatistics:
-    """Manage opal server statistics.
+    """Manage opal server statistics."""
 
-    Args:
-        endpoint:
-        The pub/sub server endpoint that allows us to subscribe to the stats channel on the server side
-    """
+    def __init__(self, endpoint: PubSubEndpoint, worker_id: str | None = None) -> None:
+        """Keep the statistics of the clients of ``endpoint``.
 
-    def __init__(self, endpoint):
+        Args:
+            endpoint: The pub/sub server endpoint that allows us to subscribe to
+                the stats channel on the server side.
+            worker_id: This worker's id in the statistics, which the records of
+                its clients' channels name (``PubSub.worker_id``); a new one if
+                not given.
+        """
         self._endpoint: PubSubEndpoint = endpoint
-        self._uptime = datetime.utcnow()
-        self._workers_count = (lambda envar: int(envar) if envar.isdigit() else 1)(
-            os.environ.get("UVICORN_NUM_WORKERS", "1")
-        )
+        # Naive UTC, as the statistics have always reported it.
+        self._uptime = datetime.now(UTC).replace(tzinfo=None)
+        workers = os.environ.get("UVICORN_NUM_WORKERS", "1")
+        self._workers_count = int(workers) if workers.isdigit() else 1
 
         # helps us realize when another server already responded to a sync request
-        self._worker_id = uuid4().hex
+        self._worker_id = worker_id or uuid4().hex
+        # Since when this worker hears the others' keepalives: run() sets it.
+        self._listening_since = datetime.now(UTC)
 
-        # state: Dict[str, List[ChannelStats]]
-        # The state is built in this way so it will be easy to understand how much OPAL clients (vs. rpc clients)
-        # you have connected to your OPAL server and to help merge client lists between servers.
-        # The state is keyed by unique client id (A unique id that each opal client can set in env var `OPAL_CLIENT_STAT_ID`)
+        # The state maps each client to the records of its channels (ChannelStats).
+        # The state is built in this way so it will be easy to understand how much
+        # OPAL clients (vs. rpc clients) you have connected to your OPAL server and
+        # to help merge client lists between servers. The state is keyed by unique
+        # client id (A unique id that each opal client can set in env var
+        # `OPAL_CLIENT_STAT_ID`)
         self._state: ServerStats = ServerStats(
             uptime=self._uptime,
             clients={},
@@ -125,26 +226,28 @@ class OpalStatistics:
 
         # rpc_id_to_client_id:
         # dict to help us get client id without another loop
-        self._rpc_id_to_client_id: Dict[str, str] = {}
+        self._rpc_id_to_client_id: dict[str, str] = {}
         # The memory each channel's record holds (held_bytes), and their total,
         # which STATISTICS_MAX_BYTES bounds.
-        self._record_bytes: Dict[str, int] = {}
+        self._record_bytes: dict[str, int] = {}
         self._state_bytes = 0
         # Set when a record is dropped for want of room, until a record goes.
         self._full = False
         self._lock = asyncio.Lock()
         self._synced_after_wakeup = asyncio.Event()
-        self._received_sync_messages: Set[str] = set()
+        self._received_sync_messages: set[str] = set()
         self._publish_tasks = TasksPool()
-        self._seen_servers: Dict[str, datetime] = {}
-        self._periodic_keepalive_task: asyncio.Task | None = None
+        self._seen_servers: dict[str, datetime] = {}
+        self._periodic_keepalive_task: asyncio.Task[None] | None = None
 
     @property
     def state(self) -> ServerStats:
+        """The statistics: this worker's, and the clients of every worker."""
         return self._state
 
     @property
     def state_brief(self) -> ServerStatsBrief:
+        """The counts of the statistics: clients and server replicas."""
         return ServerStatsBrief(
             uptime=self._state.uptime,
             version=self._state.version,
@@ -152,46 +255,79 @@ class OpalStatistics:
             # floor division: ``server_count`` is an int, and pydantic v2 - unlike
             # v1, which truncated - rejects a float carrying a fractional part.
             # ``_state.servers`` is the fleet-wide worker set, so the ratio is
-            # only integral once every worker has exchanged keepalives.
-            server_count=len(self._state.servers) // self._workers_count,
+            # only integral once every worker has exchanged keepalives. Before
+            # that, and without a broadcaster, where a server's workers never hear
+            # of each other, this server still counts.
+            server_count=max(1, len(self._state.servers) // self._workers_count),
         )
 
-    async def _expire_old_servers(self):
+    async def _expire_old_servers(self) -> None:
+        """Drop the workers not heard from within the keepalive timeout, and their records."""
         async with self._lock:
-            now = datetime.utcnow()
-            still_alive = {}
-            for server_id, last_seen in self._seen_servers.items():
-                if (now - last_seen).total_seconds() < float(
-                    opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT
-                ):
-                    still_alive[server_id] = last_seen
-            self._seen_servers = still_alive
+            now = datetime.now(UTC)
+            timeout = opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT
+            self._seen_servers = {
+                server_id: last_seen
+                for server_id, last_seen in self._seen_servers.items()
+                if (now - last_seen).total_seconds() < timeout
+            }
             self._state.servers = {self._worker_id} | set(self._seen_servers.keys())
-
-    async def _periodic_server_keepalive(self):
-        while True:
-            try:
-                await self._expire_old_servers()
-                self._publish(
-                    opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL,
-                    ServerKeepalive(worker_id=self._worker_id).model_dump(),
+            gone = {
+                record.rpc_id: record.worker_id
+                for records in self._state.clients.values()
+                for record in records
+                if record.worker_id and record.worker_id not in self._state.servers
+            }
+            for rpc_id in gone:
+                self._forget(rpc_id)
+            if gone:
+                logger.info(
+                    "Statistics: dropped {count} client records of workers not heard from "
+                    "within {timeout} seconds: {workers}",
+                    count=len(gone),
+                    timeout=timeout,
+                    workers=sorted(set(gone.values())),
                 )
-                await asyncio.sleep(
-                    float(opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT) / 2
-                )
-            except asyncio.CancelledError:
-                logger.debug("Statistics: periodic server keepalive cancelled")
-                return
-            except Exception as e:
-                logger.exception("Statistics: periodic server keepalive failed")
-                logger.exception("Statistics: periodic server keepalive failed")
 
-    def _publish(self, channel: str, message: Any):
+    def _heard_of(self, worker_id: str, when: datetime) -> None:
+        """Count ``worker_id``, which a record names, as heard from at ``when``.
+
+        Only a worker not heard from yet: its keepalives keep it from then on, and
+        its records go with it when they stop. Call with ``_lock`` held.
+        """
+        if worker_id and worker_id != self._worker_id:
+            self._seen_servers.setdefault(worker_id, when)
+
+    async def _periodic_server_keepalive(self) -> None:
+        """Send this worker's keepalive every half of STATISTICS_SERVER_KEEPALIVE_TIMEOUT.
+
+        It runs until cancelled; a round that fails is logged, and the next one
+        still waits the interval.
+        """
+        try:
+            while True:
+                interval = opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT / 2
+                try:
+                    await self._expire_old_servers()
+                    self._publish(
+                        opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL,
+                        ServerKeepalive(worker_id=self._worker_id).model_dump(),
+                    )
+                except Exception:
+                    logger.exception(
+                        "Statistics: periodic server keepalive failed, trying "
+                        "again in {interval} seconds",
+                        interval=interval,
+                    )
+                await asyncio.sleep(interval)
+        except asyncio.CancelledError:
+            logger.debug("Statistics: periodic server keepalive cancelled")
+
+    def _publish(self, channel: str, message: object) -> None:
         self._publish_tasks.add_task(self._endpoint.publish([channel], message))
 
-    async def run(self):
-        """Subscribe to two channels to be able to sync add and delete of
-        clients."""
+    async def run(self) -> None:
+        """Subscribe to two channels to be able to sync add and delete of clients."""
         await self._endpoint.subscribe(
             [opal_server_config.STATISTICS_WAKEUP_CHANNEL],
             self._receive_other_worker_wakeup_message,
@@ -211,6 +347,7 @@ class OpalStatistics:
             [opal_common_config.STATISTICS_REMOVE_CLIENT_CHANNEL],
             self._sync_remove_client,
         )
+        self._listening_since = datetime.now(UTC)
 
         # wait before publishing the wakeup message, due to the fact we are
         # counting on the broadcaster to listen and to replicate the message
@@ -219,66 +356,74 @@ class OpalStatistics:
         # race condition that is mitigated by this asyncio.sleep() call.
         await asyncio.sleep(SLEEP_TIME_FOR_BROADCASTER_READER_TO_START)
         # Let all the other opal servers know that new opal server started
-        logger.info(f"sending stats wakeup message: {self._worker_id}")
+        logger.info("sending stats wakeup message: {}", self._worker_id)
         self._publish(
             opal_server_config.STATISTICS_WAKEUP_CHANNEL,
             SyncRequest(requesting_worker_id=self._worker_id).model_dump(),
         )
-        self._periodic_keepalive_task = asyncio.create_task(
-            self._periodic_server_keepalive()
-        )
+        self._periodic_keepalive_task = asyncio.create_task(self._periodic_server_keepalive())
 
-    async def stop(self):
+    async def stop(self) -> None:
+        """Stop sending this worker's keepalive."""
         if self._periodic_keepalive_task:
             self._periodic_keepalive_task.cancel()
             await self._periodic_keepalive_task
             self._periodic_keepalive_task = None
 
-    async def _sync_remove_client(self, subscription: Subscription, rpc_id: str):
+    async def _sync_remove_client(self, _subscription: Subscription, rpc_id: object) -> None:
         """Helper function to recall remove client in all servers.
 
         Args:
-            subscription (Subscription): not used, we get it from callbacks.
+            _subscription (Subscription): not used, we get it from callbacks.
             rpc_id (str): channel id of rpc channel used as identifier to client id
         """
-
-        await self.remove_client(rpc_id=rpc_id, topics=[], publish=False)
+        if not isinstance(rpc_id, str):
+            logger.warning(
+                "Got invalid statistics remove-client message from another server, "
+                "error: a channel id is a string, not {kind}",
+                kind=type(rpc_id).__name__,
+            )
+            return
+        await self.remove_client(rpc_id, [], publish=False)
 
     async def _receive_other_worker_wakeup_message(
-        self, subscription: Subscription, sync_request: dict
-    ):
+        self, _subscription: Subscription, sync_request: object
+    ) -> None:
         """Callback when new server wakes up and requests our statistics state.
 
         Sends state only if we have state of our own and another
         response to that request was not already received. Always reply
         with hello message to refresh the "workers" state of other
         servers.
+
+        Args:
+            _subscription (Subscription): not used, we get it from callbacks.
+            sync_request (SyncRequest): the waking-up worker's request.
         """
-        try:
-            request = SyncRequest(**sync_request)
-        except pydantic.ValidationError as e:
-            logger.warning(
-                f"Got invalid statistics sync request from another server, error: {repr(e)}"
-            )
+        request = _parsed(
+            SyncRequest,
+            sync_request,
+            "Got invalid statistics sync request from another server",
+        )
+        if request is None:
             return
 
         if self._worker_id == request.requesting_worker_id:
             # skip my own requests
-            logger.debug(
-                f"IGNORING my own stats wakeup message: {request.requesting_worker_id}"
-            )
+            logger.debug("IGNORING my own stats wakeup message: {}", request.requesting_worker_id)
             return
 
-        logger.debug(f"received stats wakeup message: {request.requesting_worker_id}")
+        logger.debug("received stats wakeup message: {}", request.requesting_worker_id)
 
         if len(self._state.clients):
-            # wait random time in order to reduce the number of messages sent by all the other opal servers
-            await asyncio.sleep(uniform(MIN_TIME_TO_WAIT, MAX_TIME_TO_WAIT))
-            # if didn't get any other message it means that this server is the first one to pass the sleep
+            # wait random time in order to reduce the number of messages sent by all the
+            # other opal servers
+            wait = uniform(MIN_TIME_TO_WAIT, MAX_TIME_TO_WAIT)  # noqa: S311  # a jitter, no secret
+            await asyncio.sleep(wait)
+            # if didn't get any other message it means that this server is the first one to
+            # pass the sleep
             if request.requesting_worker_id not in self._received_sync_messages:
-                logger.info(
-                    f"[{request.requesting_worker_id}] respond with my own stats"
-                )
+                logger.info("[{}] respond with my own stats", request.requesting_worker_id)
                 self._publish(
                     opal_server_config.STATISTICS_STATE_SYNC_CHANNEL,
                     SyncResponse(
@@ -289,83 +434,108 @@ class OpalStatistics:
                 )
 
     async def _receive_other_worker_synced_state(
-        self, subscription: Subscription, sync_response: dict
-    ):
-        """Callback when another server sends us it's statistics data as a
-        response to a sync request.
+        self, _subscription: Subscription, sync_response: object
+    ) -> None:
+        """Callback when another server sends its statistics data.
+
+        It is a response to a sync request, this worker's or another's: every
+        worker gets it, and only the one that asked takes the data, once, also
+        when clients connected to it first. A worker that a record names and that
+        it has not heard from counts as heard from when it started to listen:
+        the record may be of a worker that is gone, whose keepalives this one
+        never heard.
 
         Args:
-            subscription (Subscription): not used, we get it from callbacks.
-            rpc_id (Dict[str, List[ChannelStats]]): state from remote server
+            _subscription (Subscription): not used, we get it from callbacks.
+            sync_response (SyncResponse): state from remote server
         """
-        try:
-            response = SyncResponse(**sync_response)
-        except pydantic.ValidationError as e:
-            logger.warning(
-                f"Got invalid statistics sync response from another server, error: {repr(e)}"
-            )
+        response = _parsed(
+            SyncResponse,
+            sync_response,
+            "Got invalid statistics sync response from another server",
+        )
+        if response is None:
             return
 
         async with self._lock:
             self._received_sync_messages.add(response.requesting_worker_id)
 
-            # update my state only if this server don't have a state
-            if not len(self._state.clients) and not self._synced_after_wakeup.is_set():
-                logger.info(f"[{response.requesting_worker_id}] applying server stats")
+            if (
+                response.requesting_worker_id == self._worker_id
+                and not self._synced_after_wakeup.is_set()
+            ):
+                logger.info("[{}] applying server stats", response.requesting_worker_id)
                 for records in response.clients.values():
                     for stats in records:
+                        self._heard_of(stats.worker_id, self._listening_since)
                         self._keep(stats)
                 self._synced_after_wakeup.set()
 
     async def _receive_other_worker_keepalive_message(
-        self, subscription: Subscription, keepalive_message: dict
-    ):
+        self, _subscription: Subscription, keepalive_message: object
+    ) -> None:
+        keepalive = _parsed(
+            ServerKeepalive,
+            keepalive_message,
+            "Got invalid statistics keepalive from another server",
+        )
+        if keepalive is None:
+            return
         async with self._lock:
-            self._seen_servers[keepalive_message["worker_id"]] = datetime.now()
-            self._state.servers.add(keepalive_message["worker_id"])
+            self._seen_servers[keepalive.worker_id] = datetime.now(UTC)
+            self._state.servers.add(keepalive.worker_id)
 
-    async def _add_client(self, subscription: Subscription, stats_message: dict):
+    async def _add_client(self, _subscription: Subscription, stats_message: object) -> None:
         """Add client record to statistics state.
 
         Args:
-            subscription (Subscription): not used, we get it from callbacks.
-            stat_msg (ChannelStats): statistics data for channel, rpc_id - channel identifier; client_id - client identifier
+            _subscription (Subscription): not used, we get it from callbacks.
+            stats_message (ChannelStats): statistics data for channel, rpc_id - channel
+                identifier; client_id - client identifier
         """
-        try:
-            stats = ChannelStats(**stats_message)
-        except pydantic.ValidationError as e:
-            logger.warning(
-                f"Got invalid statistics message from client, error: {repr(e)}"
-            )
+        stats = _parsed(ChannelStats, stats_message, "Got invalid statistics message from client")
+        if stats is None:
             return
         try:
-            client_id = stats.client_id
-            rpc_id = stats.rpc_id
             logger.info(
-                "Set client statistics {client_id} on channel {rpc_id} with {topics}",
-                client_id=client_id,
-                rpc_id=rpc_id,
-                topics=", ".join(stats.topics),
+                "Set client statistics {client_id} on channel {rpc_id} with topics {topics}",
+                client_id=topic_for_log(stats.client_id),
+                rpc_id=topic_for_log(stats.rpc_id),
+                topics=topics_for_log(stats.topics),
             )
             async with self._lock:
+                self._heard_of(stats.worker_id, datetime.now(UTC))
                 self._keep(stats)
-        except Exception as err:
+        except Exception:
             logger.exception("Add client to server statistics failed")
 
     def _keep(self, stats: ChannelStats) -> None:
-        """Put a channel's record in the table, in place of any record it has
-        there, unless its client has ``MAX_CHANNELS_PER_CLIENT`` records or the
-        table has no room for it (``STATISTICS_MAX_BYTES``).
+        """Put a channel's record in the table, in place of any record it has there.
+
+        It is not kept when its client has ``MAX_CHANNELS_PER_CLIENT`` records
+        from the same reporter or the table has no room for it
+        (``STATISTICS_MAX_BYTES``).
+
+        The limit is counted per reporter, so a token's connections that
+        report another client's id leave that client's own connections
+        recorded. Records without a reporter (authentication off, or from a
+        worker of an earlier release) count as one reporter.
 
         Call with ``_lock`` held.
         """
         if stats.rpc_id in self._rpc_id_to_client_id:
             self._forget(stats.rpc_id)
         records = self._state.clients.get(stats.client_id, [])
-        # Limiting the number of channels per client to avoid memory issues if client opens too many channels
-        if len(records) >= opal_server_config.MAX_CHANNELS_PER_CLIENT:
+        limit = opal_server_config.MAX_CHANNELS_PER_CLIENT
+        reported = sum(1 for record in records if record.reporter == stats.reporter)
+        if reported >= limit:
             logger.warning(
-                f"Client '{stats.client_id}' reached the maximum number of open RPC channels"
+                "Not keeping the statistics record of channel {rpc_id}: client "
+                "{client_id} has {limit} records from the same token already "
+                "(OPAL_MAX_CHANNELS_PER_CLIENT)",
+                rpc_id=topic_for_log(stats.rpc_id),
+                client_id=topic_for_log(stats.client_id),
+                limit=limit,
             )
             return
         size = held_bytes(stats)
@@ -380,8 +550,10 @@ class OpalStatistics:
         self._state_bytes += size
 
     def _drop_for_room(self, size: int, max_bytes: int) -> None:
-        """Log a record dropped because the table is full: a WARNING the first
-        time, DEBUG until a record goes."""
+        """Log a record dropped because the table is full.
+
+        A WARNING the first time, DEBUG until a record goes.
+        """
         if self._full:
             logger.debug(
                 "Statistics table full; dropped a client record of {size} bytes",
@@ -405,25 +577,23 @@ class OpalStatistics:
         client_id = self._rpc_id_to_client_id.pop(rpc_id)
         self._state_bytes -= self._record_bytes.pop(rpc_id, 0)
         self._full = False
-        records = [
-            r for r in self._state.clients.get(client_id, []) if r.rpc_id != rpc_id
-        ]
+        records = [r for r in self._state.clients.get(client_id, []) if r.rpc_id != rpc_id]
         if records:
             self._state.clients[client_id] = records
         else:
             self._state.clients.pop(client_id, None)
 
-    async def remove_client(self, rpc_id: str, topics: TopicList, publish=True):
+    async def remove_client(self, rpc_id: str, _topics: TopicList, *, publish: bool = True) -> None:
         """Remove client record from statistics state.
 
         Args:
             rpc_id (str): channel id of rpc channel used as identifier to client id
-            topics (TopicList): not used, we get it from callbacks.
+            _topics (TopicList): not used, we get it from callbacks.
             publish (bool): used to stop republish cycle
         """
         if rpc_id not in self._rpc_id_to_client_id:
             logger.debug(
-                f"Statistics.remove_client() got unknown rpc id: {rpc_id} (probably broadcaster)"
+                "Statistics.remove_client() got unknown rpc id: {} (probably broadcaster)", rpc_id
             )
             return
 
@@ -432,8 +602,8 @@ class OpalStatistics:
             async with self._lock:
                 if rpc_id in self._rpc_id_to_client_id:
                     self._forget(rpc_id)
-        except Exception as err:
-            logger.warning(f"Remove client from server statistics failed: {repr(err)}")
+        except Exception as err:  # noqa: BLE001  # the removal's publish below must still run
+            logger.warning("Remove client from server statistics failed: {!r}", err)
         # publish removed client so each server worker and server instance would get it
         if publish:
             logger.info(
@@ -447,11 +617,12 @@ class OpalStatistics:
 
 
 def init_statistics_router(
-    stats: Optional[OpalStatistics], authenticator: JWTAuthenticator
-):
-    """Initializes the routes where a datasource peer can inquire what opal
-    clients are currently connected to the server and on what topics they are
-    registered.
+    stats: OpalStatistics | None, authenticator: JWTAuthenticator
+) -> APIRouter:
+    """Initializes the routes where a datasource peer can inquire about the connected clients.
+
+    That is what opal clients are currently connected to the server and on
+    what topics they are registered.
 
     With authentication on, only a ``datasource`` token without an
     ``allowed_scopes`` claim may read them, as only it may list every scope;
@@ -459,40 +630,50 @@ def init_statistics_router(
 
     If the OPAL server does not have statistics enabled, the routes return
     501 Not Implemented.
+
+    Args:
+        stats: The worker's statistics; None with statistics off.
+        authenticator: Authenticates the callers.
+
+    Returns:
+        The router.
     """
     router = APIRouter()
 
-    def require_datasource(claims: JWTClaims, route: str):
+    def require_datasource(claims: JWTClaims, route: str) -> None:
         try:
             require_unscoped_datasource(authenticator, claims)
         except Unauthorized as ex:
-            logger.error(f"Unauthorized to get {route}: {repr(ex)}")
+            logger.error("Unauthorized to get {}: {!r}", route, ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
             raise
 
-    def require_statistics_enabled():
+    def require_statistics_enabled() -> OpalStatistics:
         if stats is None:
             raise HTTPException(
                 status_code=status.HTTP_501_NOT_IMPLEMENTED,
                 detail={
                     "error": "This OPAL server does not have statistics turned on."
-                    + " To turn on, set this config var: OPAL_STATISTICS_ENABLED=true"
+                    " To turn on, set this config var: OPAL_STATISTICS_ENABLED=true"
                 },
             )
+        return stats
 
     @router.get("/statistics", response_model=ServerStats)
-    async def get_statistics(claims: JWTClaims = Depends(authenticator)):
+    async def get_statistics(claims: Annotated[JWTClaims, Depends(authenticator)]) -> ServerStats:
         """Route to serve server statistics."""
         require_datasource(claims, "server statistics")
-        require_statistics_enabled()
+        enabled = require_statistics_enabled()
         logger.info("Serving statistics")
-        return stats.state
+        return enabled.state
 
     @router.get("/stats", response_model=ServerStatsBrief)
-    async def get_stat_counts(claims: JWTClaims = Depends(authenticator)):
+    async def get_stat_counts(
+        claims: Annotated[JWTClaims, Depends(authenticator)],
+    ) -> ServerStatsBrief:
         """Route to serve only server and client instance counts."""
         require_datasource(claims, "brief server statistics")
-        require_statistics_enabled()
+        enabled = require_statistics_enabled()
         logger.info("Serving brief statistics info")
-        return stats.state_brief
+        return enabled.state_brief
 
     return router

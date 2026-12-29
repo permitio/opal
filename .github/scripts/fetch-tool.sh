@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # fetch-tool.sh <name> downloads the release binary <name> that .github/binaries.lock pins for this
-# machine, checks its sha256 before it unpacks anything, and installs it as bin/<name> at the
-# repository root. It prints the installed path on stdout and its progress on stderr. The download
-# stays in a temporary directory under RUNNER_TEMP (or TMPDIR), which the runner or the system
-# clears.
+# machine, checks its sha256 before it unpacks or copies anything, and installs it as bin/<name> at
+# the repository root. The download is a tar.gz archive that holds the binary, or the binary
+# itself. It prints the installed path on stdout and its progress on stderr. The download stays in
+# a temporary directory under RUNNER_TEMP (or TMPDIR), which the runner or the system clears.
 #
 # Exit codes: 0 when the binary is installed; 2 when the lock is missing, has no complete entry
 # for the name or this platform, bin/<name> exists and is not a regular file, the download fails,
@@ -39,7 +39,7 @@ esac
 platform=$os/$arch
 
 # The values of the entry for $name. The sha256 sums are read by name in the checks below.
-version='' url='' archive='' binary='' os_name='' arch_name=''
+version='' url='' archive='' binary='' os_name='' arch_name='' platform_url=''
 # shellcheck disable=SC2034 # set by set_key and read through ${!var}
 sha_darwin_arm64='' sha_darwin_amd64='' sha_linux_amd64='' sha_linux_arm64=''
 
@@ -85,6 +85,11 @@ while IFS= read -r line || [[ -n $line ]]; do
       set_key arch_name "$value"
     fi
     ;;
+  url.darwin/arm64 | url.darwin/amd64 | url.linux/amd64 | url.linux/arm64)
+    if [[ $key == "url.$platform" ]]; then
+      set_key platform_url "$value"
+    fi
+    ;;
   sha256.darwin/arm64 | sha256.darwin/amd64 | sha256.linux/amd64 | sha256.linux/arm64)
     key_platform=${key#sha256.}
     set_key "sha_${key_platform/\//_}" "$value"
@@ -94,9 +99,17 @@ while IFS= read -r line || [[ -n $line ]]; do
 done <"$lock"
 
 [[ $found == true ]] || fail "$lock_name has no [$name] entry"
-for key in version url archive binary; do
+for key in version url archive; do
   [[ -n ${!key} ]] || fail "[$name] has no $key"
 done
+case $archive in
+tar.gz) [[ -n $binary ]] || fail "[$name] has no binary" ;;
+none)
+  [[ -z $binary ]] ||
+    fail "[$name] binary $binary is set, but archive none installs the download itself"
+  ;;
+*) fail "[$name] archive $archive is not supported; want tar.gz or none" ;;
+esac
 sha_re='^[0-9a-f]{64}$'
 for each in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
   var=sha_${each/\//_}
@@ -104,12 +117,12 @@ for each in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
     "darwin/arm64, darwin/amd64, linux/amd64 and linux/arm64"
   [[ ${!var} =~ $sha_re ]] || fail "[$name] sha256.$each ${!var} is not 64 lowercase hex digits"
 done
-[[ $archive == tar.gz ]] || fail "[$name] archive $archive is not supported; want tar.gz"
 want_var=sha_${os}_${arch}
 want=${!want_var}
 
 os_name=${os_name:-$os}
 arch_name=${arch_name:-$arch}
+url=${platform_url:-$url}
 url=${url//\{version\}/$version}
 url=${url//\{os\}/$os_name}
 url=${url//\{arch\}/$arch_name}
@@ -127,8 +140,10 @@ tmp=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/fetch-tool.XXXXXX") ||
   fail "creating a temporary directory failed"
 download=$tmp/download
 echo "fetch-tool: downloading $name $version for $platform from $url" >&2
+# --retry-all-errors retries a connection dropped mid-download (curl: (56)) too, which --retry
+# alone does not; the sha256 check below sees the file that the last try wrote.
 curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-  --retry 3 --connect-timeout 30 --max-time 600 --output "$download" "$url" ||
+  --retry 3 --retry-all-errors --connect-timeout 30 --max-time 600 --output "$download" "$url" ||
   fail "downloading $url failed"
 
 if command -v sha256sum >/dev/null 2>&1; then
@@ -140,13 +155,18 @@ got=${got%% *}
 [[ $got == "$want" ]] ||
   fail "sha256 mismatch for $url: got $got, want $want ($lock_name); nothing was installed"
 
-mkdir "$tmp/unpacked" || fail "creating $tmp/unpacked failed"
-tar -xzf "$download" -C "$tmp/unpacked" "$binary" || fail "extracting $binary from $url failed"
-[[ -f $tmp/unpacked/$binary ]] || fail "extracting $binary from $url failed: not a regular file"
+if [[ $archive == none ]]; then
+  binary_file=$download
+else
+  mkdir "$tmp/unpacked" || fail "creating $tmp/unpacked failed"
+  tar -xzf "$download" -C "$tmp/unpacked" "$binary" || fail "extracting $binary from $url failed"
+  binary_file=$tmp/unpacked/$binary
+  [[ -f $binary_file ]] || fail "extracting $binary from $url failed: not a regular file"
+fi
 mkdir -p "$root/bin" || fail "creating bin/ failed"
 # Installed by a rename in bin/, so a reader never sees a half-written binary.
 staged=$root/bin/.$name.$$
-if ! cp "$tmp/unpacked/$binary" "$staged" || ! chmod 0755 "$staged" ||
+if ! cp "$binary_file" "$staged" || ! chmod 0755 "$staged" ||
   ! mv -f "$staged" "$installed"; then
   fail "installing bin/$name failed; bin/.$name.$$ may be left over"
 fi

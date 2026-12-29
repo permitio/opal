@@ -3,17 +3,20 @@
 Used only by the off-by-default /internal stats endpoint so tests can
 observe the cache growth that the memory-leak fix (PR2) eliminates.
 """
+
 import os
 from pathlib import Path
-from typing import Dict
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Depends, FastAPI
 from opal_common.authentication.authz import require_unscoped_datasource
-from opal_common.authentication.deps import JWTAuthenticator
-from opal_common.authentication.types import JWTClaims
+from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI reads it at runtime
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.logger import logger
 from opal_server.git_fetcher import GitPolicyFetcher
+
+if TYPE_CHECKING:
+    from opal_common.authentication.deps import JWTAuthenticator
 
 
 def _read_rss_kb() -> int:
@@ -22,15 +25,22 @@ def _read_rss_kb() -> int:
         for line in Path("/proc/self/status").read_text().splitlines():
             if line.startswith("VmRSS:"):
                 return int(line.split()[1])
-    except (OSError, ValueError, IndexError):
+    except OSError, ValueError, IndexError:
         return 0
     return 0
 
 
-def git_fetcher_cache_stats() -> Dict:
-    """Sizes + keys of the three process-global GitPolicyFetcher caches, RSS,
-    and the worker pid (per-process caches: the pid identifies WHICH worker
-    answered, so multi-worker bed tests can assert per-worker drain)."""
+def git_fetcher_cache_stats() -> dict[str, Any]:
+    """Report the sizes and keys of the process-global GitPolicyFetcher caches.
+
+    The caches are the three the leak tests drain, and the git command-line
+    fetch's batches and branch attempts, per source. The report also holds the
+    RSS and the worker pid (per-process caches: the pid identifies WHICH worker
+    answered, so multi-worker bed tests can assert per-worker drain).
+
+    Returns:
+        The cache sizes and sorted keys, ``rss_kb`` and ``pid``.
+    """
     # Snapshot each cache once (dict.copy() is a single C-level operation,
     # atomic under the GIL): this handler runs on a Starlette worker thread
     # while the caches are mutated on the event-loop/executor threads, so
@@ -40,6 +50,8 @@ def git_fetcher_cache_stats() -> Dict:
     repo_locks = GitPolicyFetcher.repo_locks.copy()
     repos = GitPolicyFetcher.repos.copy()
     repos_last_fetched = GitPolicyFetcher.repos_last_fetched.copy()
+    pending_branches = GitPolicyFetcher.pending_branches.copy()
+    branch_attempts = GitPolicyFetcher.branch_attempts.copy()
     return {
         "pid": os.getpid(),
         "repo_locks": len(repo_locks),
@@ -49,11 +61,14 @@ def git_fetcher_cache_stats() -> Dict:
         "repo_locks_keys": sorted(repo_locks.keys()),
         "repos_keys": sorted(repos.keys()),
         "repos_last_fetched_keys": sorted(repos_last_fetched.keys()),
+        "pending_branches_keys": sorted(pending_branches.keys()),
+        "branch_attempts_keys": sorted(branch_attempts.keys()),
     }
 
 
 def register_internal_stats_route(
     app: FastAPI,
+    *,
     enabled: bool,
     authenticator: JWTAuthenticator,
 ) -> None:
@@ -66,15 +81,20 @@ def register_internal_stats_route(
     every scope; any other token gets 401. With
     authentication off (as in the test bed, which leaves
     ``OPAL_AUTH_PUBLIC_KEY`` unset) it answers any request.
+
+    Args:
+        app: The FastAPI app to mount the route on.
+        enabled: Whether to mount it (``OPAL_DEBUG_INTERNAL_STATS``).
+        authenticator: Checks the request's token.
     """
     if not enabled:
         return
 
-    def require_datasource(claims: JWTClaims = Depends(authenticator)) -> None:
+    def require_datasource(claims: Annotated[JWTClaims, Depends(authenticator)]) -> None:
         try:
             require_unscoped_datasource(authenticator, claims)
         except Unauthorized as ex:
-            logger.error(f"Unauthorized to get the git fetcher cache stats: {repr(ex)}")
+            logger.error("Unauthorized to get the git fetcher cache stats: {!r}", ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
             raise
 
     # Deliberately a sync def: Starlette runs it in its own threadpool, which is
@@ -87,5 +107,5 @@ def register_internal_stats_route(
         include_in_schema=False,
         dependencies=[Depends(require_datasource)],
     )
-    def _git_fetcher_cache_stats() -> Dict:
+    def _git_fetcher_cache_stats() -> dict[str, Any]:
         return git_fetcher_cache_stats()

@@ -14,12 +14,15 @@ _UNSAFE_ERROR_KEYS = frozenset({"input", "ctx", "url"})
 
 
 class ErrorResponse(BaseModel):
+    """The body of a response to an uncaught server exception."""
+
     error: str
 
 
 def _allow_credentials() -> bool:
-    """Whether CORS allows credentials: only when ``ALLOWED_ORIGINS`` names
-    the origins, not with ``*``.
+    """Whether CORS allows credentials.
+
+    Only when ``ALLOWED_ORIGINS`` names the origins, not with ``*``.
 
     With ``*`` and credentials allowed, Starlette answers a credentialed
     call from any site with that site's origin and allows its credentials.
@@ -28,14 +31,13 @@ def _allow_credentials() -> bool:
 
 
 def get_response() -> JSONResponse:
+    """The JSON 500 response to an uncaught server exception."""
     error = ErrorResponse(error="Uncaught server exception")
     json_error = jsonable_encoder(error.model_dump())
-    return JSONResponse(
-        content=json_error, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-    )
+    return JSONResponse(content=json_error, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
-def register_default_server_exception_handler(app: FastAPI):
+def register_default_server_exception_handler(app: FastAPI) -> None:
     """Registers a default exception handler for HTTP 500 exceptions.
 
     Since fastapi does not include CORS headers by default in 500
@@ -44,9 +46,11 @@ def register_default_server_exception_handler(app: FastAPI):
     """
 
     @app.exception_handler(status.HTTP_500_INTERNAL_SERVER_ERROR)
-    async def default_server_exception_handler(request: Request, exception: Exception):
+    async def default_server_exception_handler(
+        request: Request, exception: Exception
+    ) -> JSONResponse:
         response = get_response()
-        logger.exception("Uncaught server exception: {exc}", exc=exception)
+        logger.opt(exception=exception).error("Uncaught server exception: {exc}", exc=exception)
 
         # Since the CORSMiddleware is not executed when an unhandled server exception
         # occurs, we need to manually set the CORS headers ourselves if we want the FE
@@ -56,7 +60,7 @@ def register_default_server_exception_handler(app: FastAPI):
         # See dotnet core for a recent discussion, where ultimately it was
         # decided to return CORS headers on server failures:
         # https://github.com/dotnet/aspnetcore/issues/2378
-        origin = request.headers.get("origin")
+        origin = request.headers.get("origin", "")
 
         if origin:
             # Have the middleware do the heavy lifting for us to parse
@@ -90,7 +94,7 @@ def register_default_server_exception_handler(app: FastAPI):
         return response
 
 
-def register_request_validation_exception_handler(app: FastAPI):
+def register_request_validation_exception_handler(app: FastAPI) -> None:
     """Strips the rejected input out of 422 validation responses.
 
     From pydantic v2 each error object carries an ``input`` key holding the
@@ -110,7 +114,7 @@ def register_request_validation_exception_handler(app: FastAPI):
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_exception_handler(
-        request: Request, exc: RequestValidationError
+        _request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         sanitized = [
             {k: v for k, v in error.items() if k not in _UNSAFE_ERROR_KEYS}
@@ -122,7 +126,8 @@ def register_request_validation_exception_handler(app: FastAPI):
         )
 
 
-def configure_cors_middleware(app: FastAPI):
+def configure_cors_middleware(app: FastAPI) -> None:
+    """Add CORS middleware for ``ALLOWED_ORIGINS`` to the app."""
     app.add_middleware(
         CORSMiddleware,
         allow_origins=opal_common_config.ALLOWED_ORIGINS,
@@ -132,7 +137,8 @@ def configure_cors_middleware(app: FastAPI):
     )
 
 
-def configure_middleware(app: FastAPI):
+def configure_middleware(app: FastAPI) -> None:
+    """Register OPAL's exception handlers and CORS middleware on the app."""
     register_default_server_exception_handler(app)
     register_request_validation_exception_handler(app)
     configure_cors_middleware(app)

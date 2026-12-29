@@ -1,7 +1,8 @@
 package system.opal
 
 # -----------------------------------------------------------------------------------
-# Ready rule - opal successfully loaded at least one policy bundle and data update
+# Ready rule - opal successfully loaded at least one policy bundle and data update,
+# or its offline mode backup, since OPA started
 # -----------------------------------------------------------------------------------
 default ready = {ready}
 

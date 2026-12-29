@@ -17,10 +17,17 @@ OPAL-server can scale out both in number of worker processes per server and acro
 
 ### Broadcaster Module
 
-Support for multiple backbone solutions is provided by the Permit's port of the [Python Broadcaster package](https://pypi.org/project/permit-broadcaster/). To use it with Apache Pulsar, install the `permit-broadcaster[pulsar]` module:
+Support for multiple backbone solutions is provided by the Permit's port of the [Python Broadcaster package](https://pypi.org/project/permit-broadcaster/). opal-server installs it with its Postgres and Kafka backends; Apache Pulsar also needs the `pulsar-client` package, which neither `pip install opal-server` nor the official images install. Install the `pulsar` extra next to opal-server:
 
 ```bash
-pip install permit-broadcaster[pulsar]
+pip install 'permit-broadcaster[pulsar]==0.2.7'
+```
+
+With the official image, install it in an image built on it (the image runs as the user `opal`, which installs packages in its home):
+
+```Dockerfile
+FROM permitio/opal-server:latest
+RUN pip install --user --no-cache-dir 'permit-broadcaster[pulsar]==0.2.7'
 ```
 
 ## Setting Up OPAL-server with Apache Pulsar
@@ -37,11 +44,13 @@ The "pulsar://" prefix tells OPAL-server to use Apache Pulsar.
 
 ### Pulsar Topic
 
-OPAL-server uses a single Pulsar topic named 'broadcast' for all communication. This topic is automatically created when the producer and consumer are initialized.
+OPAL-server uses a single Pulsar topic for all communication, named by `OPAL_BROADCAST_CHANNEL_NAME` (`EventNotifier` by default). This topic is automatically created when the producer and consumer are initialized.
 
 ## Docker Compose Example
 
-Here's an example `docker-compose.yml` configuration that includes Apache Pulsar:
+Here's an example `docker-compose.yml` configuration that includes Apache Pulsar. It builds the
+OPAL server image from the `Dockerfile` above, saved next to the compose file as
+`opal-server-pulsar.Dockerfile`:
 
 ```yaml
 version: '3'
@@ -57,8 +66,13 @@ services:
       - pulsarconf:/pulsar/conf
 
   opal-server:
-    image: permitio/opal-server:latest
+    build:
+      context: .
+      dockerfile: opal-server-pulsar.Dockerfile
     environment:
+      # Authentication off, for local use only: this example runs without keys, so every
+      # route and /ws take requests without a token.
+      - OPAL_AUTH_DISABLED=true
       - OPAL_BROADCAST_URI=pulsar://pulsar:6650
     depends_on:
       - pulsar
@@ -87,20 +101,20 @@ opal-client publish-data-update --src-url https://api.country.is/23.54.6.78 -t p
 You should see the effect in:
 - OPAL-server logs: "Broadcasting incoming event"
 - OPAL-client: Receiving and acting on the event
-- Pulsar: Event data in the 'broadcast' topic
+- Pulsar: Event data in the `EventNotifier` topic
 
 ## Supported Backends
 
 | Backend  | Environment Variable                                   | Docker Compose Service |
 |----------|---------------------------------------------------------|------------------------|
-| Kafka    | `BROADCAST_URL=kafka://localhost:9092`                  | `docker compose up kafka` |
-| Redis    | `BROADCAST_URL=redis://localhost:6379`                  | `docker compose up redis` |
-| Postgres | `BROADCAST_URL=postgres://localhost:5432/broadcaster`   | `docker compose up postgres` |
-| Pulsar   | `BROADCAST_URL=pulsar://localhost:6650`                 | `docker compose up pulsar` |
+| Kafka    | `OPAL_BROADCAST_URI=kafka://localhost:9092`             | `docker compose up kafka` |
+| Redis    | `OPAL_BROADCAST_URI=redis://localhost:6379`             | `docker compose up redis` |
+| Postgres | `OPAL_BROADCAST_URI=postgres://localhost:5432/broadcaster` | `docker compose up postgres` |
+| Pulsar   | `OPAL_BROADCAST_URI=pulsar://localhost:6650`            | `docker compose up pulsar` |
 
 ## Advanced: Publishing Events Directly to Pulsar
 
-You can trigger events by publishing messages directly to the 'broadcast' topic in Pulsar. Ensure the message format follows the OPAL-server schema for backbone events.
+You can trigger events by publishing messages directly to OPAL's topic in Pulsar (`EventNotifier` by default). Ensure the message format follows the OPAL-server schema for backbone events.
 
 ## Conclusion
 
@@ -108,8 +122,8 @@ This guide covered setting up and using Apache Pulsar as the backbone pub/sub fo
 
 ## Further Resources
 
-- [OPAL Documentation](https://www.opal.ac/docs/)
+- [OPAL Documentation](https://docs.opal.ac/)
 - [Apache Pulsar Documentation](https://pulsar.apache.org/docs/en/standalone/)
-- [Python Broadcaster Package](https://pypi.org/project/broadcaster/)
+- [Python Broadcaster Package](https://pypi.org/project/permit-broadcaster/)
 
 For more information or support, please refer to the OPAL community forums or contact the maintainers.

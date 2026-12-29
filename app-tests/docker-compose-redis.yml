@@ -1,0 +1,13 @@
+# The Redis lane (pytest --broadcaster=redis): the servers' broadcast channel is Redis in place
+# of Postgres. The service keeps its name, so the outage tests restart, kill and start it the same
+# way. It keeps the POSTGRES_* variables of docker-compose.yml too, which Redis ignores.
+services:
+  broadcast_channel:
+    image: redis:8.12.1@sha256:0bcd6f821eb9c2f05eb90b2442f3dde12785a76d006f57b1c524a2ced486ff96
+    # -e: an error reply, such as LOADING while Redis reads its dump at a start, fails the check.
+    healthcheck:
+      test: ["CMD", "redis-cli", "-e", "ping"]
+
+  opal_server:
+    environment:
+      - OPAL_BROADCAST_URI=redis://broadcast_channel:6379

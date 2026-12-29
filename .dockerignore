@@ -2,16 +2,40 @@
 .git
 venv/
 documentation/
-rego_clone/
+regoclone/
 .github/
 docker/
-Makefile
-Dockerfile
 .dockerignore
 .gitignore
 .pre-commit-config.yaml
+# Credentials at any depth: env files, private keys (OpenSSH's too, which have no extension) and
+# certificate bundles, Terraform state, credentials files. Python modules of that name stay; the
+# tests rule comes after this one, so a test module of that name still stays out.
+**/.env*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/id_rsa*
+**/id_dsa*
+**/id_ecdsa*
+**/id_ed25519*
+**/*_rsa
+**/*_ecdsa
+**/*_ed25519
+**/*.tfstate*
+**/credentials*
+!**/credentials*.py
 # The packages' tests, which no image runs (among them fixtures that hold certificates, such
 # as the compromised eMudhra CAs the trust-store test uses). BuildKit skips .dockerignore for a
 # Git context (docker build <git-url>), so docker/Dockerfile excludes them with COPY --exclude
 # as well.
 packages/**/tests/
+# What a local build leaves in the checkout, one with the old setup.py included (build/ and
+# *.egg-info): docker/Dockerfile copies packages/ whole. After the credential rules, whose "!"
+# would let a credentials module under build/ back in.
+.venv/
+**/__pycache__/
+**/*.egg-info/
+packages/*/build/
+packages/*/dist/

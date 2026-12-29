@@ -8,7 +8,6 @@ const config = {
   url: "https://docs.opal.ac",
   baseUrl: "/",
   onBrokenLinks: "throw",
-  onBrokenMarkdownLinks: "warn",
   favicon: "img/favicon.ico",
   organizationName: "permitio", // Usually your GitHub org/user name.
   projectName: "opal", // Usually your repo name.
@@ -23,6 +22,7 @@ const config = {
 
   markdown: {
     mermaid: true,
+    hooks: { onBrokenMarkdownLinks: "throw" },
   },
   themes: ["@docusaurus/theme-mermaid"],
 

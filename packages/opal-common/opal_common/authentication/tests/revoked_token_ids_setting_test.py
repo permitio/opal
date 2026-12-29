@@ -1,5 +1,4 @@
-"""How ``OPAL_AUTH_REVOKED_TOKEN_IDS`` is written, for the server and the
-client.
+"""How ``OPAL_AUTH_REVOKED_TOKEN_IDS`` is written, for the server and the client.
 
 The setting takes comma-separated ids or a JSON list of strings.
 Anything else (ids separated by spaces or semicolons, a JSON list that
@@ -17,7 +16,7 @@ from opal_common.tests.log_capture import capture_records
 
 
 @pytest.mark.parametrize(
-    "written,ids",
+    ("written", "ids"),
     [
         ("", []),
         ("[]", []),
@@ -29,7 +28,7 @@ from opal_common.tests.log_capture import capture_records
         (' [ "a1" ] ', ["a1"]),
     ],
 )
-def test_a_comma_separated_or_json_list_is_read(written, ids):
+def test_a_comma_separated_or_json_list_is_read(written: str, ids: list[str]) -> None:
     assert parse_revoked_token_ids(written) == ids
 
 
@@ -48,24 +47,26 @@ def test_a_comma_separated_or_json_list_is_read(written, ids):
         '[""]',
     ],
 )
-def test_anything_else_is_refused(written):
+def test_anything_else_is_refused(written: str) -> None:
     with pytest.raises(ValueError, match="OPAL_AUTH_REVOKED_TOKEN_IDS"):
         parse_revoked_token_ids(written)
 
 
 @pytest.mark.parametrize("written", ["abc123;def456", "abc123 def456", '["abc123"'])
 def test_reading_a_value_that_cannot_be_parsed_logs_an_error_without_the_ids(
-    written,
-):
-    with capture_records() as logs:
-        with pytest.raises(ValueError, match="OPAL_AUTH_REVOKED_TOKEN_IDS"):
-            read_revoked_token_ids(written)
+    written: str,
+) -> None:
+    with (
+        capture_records() as logs,
+        pytest.raises(ValueError, match="OPAL_AUTH_REVOKED_TOKEN_IDS"),
+    ):
+        read_revoked_token_ids(written)
     [line] = [r for r in logs.emitted if r["level"].name == "ERROR"]
     assert "OPAL_AUTH_REVOKED_TOKEN_IDS" in line["message"]
     assert "abc123" not in line["message"]
 
 
-def test_reading_says_how_many_ids_are_revoked_without_them():
+def test_reading_says_how_many_ids_are_revoked_without_them() -> None:
     with capture_records() as logs:
         assert read_revoked_token_ids('["a1", "b2"]') == ["a1", "b2"]
     [line] = [r for r in logs.emitted if "revoked" in r["message"]]
@@ -74,7 +75,7 @@ def test_reading_says_how_many_ids_are_revoked_without_them():
     assert "a1" not in line["message"]
 
 
-def test_reading_an_empty_list_logs_nothing():
+def test_reading_an_empty_list_logs_nothing() -> None:
     with capture_records() as logs:
         assert read_revoked_token_ids("[]") == []
     assert not [r for r in logs.emitted if "revoked" in r["message"]]

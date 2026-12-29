@@ -1,4 +1,6 @@
-"""P1 (PR3 fixes): metrics emitted by the gunicorn MASTER during the pre-fork
+"""The gunicorn master's metrics during the scope preload carry the ``permit.opal`` namespace.
+
+P1 (PR3 fixes): metrics emitted by the gunicorn MASTER during the pre-fork
 scope preload must carry the same ``permit.opal`` namespace as the workers'.
 
 Observed after the 0.9.9-rc.2 staging rollout: ``opal_server.scopes.count`` /
@@ -6,23 +8,30 @@ Observed after the 0.9.9-rc.2 staging rollout: ``opal_server.scopes.count`` /
 ``permit.opal.opal_server.scopes.*`` — the master never configured the
 DogStatsD client, so its gauges went out bare and no dashboard/monitor built on
 the namespaced names could see the boot phase.
+
+That the preload configures the client before its first sync is checked in
+preload_reset_test.py.
 """
+
+from collections.abc import Iterator
+from typing import Any, cast
+
 import datadog
-import opal_common.logger as opal_common_logger
 import pytest
 from opal_common.config import opal_common_config
 from opal_common.monitoring import metrics
 from opal_server import metrics_setup
-from opal_server.config import opal_server_config
-from opal_server.scopes import task as task_module
 
 
 @pytest.fixture
-def statsd_reset(monkeypatch):
-    """Isolate the process-wide DogStatsD client: snapshot namespace, host,
-    port, socket and the aggregation toggle before, restore all of them after
-    (configure_metrics re-initialises the global client; one test disables
-    aggregation) so no global state leaks into other tests."""
+def statsd_reset() -> Iterator[None]:
+    """Isolate the process-wide DogStatsD client.
+
+    Snapshot namespace, host, port, socket and the aggregation toggle before,
+    restore all of them after (configure_metrics re-initialises the global
+    client; one test disables aggregation) so no global state leaks into other
+    tests.
+    """
     client = datadog.statsd
     saved = {
         "namespace": client.namespace,
@@ -33,6 +42,9 @@ def statsd_reset(monkeypatch):
     }
     client.namespace = None
     yield
+    # The socket the test's configure_metrics opened is the test's to close.
+    if client.socket is not saved["socket"]:
+        client.close_socket()
     client.namespace = saved["namespace"]
     client.host = saved["host"]
     client.port = saved["port"]
@@ -48,74 +60,41 @@ def statsd_reset(monkeypatch):
         client.disable_aggregation()
 
 
+@pytest.mark.usefixtures("statsd_reset")
 def test_configure_server_metrics_sets_the_permit_opal_namespace(
-    monkeypatch, statsd_reset
-):
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(opal_common_config, "ENABLE_METRICS", True)
     metrics_setup.configure_server_metrics()
     assert datadog.statsd.namespace == "permit.opal"
 
 
+@pytest.mark.usefixtures("statsd_reset")
 def test_configure_server_metrics_is_fail_silent_when_disabled(
-    monkeypatch, statsd_reset
-):
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(opal_common_config, "ENABLE_METRICS", False)
     metrics_setup.configure_server_metrics()
-    assert (
-        datadog.statsd.namespace is None
-    ), "disabled metrics must not touch the client"
+    assert datadog.statsd.namespace is None, "disabled metrics must not touch the client"
 
 
-def test_gauge_after_configure_is_namespaced_on_the_wire(monkeypatch, statsd_reset):
+@pytest.mark.usefixtures("statsd_reset")
+def test_gauge_after_configure_is_namespaced_on_the_wire(monkeypatch: pytest.MonkeyPatch) -> None:
     """The property the dashboards depend on: the serialized packet name."""
     monkeypatch.setattr(opal_common_config, "ENABLE_METRICS", True)
     metrics_setup.configure_server_metrics()
-    payloads = []
+    payloads: list[str] = []
     orig = datadog.statsd._serialize_metric
 
-    def record(*a, **k):
-        p = orig(*a, **k)
+    def record(*a: Any, **k: Any) -> str:
+        p = cast(str, orig(*a, **k))
         payloads.append(p)
         return p
 
     monkeypatch.setattr(datadog.statsd, "_serialize_metric", record)
-    monkeypatch.setattr(datadog.statsd, "_send_to_server", lambda payload: None)
-    monkeypatch.setattr(datadog.statsd, "_send_to_buffer", lambda payload: None)
+    monkeypatch.setattr(datadog.statsd, "_send_to_server", lambda _payload: None)
+    monkeypatch.setattr(datadog.statsd, "_send_to_buffer", lambda _payload: None)
     datadog.statsd.disable_aggregation()
     metrics.gauge("opal_server.scopes.count", 593)
-    assert payloads and payloads[-1].startswith(
-        "permit.opal.opal_server.scopes.count:593|g"
-    ), payloads
-
-
-def test_preload_configures_metrics_before_syncing(
-    monkeypatch, preload_sandbox, no_redis
-):
-    """The master's preload path is the one that was missing it: it must
-    configure the client BEFORE the first sync emits anything."""
-    order = []
-    monkeypatch.setattr(opal_server_config, "SCOPES", True)
-    # As in when_ready, logging is configured before the preload, so the
-    # preload leaves the session's logging alone.
-    monkeypatch.setattr(opal_common_logger, "_logs_configured", True)
-    monkeypatch.setattr(
-        task_module, "configure_server_metrics", lambda: order.append("configure")
-    )
-
-    class _FakeService:
-        def __init__(self, *a, **k):
-            pass
-
-        async def sync_scopes(self, *a, **k):
-            order.append("sync")
-
-    monkeypatch.setattr(task_module, "ScopesService", _FakeService)
-    monkeypatch.setattr(task_module, "drain_git_ops", lambda t: True)
-    monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: None)
-    monkeypatch.setattr(
-        task_module.GitPolicyFetcher, "reset_caches", staticmethod(lambda: None)
-    )
-
-    task_module.ScopesPolicyWatcherTask.preload_scopes()
-
-    assert order == ["configure", "sync"], order
+    assert payloads
+    assert payloads[-1].startswith("permit.opal.opal_server.scopes.count:593|g"), payloads

@@ -308,11 +308,15 @@ Read more about [Policy Repo webhooks](/tutorials/track_a_git_repo#option-2-usin
 
 ### Secure data sources
 
-Configure authentication for external data APIs:
+Configure authentication for external data APIs. With authentication on, publishing a data update
+needs a `datasource` token (see
+[Triggering Data Updates](/tutorials/trigger_data_updates#first-you-need-to-obtain-a-data-source-identity-token-jwt)),
+here in `$OPAL_DATASOURCE_TOKEN`:
 
 ```bash
 curl -X POST http://localhost:7002/data/config \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $OPAL_DATASOURCE_TOKEN" \
   -d '{
     "entries": [{
       "url": "https://secure-api.yourdomain.com/tenant-data/tenant1",

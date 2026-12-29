@@ -1,5 +1,5 @@
-"""Build-time check that the image no longer trusts the compromised eMudhra
-CAs.
+# docker/Dockerfile copies this file and runs it by its path.
+"""Build-time check that the image no longer trusts the compromised eMudhra CAs.
 
 The private keys of eight eMudhra intermediate CAs can be recovered from their
 certificates (CVE-2026-111943), so anyone can mint a certificate for any host
@@ -11,22 +11,19 @@ read holds a certificate for one of those intermediates' keys or for a root
 they chain to:
 
 * certifi's bundle - requests and httpx verify against it by default.
-* the system bundle and certificate directory (from Debian's or Alpine's
-  ca-certificates) - aiohttp, websockets and the stdlib ssl module through
-  OpenSSL; pygit2, which hands libgit2 the stdlib's default paths (its wheel's
-  own OpenSSL directory does not exist in the image); git's HTTPS transport
-  through libcurl (GnuTLS on Debian, OpenSSL on Alpine); and the bundled
-  OPA/EOPA through Go's crypto/x509.
+* the system bundle and certificate directory (from Wolfi's
+  ca-certificates-bundle) - aiohttp, websockets and the stdlib ssl module
+  through OpenSSL; git's HTTPS transport through libcurl and OpenSSL; and the
+  bundled OPA through Go's crypto/x509.
 
-The fix is certifi >= 2026.10.19 (floored in opal-common's requirements.txt) and
-the patched ca-certificates the Dockerfile requires (floored in `apk add`,
-version-checked after `apt-get install`). This check is what
-notices when either is missing, e.g. a base image or package mirror without the
-fix. A layer taken from the build cache does not re-run it, but was checked
-when it was built: the check is part of the RUN that installs the packages.
-The image keeps it at /opal/check_trust_store.py, so a built image can be
-re-checked with `docker run --entrypoint python <image>
-/opal/check_trust_store.py`.
+The fix is certifi >= 2026.10.19 (floored in opal-common's pyproject.toml) and
+the patched ca-certificates-bundle the Dockerfile requires (floored in `apk
+add`). This check is what notices when either is missing, e.g. a base image or
+package mirror without the fix. A layer taken from the build cache does not
+re-run it, but was checked when it was built: the check is part of the RUN
+that installs the packages. The image keeps it at /opal/check_trust_store.py,
+so a built image can be re-checked with `docker run --entrypoint python
+<image> /opal/check_trust_store.py`.
 packages/opal-common/opal_common/tests/docker_trust_store_check_test.py covers
 it.
 """
@@ -47,7 +44,7 @@ import certifi
 # root, or a cross-sign, carries the same key under a different certificate hash.
 DISTRUSTED_KEYS = {
     # The roots the eight intermediates and their Sectigo cross-signs chain to. Only the first
-    # two were ever in Mozilla's store, which certifi and Alpine follow; the emSign Root TLS/CS
+    # two were ever in Mozilla's store, which certifi and Wolfi follow; the emSign Root TLS/CS
     # CA - G3 roots are only in Microsoft's.
     "8d417db2dd8bf5e3084d1e3f196d583849d81bdd4c00c70b9d39369e96b8c782": "emSign ECC Root CA - G3",
     "bd153ed7b0434f6886b17bce8bbe84ed340c7132d702a8f4fa318f756ecbd6f3": "AAA Certificate Services",
@@ -66,7 +63,8 @@ DISTRUSTED_KEYS = {
 # Every label OpenSSL loads from a CA file or directory. TRUSTED CERTIFICATE is the certificate's
 # DER followed by OpenSSL's trust settings; X509 CERTIFICATE is a legacy name for CERTIFICATE.
 PEM_BLOCK = re.compile(
-    r"-----BEGIN (?:TRUSTED |X509 )?CERTIFICATE-----(.+?)-----END (?:TRUSTED |X509 )?CERTIFICATE-----",
+    r"-----BEGIN (?:TRUSTED |X509 )?CERTIFICATE-----(.+?)"
+    r"-----END (?:TRUSTED |X509 )?CERTIFICATE-----",
     re.DOTALL,
 )
 LONG_FORM = 0x80
@@ -77,21 +75,19 @@ OBJECT_IDENTIFIER = 0x06
 BIT_STRING = 0x03
 CONTEXT_TAG_0 = 0xA0  # TBSCertificate's optional [0] version
 TBS_FIELDS_BEFORE_SPKI = 5  # serialNumber, signature, issuer, validity, subject
-CERTIFI_FIX = "certifi must be >= 2026.10.19: check the floor in packages/opal-common/requirements.txt"
+CERTIFI_FIX = (
+    "certifi must be >= 2026.10.19: check the floor in packages/opal-common/pyproject.toml"
+)
 SYSTEM_FIX = (
-    "the Dockerfile requires the fixed ca-certificates (Debian >= 20250419+deb13u1, "
-    "Alpine >= 20261020-r0), so the key comes from elsewhere: a ca-certificates release "
-    "that still ships it, or a file another package or step added. `dpkg -S <path>` or "
-    "`apk info --who-owns <path>` names the owner of a packaged file; the generated "
-    "ca-certificates.crt is rebuilt from the /usr/share/ca-certificates entries "
-    "enabled in /etc/ca-certificates.conf plus every certificate in "
-    "/usr/local/share/ca-certificates, so check those"
+    "the Dockerfile requires the fixed ca-certificates-bundle (>= 20261020-r0), so the key "
+    "comes from elsewhere: a ca-certificates-bundle release that still ships it, or a file "
+    "another package or step added. `apk info --who-owns <path>` names the owner of a "
+    "packaged file"
 )
 
 
 def _element(der: bytes, pos: int) -> tuple[int, int]:
-    """Where the content of the DER element at pos starts, and where the
-    element ends.
+    """Where the content of the DER element at pos starts, and where the element ends.
 
     Strictly DER. OpenSSL also loads some BER encodings as trust anchors; reading one here would
     hash the wrong bytes without an error, so the check would pass a key it never compared.
@@ -103,26 +99,32 @@ def _element(der: bytes, pos: int) -> tuple[int, int]:
             needed (a leading zero octet, or the long form for a length below 128).
     """
     if der[pos] & HIGH_TAG_NUMBER == HIGH_TAG_NUMBER:
-        raise ValueError("not DER: high-tag-number form")
+        msg = "not DER: high-tag-number form"
+        raise ValueError(msg)
     length = der[pos + 1]
     start = pos + 2
     if length & LONG_FORM:
         size = length & ~LONG_FORM
         if not 0 < size <= MAX_LENGTH_OCTETS or der[start] == 0:
-            raise ValueError("not DER: indefinite, oversized or non-minimal length")
+            msg = "not DER: indefinite, oversized or non-minimal length"
+            raise ValueError(msg)
         length = int.from_bytes(der[start : start + size], "big")
         if length < LONG_FORM:
-            raise ValueError("not DER: long form for a short length")
+            msg = "not DER: long form for a short length"
+            raise ValueError(msg)
         start += size
     if start + length > len(der):
-        raise ValueError("truncated DER")
+        msg = "truncated DER"
+        raise ValueError(msg)
     return start, start + length
 
 
 def _is_spki(der: bytes, pos: int) -> bool:
-    """Whether the element at pos has SubjectPublicKeyInfo's shape: a SEQUENCE
-    whose content is an AlgorithmIdentifier (a SEQUENCE starting with an OID)
-    and then a BIT STRING that ends exactly where the SEQUENCE does.
+    """Whether the element at pos has SubjectPublicKeyInfo's shape.
+
+    That shape is a SEQUENCE whose content is an AlgorithmIdentifier (a
+    SEQUENCE starting with an OID) and then a BIT STRING that ends exactly
+    where the SEQUENCE does.
 
     No other TBSCertificate field looks like that: a Name's children are
     SETs, Validity's are times, and an AlgorithmIdentifier starts with the OID itself.
@@ -157,7 +159,8 @@ def spki(der: bytes) -> bytes:
     for _ in range(TBS_FIELDS_BEFORE_SPKI):
         pos = _element(der, pos)[1]
     if not _is_spki(der, pos):
-        raise ValueError("no SubjectPublicKeyInfo where the TBSCertificate walk ends")
+        msg = "no SubjectPublicKeyInfo where the TBSCertificate walk ends"
+        raise ValueError(msg)
     return der[pos : _element(der, pos)[1]]
 
 
@@ -172,13 +175,13 @@ def key_hashes(text: str) -> set[str]:
         try:
             hashes.add(hashlib.sha256(spki(base64.b64decode(body))).hexdigest())
         except (binascii.Error, IndexError, ValueError) as e:
-            raise ValueError(f"unparsable certificate (block {number}): {e!r}") from e
+            msg = f"unparsable certificate (block {number}): {e!r}"
+            raise ValueError(msg) from e
     return hashes
 
 
 def trust_stores() -> tuple[list[Path], list[Path]]:
-    """Certifi's bundle and the system bundle, then the files of the
-    certificate directory.
+    """Certifi's bundle and the system bundle, then the files of the certificate directory.
 
     Resolved, so /etc/ssl/cert.pem and the /etc/ssl/certs/ca-certificates.crt it links to are
     read once. Of the directory, only top-level files are kept: subdirectories and dangling
@@ -197,10 +200,10 @@ def trust_stores() -> tuple[list[Path], list[Path]]:
         sys.exit("check_trust_store: OpenSSL has no default CA file")
     bundles = [Path(certifi.where()).resolve(), Path(paths.cafile).resolve()]
     # get_default_verify_paths() reports capath as None when the directory does not exist.
-    certs_dir = Path(paths.capath).iterdir() if paths.capath else []
-    dir_files = sorted(
-        {path.resolve() for path in certs_dir if path.is_file()} - set(bundles)
-    )
+    certs_dir: list[Path] = []
+    if paths.capath:
+        certs_dir = list(Path(paths.capath).iterdir())
+    dir_files = sorted({path.resolve() for path in certs_dir if path.is_file()} - set(bundles))
     return bundles, dir_files
 
 
@@ -218,18 +221,12 @@ def find_distrusted() -> dict[Path, list[str]]:
     hits = {}
     for path in bundles + dir_files:
         try:
-            found = (
-                key_hashes(path.read_text(errors="replace"))
-                if path.is_file()
-                else set()
-            )
+            found = key_hashes(path.read_text(errors="replace")) if path.is_file() else set()
         except ValueError as e:
             sys.exit(f"check_trust_store: {path}: {e}")
         if path in bundles and not found:
             sys.exit(f"check_trust_store: no certificates in trust store {path}")
-        if names := sorted(
-            DISTRUSTED_KEYS[key] for key in found & DISTRUSTED_KEYS.keys()
-        ):
+        if names := sorted(DISTRUSTED_KEYS[key] for key in found & DISTRUSTED_KEYS.keys()):
             hits[path] = names
     return hits
 

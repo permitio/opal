@@ -1,11 +1,16 @@
 import codecs
 import json
 import re
-from typing import Any, AsyncIterator, Tuple, Union
-from urllib.parse import unquote, urlsplit, urlunsplit
+import ssl
+from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import aiohttp
 import httpx
+from yarl import URL
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 #: Query-string parameter names whose values may carry credentials.
 SENSITIVE_QUERY_PARAMS = frozenset(
@@ -16,10 +21,16 @@ SENSITIVE_QUERY_PARAMS = frozenset(
         "apikey",
         "key",
         "password",
+        "passwd",
+        "pwd",
         "private_token",
         "secret",
         "sig",
         "signature",
+        "auth",
+        "authorization",
+        "credentials",
+        "jwt",
     }
 )
 
@@ -27,29 +38,30 @@ SENSITIVE_QUERY_PARAMS = frozenset(
 #: parameters and keys whose values are masked as well as
 #: ``SENSITIVE_QUERY_PARAMS``: ``X-Amz-Signature``, ``X-Amz-Credential``,
 #: ``X-Amz-Security-Token``, ``client_secret``, ``refresh_token``,
-#: ``x-api-key`` and the like.
+#: ``x-api-key``, ``key_passphrase``, ``deploy_ssh_key`` and the like.
 SENSITIVE_NAME_SUFFIXES = (
     "token",
     "secret",
     "signature",
     "credential",
     "password",
+    "passphrase",
     "api_key",
     "apikey",
+    "private_key",
+    "ssh_key",
 )
 
 
 def is_sensitive_name(name: str) -> bool:
-    """Whether a query parameter or key named ``name`` may carry a credential:
+    """Whether a query parameter or key named ``name`` may carry a credential.
 
-    its name, percent-decoded, in any case and with ``-`` read as ``_``, is
+    It may when its name, percent-decoded, in any case and with ``-`` read as ``_``, is
     one of ``SENSITIVE_QUERY_PARAMS`` or ends with one of
     ``SENSITIVE_NAME_SUFFIXES``.
     """
     normalized = unquote(name).lower().replace("-", "_")
-    return normalized in SENSITIVE_QUERY_PARAMS or normalized.endswith(
-        SENSITIVE_NAME_SUFFIXES
-    )
+    return normalized in SENSITIVE_QUERY_PARAMS or normalized.endswith(SENSITIVE_NAME_SUFFIXES)
 
 
 #: A host as it follows userinfo: a bracketed IP literal or a name.
@@ -68,16 +80,34 @@ _USERINFO_RE = re.compile(
     r"|[^/@\s]+@)"
 )
 
-#: Matches the ``user:password@`` of git's scp-like ``user:password@host:path``
-#: in free text, where it starts the text or follows whitespace, a quote, ``=``
-#: or ``(``. The password runs to the last ``@`` that a ``host:`` follows, so
-#: one holding ``@`` or ``:`` goes whole; a ``user@host:path`` with no password
-#: does not match. The user and the password are bounded in length, so text
-#: with many ``:`` and no ``@`` is scanned in linear time.
-_SCP_USERINFO_RE = re.compile(
-    r"(?P<prefix>^|[\s'\"=(])[^\s'\"/@:=]{1,256}:[^\s'\"/]{0,512}@"
-    r"(?=(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_][A-Za-z0-9_.\-]*):)"
+#: The ``user:password@`` of git's scp-like ``user:password@host:path`` or of
+#: a URL with no scheme, ``user:password@host/path``. The password runs to the
+#: last ``@`` that a host and then a ``:`` or ``/`` follow, so one holding
+#: ``@``, ``:`` or ``/`` goes whole. One that starts with ``//``, or has
+#: ``://`` before its first ``@``, belongs to a ``scheme://`` URL, which
+#: ``_USERINFO_RE`` masks. A ``user@host:path`` with no password does not
+#: match. The user and the password are bounded in length, so text with many
+#: ``:`` and no ``@`` is scanned in linear time.
+_SCP_USERINFO = (
+    r"[^\s'\"/@:=]{1,256}:(?!//)(?![^\s'\"@]{0,512}://)[^\s'\"]{0,512}@"
+    rf"(?={_HOST}[:/])"
 )
+
+#: ``_SCP_USERINFO`` in free text, where it starts the text or follows
+#: whitespace, a quote, ``=`` or ``(``, with or without a ``//`` between.
+_SCP_USERINFO_RE = re.compile(rf"(?P<prefix>(?:^|[\s'\"=(])(?://)?){_SCP_USERINFO}")
+
+#: ``_SCP_USERINFO`` at the start of a URL.
+_SCP_URL_USERINFO_RE = re.compile(_SCP_USERINFO)
+
+#: A percent-encoded URL from its ``://`` on, such as the value of another
+#: URL's parameter.
+_ENCODED_URL_RE = re.compile(
+    r"(?P<slashes>%3A%2F%2F)(?P<rest>[A-Za-z0-9_.~%+!*()\-]+)", re.IGNORECASE
+)
+
+#: A ``;name=`` parameter, as a URL's path or a query parameter holds it.
+_SEMICOLON_PARAM_RE = re.compile(r";(?P<name>[^/;=]*)=")
 
 #: Matches ``?name=value`` (or ``&``/``#``/``;``) in free text; the value is
 #: masked when ``is_sensitive_name(name)``. An already-masked ``***`` value
@@ -103,11 +133,45 @@ _QUOTED_AUTH_HEADER_RE = re.compile(
     re.IGNORECASE,
 )
 
-#: An Authorization header in ``name: value`` form; the value is an optional auth
-#: scheme plus one token (or an already-masked ``***``, as above).
+#: A credential in a header's value: an optional auth scheme plus one token.
+_HEADER_VALUE = r"(?:(?:bearer|basic|token|digest)\s+)?[^\s'\",;\\]+"
+
+#: The value of an Authorization header with another auth scheme: the scheme, one
+#: token and any ``, name=value`` after it (``AWS4-HMAC-SHA256 Credential=...,
+#: SignedHeaders=..., Signature=...``). A short lowercase word or a ``name:``
+#: after the first word is the text that follows a value of one token.
+_HEADER_OTHER_SCHEME = (
+    r"[a-z][\w\-]{0,31}[ \t]+(?=[a-z0-9+/_])"
+    r"(?!(?-i:[a-z]{1,15})(?![\w+/=.\-])|[\w\-]+:(?:\s|$))"
+    r"[^\s'\",;\\]+(?:,\s*[\w\-]{1,64}=[^\s'\",\\]*)*"
+)
+
+#: An Authorization header in ``name: value`` form, also after a line break that
+#: a repr wrote as ``\n`` or ``\r`` (or with an already-masked ``***``, as above).
 _HEADER_AUTH_RE = re.compile(
-    r"(?P<prefix>\b(?:proxy-)?authorization\s*:\s*)"
-    r"(?:\*\*\*|(?:(?:bearer|basic|token|digest)\s+)?[^\s'\",;\\]+)",
+    r"(?P<prefix>(?:\b|(?<=\\[nr]))(?:proxy-)?authorization\s*:\s*)"
+    rf"(?:\*\*\*|{_HEADER_OTHER_SCHEME}|{_HEADER_VALUE})",
+    re.IGNORECASE,
+)
+
+#: Another header that carries a credential, in ``name: value`` form: its name
+#: holds a ``-`` and ends with one of ``SENSITIVE_NAME_SUFFIXES``
+#: (``PRIVATE-TOKEN``, ``X-Api-Key``). A name with no ``-`` is left, since prose
+#: has it too (``invalid token: expected a string``).
+_HEADER_CREDENTIAL_RE = re.compile(
+    r"(?P<prefix>(?<![\w\-])(?=[a-z0-9]+-)[a-z0-9\-]{0,64}"
+    rf"(?:{'|'.join(SENSITIVE_NAME_SUFFIXES).replace('_', '-')})[ \t]*:[ \t]*)"
+    rf"(?P<token>\*\*\*|{_HEADER_VALUE})",
+    re.IGNORECASE,
+)
+
+#: The headers that carry cookies, which are masked whole.
+_COOKIE_HEADERS = frozenset({"cookie", "set-cookie"})
+
+#: A header of ``_COOKIE_HEADERS`` in ``name: value`` form; its value starts with
+#: a ``name=`` and runs to the end of the line or to a quote.
+_HEADER_COOKIE_RE = re.compile(
+    r"(?P<prefix>(?:set-)?cookie[ \t]*:[ \t]*)[^\s=;,'\"\\]{1,256}=[^\r\n'\"\\]*",
     re.IGNORECASE,
 )
 
@@ -123,35 +187,51 @@ _AUTH_SCHEME_RE = re.compile(
 _CREDENTIAL_WORD_MIN_LEN = 16
 
 
-def _mask_sensitive_param(match: "re.Match[str]") -> str:
+def _mask_sensitive_param(match: re.Match[str]) -> str:
     if is_sensitive_name(match.group("name")):
         return f"{match.group('prefix')}***"
     return match.group(0)
 
 
-def _mask_sensitive_pair(match: "re.Match[str]") -> str:
-    if is_sensitive_name(match.group("name")):
+def _mask_sensitive_pair(match: re.Match[str]) -> str:
+    name = match.group("name")
+    if is_sensitive_name(name) or name.lower() in _COOKIE_HEADERS:
         return f"{match.group('prefix')}***{match.group('vq')}"
     return match.group(0)
 
 
-def _mask_auth_scheme_token(match: "re.Match[str]") -> str:
+def _mask_auth_scheme_token(match: re.Match[str]) -> str:
     token = match.group("token")
-    # A short lowercase word is prose ("Bearer token is not valid"), not a credential.
+    # A short lowercase word is prose ("Bearer token is not valid", "X-Api-Key:
+    # missing"), not a credential.
     is_word = token.isalpha() and token.islower()
     if is_word and len(token) < _CREDENTIAL_WORD_MIN_LEN:
         return match.group(0)
     return f"{match.group('prefix')}***"
 
 
-def _mask_sensitive_params(component: str) -> Tuple[str, bool]:
+def _mask_semicolon_params(text: str) -> tuple[str, bool]:
+    """Mask the value of the first credential-named ``;name=value`` in ``text``.
+
+    ``text`` is a URL's path or one ``&``-separated query parameter. The
+    value runs to the end of ``text``, since a credential may hold ``;`` or
+    ``/``. Returns the (possibly rewritten) text and whether anything changed.
+    """
+    for match in _SEMICOLON_PARAM_RE.finditer(text):
+        if is_sensitive_name(match.group("name")):
+            return f"{text[: match.end()]}***", True
+    return text, False
+
+
+def _mask_sensitive_params(component: str) -> tuple[str, bool]:
     """Mask values of known sensitive params in a raw query/fragment component.
 
     Operates directly on the raw ``key=value&...`` text (rather than
     ``parse_qsl`` + ``urlencode``) so the encoding of untouched params is
     preserved byte-for-byte - only the sensitive values are replaced with
-    ``***``. Returns the (possibly rewritten) component and whether anything
-    changed.
+    ``***``. A sensitive value runs to the next ``&``, and a parameter may
+    also start after a ``;`` (``page=2;token=...``). Returns the (possibly
+    rewritten) component and whether anything changed.
     """
     changed = False
     out = []
@@ -160,19 +240,41 @@ def _mask_sensitive_params(component: str) -> Tuple[str, bool]:
         if sep and is_sensitive_name(key):
             out.append(f"{key}=***")
             changed = True
-        else:
-            out.append(pair)
+            continue
+        masked_pair, pair_changed = _mask_semicolon_params(pair)
+        out.append(masked_pair)
+        changed = changed or pair_changed
     return "&".join(out), changed
 
 
-def _mask_scp_userinfo(url: str) -> str:
-    """``url`` with the userinfo of git's scp-like ``user:password@host:path``
-    replaced by ``***``.
+def _mask_unsplit_url(url: str) -> str:
+    """Mask the parameters of a URL ``urlsplit`` refuses.
 
-    The userinfo is everything before the last ``@`` ahead of the first
-    ``/``; without a ``:`` in it there is no password, and ``url`` is
-    returned unchanged.
+    Such a URL is one with an unclosed ``[`` in its host. The fragment starts
+    at the first ``#`` and the query at the first ``?`` before it, as
+    ``urlsplit`` reads them. Returns ``url`` unchanged if no parameter is
+    sensitive.
     """
+    head, hash_mark, fragment = url.partition("#")
+    head, question_mark, query = head.partition("?")
+    head, _ = _mask_semicolon_params(head)
+    query, _ = _mask_sensitive_params(query)
+    fragment, _ = _mask_sensitive_params(fragment)
+    return f"{head}{question_mark}{query}{hash_mark}{fragment}"
+
+
+def _mask_scp_userinfo(url: str) -> str:
+    """``url`` with the userinfo of git's scp-like ``user:password@host:path`` replaced by ``***``.
+
+    The userinfo runs to the last ``@`` that a host and then a ``:`` or ``/``
+    follow, as in free text, so a password holding ``/`` goes whole. Failing
+    that, it is everything before the last ``@`` ahead of the first ``/``.
+    Without a ``:`` in it there is no password, and ``url`` is returned
+    unchanged.
+    """
+    match = _SCP_URL_USERINFO_RE.match(url)
+    if match:
+        return f"***@{url[match.end() :]}"
     head, slash, rest = url.partition("/")
     userinfo, at, host = head.rpartition("@")
     if not at or ":" not in userinfo:
@@ -185,15 +287,17 @@ def redact_url(url: str) -> str:
 
     Data source / policy repo URLs may be of the form
     ``https://user:token@host/path``, git's scp-like
-    ``user:password@host:path``, or carry a credential in a query parameter
-    (e.g. ``?token=...``). We replace any ``user:password@`` userinfo with
-    ``***@`` and mask the values of known sensitive query (and fragment)
-    parameters, while keeping the host, port, path and non-sensitive params
-    intact for debugging. Returns the input byte-for-byte unchanged if it is
-    empty, cannot be parsed, or carries nothing sensitive.
+    ``user:password@host:path``, or carry a credential in a parameter
+    (e.g. ``?token=...`` or ``;token=...``). We replace any
+    ``user:password@`` userinfo with ``***@`` and mask the values of known
+    sensitive parameters of the path (``;name=value``), the query and the
+    fragment, while keeping the host, port, path and non-sensitive params
+    intact for debugging. A URL ``urlsplit`` cannot read, such as one with a
+    port out of range or an unclosed ``[``, is masked the same way. Returns
+    the input byte-for-byte unchanged if it is empty or carries nothing
+    sensitive.
 
-    Never raises: this helper is called from log/except paths, so any parsing
-    error yields the input unchanged rather than propagating.
+    Never raises: this helper is called from log/except paths.
     """
     if not url:
         return url
@@ -205,12 +309,13 @@ def redact_url(url: str) -> str:
     try:
         parts = urlsplit(masked)
     except ValueError:
-        return masked
+        return _mask_unsplit_url(masked)
 
     changed = masked != url
     netloc = parts.netloc
     try:
-        if parts.username or parts.password:
+        username, password = parts.username, parts.password
+        if (username is not None and username) or (password is not None and password):
             host = parts.hostname or ""
             if ":" in host:  # IPv6 literal - urlsplit strips the surrounding brackets
                 host = f"[{host}]"
@@ -219,18 +324,27 @@ def redact_url(url: str) -> str:
             netloc = f"***@{host}"
             changed = True
     except ValueError:
-        # ``urlsplit`` is lazy - accessing ``.username``/``.password``/``.port``
-        # is what actually validates and can raise (e.g. "Port out of range").
-        # We must never throw from a log path, so bail out unchanged.
-        return masked
+        # ``urlsplit`` is lazy: ``.port`` raises for a port out of range or
+        # not a number. Keep the host and port as written.
+        netloc = f"***@{parts.netloc.rpartition('@')[2]}"
+        changed = True
 
+    path, path_changed = _mask_semicolon_params(parts.path)
     query, query_changed = _mask_sensitive_params(parts.query)
     fragment, fragment_changed = _mask_sensitive_params(parts.fragment)
-    changed = changed or query_changed or fragment_changed
+    changed = changed or path_changed or query_changed or fragment_changed
 
     if not changed:
         return url
-    return urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
+    return urlunsplit((parts.scheme, netloc, path, query, fragment))
+
+
+def _mask_encoded_url(match: re.Match[str]) -> str:
+    url = f"https://{unquote(match.group('rest'))}"
+    masked = redact_url(url)
+    if masked == url:
+        return match.group(0)
+    return f"{match.group('slashes')}{quote(masked.removeprefix('https://'), safe='*')}"
 
 
 def redact_url_in_text(text: str, url: str = "") -> str:
@@ -238,10 +352,12 @@ def redact_url_in_text(text: str, url: str = "") -> str:
 
     Replaces verbatim occurrences of a known ``url`` with its fully redacted
     form, then scrubs any remaining ``scheme://user:password@`` userinfo, the
-    ``user:password@`` of a scp-like ``user:password@host:path``, and the
-    values of ``SENSITIVE_QUERY_PARAMS`` (``?token=...``, ``&key=...``)
-    found anywhere in the text - regexes, so they are robust to the exact URL
-    form git or aiohttp happens to print.
+    ``user:password@`` of a scp-like ``user:password@host:path`` or of a URL
+    with no scheme (``user:password@host/path``), and the values of
+    credential-named parameters (``?token=...``, ``&key=...``,
+    ``;token=...``) found anywhere in the text - regexes, so they are robust
+    to the exact URL form git or aiohttp happens to print. A percent-encoded
+    URL in the text is masked as ``redact_url`` masks the URL it encodes.
 
     The known-URL replacement runs *first*: the regex rewrites
     ``user:pw@`` -> ``***@``, which would otherwise destroy the verbatim ``url``
@@ -254,8 +370,8 @@ def redact_url_in_text(text: str, url: str = "") -> str:
         scrubbed = scrubbed.replace(url, redact_url(url))
     scrubbed = _USERINFO_RE.sub(lambda m: f"{m.group('scheme')}***@", scrubbed)
     scrubbed = _SCP_USERINFO_RE.sub(lambda m: f"{m.group('prefix')}***@", scrubbed)
-    scrubbed = _PARAM_RE.sub(_mask_sensitive_param, scrubbed)
-    return scrubbed
+    scrubbed = _ENCODED_URL_RE.sub(_mask_encoded_url, scrubbed)
+    return _PARAM_RE.sub(_mask_sensitive_param, scrubbed)
 
 
 def redact_sensitive_text(text: str, url: str = "") -> str:
@@ -264,15 +380,17 @@ def redact_sensitive_text(text: str, url: str = "") -> str:
     On top of ``redact_url_in_text`` this masks Authorization /
     Proxy-Authorization header values - as rendered in dict and multidict
     reprs (``'Authorization': '...'``), JSON (``"Authorization": "..."``) and
-    header form (``Authorization: ...``) - and ``Bearer``/``Basic`` credentials
-    wherever they appear. Matching is case-insensitive and the result is
-    idempotent. A known ``url`` is redacted as a whole first, as in
-    ``redact_url_in_text``.
+    header form (``Authorization: ...``) - the values of the other headers that
+    carry a credential (``X-Api-Key``, ``Cookie``) in the same forms, and
+    ``Bearer``/``Basic`` credentials wherever they appear. Matching is
+    case-insensitive and the result is idempotent. A known ``url`` is redacted
+    as a whole first, as in ``redact_url_in_text``.
 
     Never raises: this runs on every log record, so a non-string input is
     returned unchanged rather than breaking logging.
     """
-    if not text or not isinstance(text, str):
+    # The annotation is the callers'; at run time a log record can hand over anything.
+    if not text or not isinstance(text, str):  # ty: ignore[redundant-condition-strict]  # see above
         return text
     scrubbed = redact_url_in_text(text, url)
     scrubbed = _QUOTED_AUTH_HEADER_RE.sub(
@@ -280,20 +398,23 @@ def redact_sensitive_text(text: str, url: str = "") -> str:
     )
     scrubbed = _QUOTED_PAIR_RE.sub(_mask_sensitive_pair, scrubbed)
     scrubbed = _HEADER_AUTH_RE.sub(lambda m: f"{m.group('prefix')}***", scrubbed)
+    scrubbed = _HEADER_COOKIE_RE.sub(lambda m: f"{m.group('prefix')}***", scrubbed)
+    scrubbed = _HEADER_CREDENTIAL_RE.sub(_mask_auth_scheme_token, scrubbed)
     return _AUTH_SCHEME_RE.sub(_mask_auth_scheme_token, scrubbed)
 
 
+_FIRST_ERROR_STATUS = 400
+
+
 def is_http_error_response(
-    response: Union[aiohttp.ClientResponse, httpx.Response]
+    response: aiohttp.ClientResponse | httpx.Response,
 ) -> bool:
     """HTTP 400 and above are considered error responses."""
     status: int = (
-        response.status
-        if isinstance(response, aiohttp.ClientResponse)
-        else response.status_code
+        response.status if isinstance(response, aiohttp.ClientResponse) else response.status_code
     )
 
-    return status >= 400
+    return status >= _FIRST_ERROR_STATUS
 
 
 # aiohttp's test for a JSON content type (ClientResponse.json)
@@ -305,6 +426,108 @@ class FetchedResponseTooLargeError(Exception):
     """A response is larger than OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES."""
 
 
+class UnexpectedStatusError(ValueError):
+    """A server answered with an HTTP status the caller does not take."""
+
+    def __init__(self, message: str, status: int) -> None:
+        """Sets the error's message, and the status the server answered with."""
+        super().__init__(message)
+        self.status = status
+
+
+class FetchCertificateError(Exception):
+    """The TLS certificate of the server a fetch connected to did not verify.
+
+    Not retried: the same certificate would fail again.
+    """
+
+
+def _failed_verification(
+    error: BaseException,
+) -> tuple[ssl.SSLCertVerificationError, str | None] | None:
+    """The certificate verification failure ``error`` is, or was raised from or while handling.
+
+    With it, the host:port whose certificate failed, when the error names it:
+    aiohttp keeps the failure as ``certificate_error``, beside the host it
+    connected to, and httpx raises its ConnectError from httpcore's, raised
+    while handling the failure.
+    """
+    seen = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, aiohttp.ClientConnectorCertificateError):
+            # aiohttp raises it only for an ssl.CertificateError, the same class.
+            failure = cast("ssl.SSLCertVerificationError", current.certificate_error)
+            return failure, f"{current.host}:{current.port}"
+        if isinstance(current, ssl.SSLCertVerificationError):
+            return current, None
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _trusted_ca_file() -> str | None:
+    """OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE when fetches trust the CAs in it; else None.
+
+    Fetches then trust them (get_custom_ssl_context), and with them no other.
+    """
+    # imported here: opal_common.config imports this module, through confi; and
+    # opal_common.security.sslcontext imports opal_common.config
+    from opal_common.config import opal_common_config  # noqa: PLC0415  # see above
+    from opal_common.security.sslcontext import get_custom_ssl_context  # noqa: PLC0415  # see above
+
+    if get_custom_ssl_context() is None:
+        return None
+    return opal_common_config.CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE
+
+
+def _trust_advice(whose: str) -> str:
+    ca_file = _trusted_ca_file()
+    if ca_file is None:
+        return (
+            "To trust a private CA, set OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE "
+            "to its certificate file and OPAL_CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED "
+            "to true"
+        )
+    return (
+        f"OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE ({ca_file}) is in use: only the "
+        "CA certificates in it are trusted, not the system's, so it must also "
+        f"hold the CA certificate that issued {whose}"
+    )
+
+
+def certificate_failure(error: BaseException, url: str) -> FetchCertificateError | None:
+    """The FetchCertificateError to raise for a fetch from ``url`` that failed with ``error``.
+
+    It is one when ``error`` is a TLS certificate that did not verify.
+
+    Args:
+        error: What the fetch raised.
+        url: The URL fetched; the message masks its credentials.
+
+    Returns:
+        The error naming the URL, the server whose certificate failed when a
+        redirect led to another one, and why the certificate did not verify.
+        It names the settings that trust a private CA or, when they are in
+        use, says that only the CAs in OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE
+        are trusted. None when ``error`` is any other failure.
+    """
+    failed = _failed_verification(error)
+    if failed is None:
+        return None
+    verification, server = failed
+    reason = verification.verify_message or verification.reason or str(verification)
+    whose = "the server's TLS certificate"
+    if server is not None:
+        fetched = URL(url)
+        if server != f"{fetched.raw_host}:{fetched.port}":
+            whose = f"the TLS certificate of {server}"
+    return FetchCertificateError(
+        f"Fetching {redact_url(url)} failed, not retried: {whose} did not verify "
+        f"({reason}). {_trust_advice(whose)}"
+    )
+
+
 def _too_large(url: str, size: str, limit: int) -> FetchedResponseTooLargeError:
     return FetchedResponseTooLargeError(
         f"Refused the response from {redact_url(url)}: {size}, more than "
@@ -313,7 +536,7 @@ def _too_large(url: str, size: str, limit: int) -> FetchedResponseTooLargeError:
 
 
 async def read_limited_body(
-    response: Union[aiohttp.ClientResponse, httpx.Response], url: str, limit: int
+    response: aiohttp.ClientResponse | httpx.Response, url: str, limit: int
 ) -> bytes:
     """Reads a response body, decompressed, up to ``limit`` bytes.
 
@@ -356,20 +579,20 @@ async def read_limited_body(
 
 
 def aiohttp_body_encoding(response: aiohttp.ClientResponse) -> str:
-    """The encoding ClientResponse.get_encoding gives a body: the charset if
-    known, else utf-8."""
-    if response.charset:
+    """The encoding ClientResponse.get_encoding gives a body: the charset if known, else utf-8."""
+    charset = response.charset
+    if charset is not None and charset:
         try:
-            return codecs.lookup(response.charset).name
+            return codecs.lookup(charset).name
         except LookupError:
             pass
     return "utf-8"
 
 
-def decode_aiohttp_json(response: aiohttp.ClientResponse, body: bytes) -> Any:
-    """Decodes a body read by read_limited_body as ClientResponse.json() would:
+def decode_aiohttp_json(response: aiohttp.ClientResponse, body: bytes) -> Any:  # noqa: ANN401  # any JSON, as json.loads gives it
+    """Decodes a body read by read_limited_body as ClientResponse.json() would.
 
-    a JSON content type is required, and an empty body is None.
+    A JSON content type is required, and an empty body is None.
     """
     content_type = response.headers.get("Content-Type", "").lower()
     if not _JSON_CONTENT_TYPE.match(content_type):
@@ -386,9 +609,6 @@ def decode_aiohttp_json(response: aiohttp.ClientResponse, body: bytes) -> Any:
     return json.loads(stripped.decode(aiohttp_body_encoding(response)))
 
 
-async def read_limited_json(
-    response: aiohttp.ClientResponse, url: str, limit: int
-) -> Any:
-    """ClientResponse.json(), reading at most ``limit`` bytes (see
-    read_limited_body)."""
+async def read_limited_json(response: aiohttp.ClientResponse, url: str, limit: int) -> Any:  # noqa: ANN401  # any JSON, as json.loads gives it
+    """ClientResponse.json(), reading at most ``limit`` bytes (see read_limited_body)."""
     return decode_aiohttp_json(response, await read_limited_body(response, url, limit))

@@ -1,25 +1,27 @@
 #!/usr/bin/env bash
-# security-scan.sh --trufflehog run|skip runs the scheduled security scan, writes its report to
-# the job summary and posts it to Slack. The security-scan job in .github/workflows/security.yml
-# runs it twice a week and on a manual run; it runs the same way on any clone with the full
-# history. It needs the network, jq, gh, curl and python3, and reads these variables:
+# security-scan.sh --trufflehog run|skip runs the scheduled security scan and leaves its results
+# for the Slack messages. The security-scan job in .github/workflows/security.yml runs it with
+# --trufflehog run twice a week and on a manual run, so TruffleHog checks the history's
+# credentials with their providers on every run, and then posts the results. --trufflehog skip is
+# for a local run that should not reach the providers. It runs the same way on any clone with the
+# full history. It needs the network, jq, gh, curl and python3 at Python 3.14 (vuln.sh runs
+# package_ranges.py), and reads these variables:
 #
-#   GITHUB_REPOSITORY               owner/name of the repository, which the report names and
-#                                   whose Dependabot alerts it reads; required
-#   DEPENDABOT_ALERTS_TOKEN         a GitHub App installation token that can read the
-#                                   repository's Dependabot alerts, which the GITHUB_TOKEN
-#                                   cannot (security.yml mints it from OPAL_CI_APP_CLIENT_ID and
-#                                   OPAL_CI_APP_PRIVATE_KEY); without it that source is skipped,
-#                                   and the report says so
+#   GITHUB_REPOSITORY               owner/name of the repository whose Dependabot alerts it
+#                                   reads; required
+#   DEPENDABOT_ALERTS_TOKEN         a token that can read the repository's Dependabot alerts
+#                                   (security.yml passes the job's GITHUB_TOKEN, which
+#                                   vulnerability-alerts: read allows to); without it that
+#                                   source is skipped, and the message says so
 #   GITLEAKS_HISTORY_ACCEPT_SHA256  the sha256 digests of the accepted history findings' gitleaks
 #                                   fingerprints, one per line
-#   SECURITY_SLACK_WEBHOOK_URL      the webhook that the report is posted to; without it the
-#                                   report is not posted, and the job summary says so
-#   GITHUB_STEP_SUMMARY, GITHUB_SERVER_URL and GITHUB_RUN_ID, which CI sets: the job summary and
-#   the run's URL
+#   RESULTS_DIR                     the directory for the results, which it creates; without it
+#                                   they stay in the temporary directory of the work files
+#   GITHUB_OUTPUT, which CI sets: the file for the outputs; without it they are in the file
+#   outputs of the results
 #
 # It reads each secret, unsets it, and passes it to the one command that needs it: the token to
-# gh, the digests to its own comparison and the webhook to notify.sh. No scanner gets any of them.
+# gh and the digests to its own comparison. No scanner gets any of them.
 #
 # Each source below is one scan of the report, with a result of its own: 0 when it completed and
 # found nothing, 1 when it completed with findings, 2 when it did not complete, and 3 when it was
@@ -29,32 +31,40 @@
 #                      admit (vuln.sh --prepare resolves them)
 #   ceiling            the same on the newest versions they admit
 #   pypi-latest        the same on the latest opal-client and opal-server releases on PyPI, as
-#                      pip resolves them for an application
-#   image-opal-server  trivy.sh report on permitio/opal-server:latest, the latest GA image
-#   image-opal-client  trivy.sh report on permitio/opal-client:latest
+#                      pip resolves them for an application on the Python they require (3.14)
+#   image-opal-server  trivy.sh report on permitio/opal-server:latest, the latest GA image, for
+#                      linux/amd64 and linux/arm64
+#   image-opal-client  trivy.sh report on permitio/opal-client:latest, the same platforms
+#   image-opal-client-standalone  the same on permitio/opal-client-standalone:latest
+#   image-opal-client-cedar       the same on permitio/opal-client-cedar:latest
+#   cedar-agent-crates trivy.sh report on the Cargo.lock that the cedar-agent binary of
+#                      permitio/opal-client-cedar was built from, which has no crate list inside
+#                      it: docker/cedar-agent/source.toml names its tag and commit, git ls-remote
+#                      checks that the tag points to that commit, and the lock is fetched at that
+#                      commit from raw.githubusercontent.com, as image_gate.py fetches it
 #   dependabot-alerts  the open Dependabot alerts, read with gh api and DEPENDABOT_ALERTS_TOKEN;
-#                      the log prints their count only, and the Slack report lists them
+#                      the log prints their count only, and the Slack message lists them
 #   history-secrets    gitleaks over the full history of a bare mirror of the repository
 #   verified-secrets   with --trufflehog run only: TruffleHog --results=verified over the mirror
 #
 # The history scan gives gitleaks .gitleaks.toml by path and runs it from an empty directory with
 # an empty ignore file, without any GITLEAKS_ variable or git configuration of the user or the
-# system, with --redact and --text. Its log and the report print counts only: "history: N
-# findings, M accepted, K new". A finding is accepted when the sha256 of its fingerprint is in
-# GITLEAKS_HISTORY_ACCEPT_SHA256; the new ones are listed in the Slack report only, as private
-# findings. Every accepted digest must match a finding: one that matches none makes the source
-# exit 2, since the scan may have missed part of the history. Without the variable, every finding
-# is new, and the source's state says so. TruffleHog's output and log are never printed: a
-# verified secret is counted in the log and listed, redacted, in the Slack report only.
-# TruffleHog's log must count a scan that read something and verified as many secrets as it
-# printed, or the source exits 2. A value that a scanner or GitHub reports is cut to fit the
-# report, so that no finding is lost.
+# system, with --redact and --text. Its log prints counts only: "history: N findings, M accepted,
+# K new". A finding is accepted when the sha256 of its fingerprint is in
+# GITLEAKS_HISTORY_ACCEPT_SHA256; the new ones are listed in Slack only. Every accepted digest must
+# match a finding: one that matches none makes the source exit 2, since the scan may have missed
+# part of the history. Without the variable, every finding is new, and the source's state says so.
+# TruffleHog's output and log are never printed: a verified secret is counted in the log and
+# listed, redacted, in Slack only. TruffleHog's log must count a scan that read something and
+# verified as many secrets as it printed, or the source exits 2. A value that a scanner or GitHub
+# reports is cut to fit the message, so that no finding is lost.
 #
-# format_security_report.py renders the report from the sources' results: the job summary, where
-# private findings are counted only, and the Slack message, which notify.sh --message posts as it
-# is. A source that did not complete fails the scan, and so does a secret that TruffleHog
-# verified. Everything until the report is printed with workflow commands stopped. The work files stay in a temporary directory under RUNNER_TEMP (or
-# TMPDIR), which the runner or the system clears.
+# scan-facts.sh turns the sources' results into the files and the outputs that the job's Slack
+# messages read. The output code is 2 when a source did not complete, 1 when TruffleHog verified a
+# secret, and 0 otherwise. The script ends with 0 all the same, so that the job posts the messages
+# first and then ends with that code. Everything is printed with workflow commands stopped. The
+# work files stay in a temporary directory under RUNNER_TEMP (or TMPDIR), which the runner or the
+# system clears.
 #
 # security-scan.sh --history-digests <file> runs only the history scan, on a local clone, and
 # writes the sha256 digest of each finding's fingerprint to the file, one per line, for the
@@ -62,25 +72,15 @@
 # refuses to run in GitHub Actions, whose log is public, and to write the file inside the
 # repository, where it could be committed.
 #
-# Exit codes: 0 when every source completed or was skipped and no secret was verified; 1 when
-# TruffleHog verified a secret, or the report could not be posted; 2 when a source did not
-# complete, the arguments are wrong, jq, gh, curl or python3 is missing, GITHUB_REPOSITORY is not
-# owner/name, the report cannot be written, or notify.sh did not run because
-# SECURITY_SLACK_WEBHOOK_URL is not an https URL.
+# Exit codes: 0 when the results were written, whatever they are; 2 when the arguments are wrong,
+# jq, gh, curl or python3 is missing, GITHUB_REPOSITORY is not owner/name, the results directory
+# exists or cannot be made, or the results cannot be written.
 # shellcheck disable=SC2329 # run_source runs each source's function by name.
 set -euo pipefail
 
 token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 echo "::stop-commands::$token"
-stopped=true
-# resume prints the line that resumes workflow commands, once; it runs on exit too.
-resume() {
-  if [[ $stopped == true ]]; then
-    echo "::$token::"
-    stopped=false
-  fi
-}
-trap resume EXIT
+trap 'echo "::$token::"' EXIT
 
 fail() {
   echo "security-scan: $*"
@@ -116,9 +116,8 @@ fi
 cd -- "$root"
 
 alerts_token=${DEPENDABOT_ALERTS_TOKEN:-}
-webhook=${SECURITY_SLACK_WEBHOOK_URL:-}
 accept_list=${GITLEAKS_HISTORY_ACCEPT_SHA256:-}
-unset DEPENDABOT_ALERTS_TOKEN SECURITY_SLACK_WEBHOOK_URL SLACK_WEBHOOK_URL GH_TOKEN GITHUB_TOKEN
+unset DEPENDABOT_ALERTS_TOKEN GH_TOKEN GITHUB_TOKEN
 for var in $(compgen -e); do
   [[ $var != GITLEAKS_* && $var != TRUFFLEHOG_* ]] || unset "$var"
 done
@@ -131,8 +130,8 @@ fi
 
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/security-scan.XXXXXX") ||
   fail "creating a temporary directory failed"
-results=$work/results
-mkdir "$results" "$work/empty"
+results=${RESULTS_DIR:-$work/results}
+mkdir -- "$results" "$work/empty" || fail "creating the results directory $results failed"
 
 # lock_version <name> prints the version .github/binaries.lock pins for name, read the way
 # fetch-tool.sh reads it.
@@ -165,7 +164,7 @@ install_tool() {
 }
 
 # run_source <name> <command>... runs a source's command, which prints its output and returns
-# the source's exit code, and records both for the report. A function that run_source runs checks
+# the source's exit code, and records both for scan-facts.sh. A function that run_source runs checks
 # each command it runs, since errexit does not stop it.
 run_source() {
   local name=$1 code=0
@@ -207,14 +206,15 @@ scan_tree() {
   return "$code"
 }
 
-# scan_pypi resolves the latest opal-client and opal-server releases as an application does, and
-# scans the result.
+# scan_pypi resolves the latest opal-client and opal-server releases as an application on the
+# packages' Python (3.14) does, and scans the result. On an older Python, uv would pass over a
+# release that requires 3.14 and resolve the one before it.
 scan_pypi() {
   local dir=$work/pypi versions code=0
   mkdir -- "$dir" || return 2
   printf 'opal-client\nopal-server\n' >"$dir/requirements.in" || return 2
   bin/uv pip compile --no-config --no-header --quiet --index-url https://pypi.org/simple \
-    --python-version 3.12 --python-platform x86_64-manylinux_2_28 "$dir/requirements.in" \
+    --python-version 3.14 --python-platform x86_64-manylinux_2_28 "$dir/requirements.in" \
     -o "$dir/requirements.txt" || {
     echo "security-scan: uv could not resolve opal-client and opal-server from PyPI"
     return 2
@@ -228,14 +228,87 @@ scan_pypi() {
 }
 
 # scan_image <name> <image> scans a published image.
+# scan_image <name> <ref> scans the image for linux/amd64 and linux/arm64, and merges the two
+# results into the source's findings: a line that both platforms report is listed once. A platform
+# that did not complete still leaves the findings it reported, and the source returns 2.
 scan_image() {
-  local code=0
-  echo "$2" >"$results/$1.state"
-  scan_target "$1" "image:$2" || code=$?
+  local name=$1 amd64=0 arm64=0 found=()
+  echo "$2 for linux/amd64 and linux/arm64" >"$results/$name.state"
+  scan_target "$name" "image:$2" || amd64=$?
+  scan_target "$name-arm64" "image-arm64:$2" || arm64=$?
+  for file in "$results/$name.findings" "$results/$name-arm64.findings"; do
+    [[ ! -f $file ]] || found+=("$file")
+  done
+  if ((${#found[@]} > 0)); then
+    sort -u -- "${found[@]}" >"$work/$name.merged" || return 2
+    mv -- "$work/$name.merged" "$results/$name.findings" || return 2
+  fi
+  if [[ $amd64 -eq 2 || $arm64 -eq 2 ]]; then
+    return 2
+  fi
+  [[ ! -s $results/$name.findings ]] || return 1
+}
+
+# cedar_value <key> prints the value of the key = "value" line of docker/cedar-agent/source.toml,
+# which image_gate.py reads with tomllib.
+cedar_value() {
+  awk -v key="$1" -F '"' '$1 ~ "^" key "[[:space:]]*=[[:space:]]*$" { print $2; exit }' \
+    docker/cedar-agent/source.toml
+}
+
+# tag_commit <tag> prints the commit that cedar-agent's tag points to on GitHub: for an annotated
+# tag, the commit it peels to; nothing when there is no such tag. git reads no configuration.
+tag_commit() {
+  local ref=refs/tags/$1 listed
+  listed=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+    git ls-remote -- https://github.com/permitio/cedar-agent "$ref" "$ref^{}") || return 1
+  awk -v ref="$ref" '$2 == ref { tagged = $1 } $2 == ref "^{}" { peeled = $1 }
+    END { print (peeled != "" ? peeled : tagged) }' <<<"$listed"
+}
+
+# scan_cedar fetches the Cargo.lock of the cedar-agent release that docker/cedar-agent/source.toml
+# names, at its commit once git ls-remote shows it is the tag's, and scans it.
+scan_cedar() {
+  local name=cedar-agent-crates source=docker/cedar-agent/source.toml tag commit tagged url code=0
+  local lock=$work/cedar-agent/Cargo.lock
+  if ! tag=$(cedar_value tag) || ! commit=$(cedar_value commit); then
+    echo "security-scan: $source cannot be read"
+    return 2
+  fi
+  if [[ -z $tag ]]; then
+    echo "security-scan: $source names no tag, the cedar-agent tag docker/Dockerfile pins"
+    return 2
+  fi
+  if [[ ! $commit =~ ^[0-9a-f]{40}$ ]]; then
+    echo "security-scan: $source names no commit, the full commit id of the tag $tag"
+    return 2
+  fi
+  echo "cedar-agent $tag crates" >"$results/$name.state"
+  if ! tagged=$(tag_commit "$tag"); then
+    echo "security-scan: git ls-remote could not read cedar-agent's tag $tag"
+    return 2
+  fi
+  if [[ -z $tagged ]]; then
+    echo "security-scan: cedar-agent has no tag $tag"
+    return 2
+  fi
+  if [[ $tagged != "$commit" ]]; then
+    echo "security-scan: $source names commit $commit, but cedar-agent's tag $tag is $tagged," \
+      "so its Cargo.lock may not be the one the binary was built from"
+    return 2
+  fi
+  url=https://raw.githubusercontent.com/permitio/cedar-agent/$commit/Cargo.lock
+  mkdir -- "$work/cedar-agent" || return 2
+  if ! curl --disable --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 300 \
+    --retry 3 --output "$lock" "$url"; then
+    echo "security-scan: fetching $url failed"
+    return 2
+  fi
+  scan_target "$name" "cargo-lock:$lock" || code=$?
   return "$code"
 }
 
-# fit is the jq that keeps a value from outside within what the report shows, so that a long or
+# fit is the jq that keeps a value from outside within what the message shows, so that a long or
 # odd value never breaks it, and a finding is never lost: clip($n) turns each control character
 # into a space and cuts the value to at most $n bytes, the last three of them "..."; link drops a
 # URL that is not a plain https link or is longer than 300 bytes.
@@ -250,10 +323,9 @@ fit='def clip($n): gsub("\\p{Cc}"; " ") | if utf8bytelength <= $n then .
 scan_alerts() {
   local name=dependabot-alerts count
   if [[ -z $alerts_token ]]; then
-    echo "security-scan: no Dependabot alerts token (the permitio-opal-ci GitHub App's" \
-      "OPAL_CI_APP_CLIENT_ID and OPAL_CI_APP_PRIVATE_KEY are not set), so the open" \
-      "Dependabot alerts were not read; the GITHUB_TOKEN cannot read them"
-    echo "no Dependabot alerts token: OPAL_CI_APP_CLIENT_ID and OPAL_CI_APP_PRIVATE_KEY are not set" >"$results/$name.state"
+    echo "security-scan: DEPENDABOT_ALERTS_TOKEN is not set, so the open Dependabot alerts" \
+      "were not read"
+    echo "no Dependabot alerts token: DEPENDABOT_ALERTS_TOKEN is not set" >"$results/$name.state"
     return 3
   fi
   if ! GH_TOKEN=$alerts_token gh api --paginate \
@@ -333,7 +405,7 @@ scan_history() {
     --ignore-gitleaks-allow --report-format json --report-path "$work/history.json" \
     "--log-opts=--full-history --all --text" "$work/mirror.git") >"$work/gitleaks.log" 2>&1 ||
     code=$?
-  # The log without the colors gitleaks gives it, which the job summary would show as text.
+  # The log without the colors gitleaks gives it, which the Slack message would show as text.
   esc=$'\033'
   plain=$(sed "s/$esc\\[[0-9;]*m//g" "$work/gitleaks.log") || return 2
   if [[ -n $plain ]]; then
@@ -493,54 +565,47 @@ if .github/scripts/vuln.sh --prepare "$work/trees"; then
   run_source pypi-latest scan_pypi
   run_source image-opal-server scan_image image-opal-server permitio/opal-server:latest
   run_source image-opal-client scan_image image-opal-client permitio/opal-client:latest
+  run_source image-opal-client-standalone scan_image image-opal-client-standalone \
+    permitio/opal-client-standalone:latest
+  run_source image-opal-client-cedar scan_image image-opal-client-cedar \
+    permitio/opal-client-cedar:latest
+  run_source cedar-agent-crates scan_cedar
 else
-  for name in floor ceiling pypi-latest image-opal-server image-opal-client; do
+  for name in floor ceiling pypi-latest image-opal-server image-opal-client \
+    image-opal-client-standalone image-opal-client-cedar cedar-agent-crates; do
     run_source "$name" not_prepared
   done
 fi
 run_source dependabot-alerts scan_alerts
 run_source history-secrets check_history
-names=(image-opal-server image-opal-client pypi-latest floor ceiling dependabot-alerts
-  history-secrets)
+names=(image-opal-server image-opal-client image-opal-client-standalone image-opal-client-cedar
+  cedar-agent-crates pypi-latest floor ceiling
+  dependabot-alerts history-secrets)
 if [[ $trufflehog == run ]]; then
   run_source verified-secrets check_verified
   names+=(verified-secrets)
 fi
 
-# The exit code: 2 when a source did not complete, otherwise 1 when TruffleHog verified a secret.
+# The output code: 2 when a source did not complete, otherwise 1 when TruffleHog verified a secret.
 code=0
+incomplete=()
 for name in "${names[@]}"; do
   source_code=$(cat -- "$results/$name.exit")
   if [[ $source_code == 2 ]]; then
     code=2
+    incomplete+=("$name")
   elif [[ $name == verified-secrets && $source_code == 1 && $code -eq 0 ]]; then
     code=1
   fi
 done
 
-# The report: format_security_report.py renders the job summary and the Slack message from the
-# sources' results, in the order of names.
-summary=$work/summary.md
-slack=$work/report.slack
-headline=$work/headline.txt
-run_url=''
-if [[ -n ${GITHUB_SERVER_URL:-} && -n ${GITHUB_RUN_ID:-} ]]; then
-  run_url=$GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID
-fi
-sources=()
-for name in "${names[@]}"; do
-  sources+=(--source "$name")
-done
-python3 .github/scripts/format_security_report.py --repo "$repo" --run-url "$run_url" \
-  --results "$results" "${sources[@]}" --slack-out "$slack" --summary-out "$summary" \
-  --headline-out "$headline" || fail "format_security_report.py could not write the report"
-
-resume
-cat -- "$summary"
-if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
-  cat -- "$summary" >>"$GITHUB_STEP_SUMMARY" || fail "writing the job summary failed"
-fi
-posted=0
-SECURITY_SLACK_WEBHOOK_URL=$webhook .github/scripts/notify.sh --message "$slack" || posted=$?
-echo "security-scan: $(cat -- "$headline")"
-exit $((code > posted ? code : posted))
+export GITHUB_OUTPUT=${GITHUB_OUTPUT:-$results/outputs}
+.github/scripts/scan-facts.sh "$results" "${names[@]}" ||
+  fail "scan-facts.sh could not write what the Slack messages read"
+echo "code=$code" >>"$GITHUB_OUTPUT" || fail "writing the output code failed"
+echo "security-scan: the results are in $results"
+case $code in
+0) echo "security-scan: every source completed or was skipped, and no secret was verified" ;;
+1) echo "security-scan: TruffleHog verified a secret" ;;
+2) echo "security-scan: DID NOT COMPLETE: ${incomplete[*]}" ;;
+esac

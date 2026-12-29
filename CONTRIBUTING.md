@@ -59,10 +59,12 @@ Please follow these guidelines:
 4. **Update Documentation**: Ensure any new features or configurations are documented.
 5. **Check Quality**: Run all tests and linters:
     ```bash
-    pytest
+    uv run --locked pytest
     prek run --all-files
     ```
 6. **Submit PR**: Open a pull request, linking to the issue and explaining your changes clearly.
+
+Mutation testing of a PR's changed lines runs when the PR has the `mutation` label, which a maintainer can add; a weekly run covers the whole code base and only reports.
 
 We aim to review all PRs promptly. After you submit a PR, here’s what you can expect:
 1. **Initial Review:** A maintainer will review your PR within a few days. If there are any issues, they will provide feedback.
@@ -89,22 +91,25 @@ We are excited to have you onboard as a contributor to OPAL! 🎉
 ### Setting up Your Development Environment
 
 #### Prerequisites
-- [Python](https://www.python.org/downloads/)
+- [Python 3.14](https://www.python.org/downloads/)
 - [Docker](https://docs.docker.com/get-docker/)
 - [OPA](https://www.openpolicyagent.org/docs/latest/#running-opa)
 
 1. Fork the repository and clone it to your local machine.
-2. Create a virtual environment and install the dependencies:
+2. Install [uv](https://docs.astral.sh/uv/) 0.13.4 or later, then install the dependencies from the
+   lock file. uv creates `.venv` and runs Python 3.14:
     ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    pip install -r requirements.txt
+    uv sync --locked
     ```
+   Run commands in that environment with `uv run --locked <command>`, for example
+   `uv run --locked pytest`.
 3. Install [prek](https://prek.j178.dev) 0.5.5 or later, which runs the hooks in
    `.pre-commit-config.yaml`, and install the hooks:
     ```bash
     prek install
     ```
+   It installs two Git hooks: pre-commit, which checks the staged files, and commit-msg, which
+   refuses a commit message with a Claude Code session link (`claude.ai/code`).
 
 ### Running OPAL Servers and Clients
 
@@ -113,33 +118,69 @@ You can run the OPAL server and client locally using the OPAL CLI or using uvico
 Configure OPAL by setting environment variables:
 ```bash
 export OPAL_POLICY_REPO_URL=https://github.com/permitio/opal-example-policy-repo
-export OPAL_DATA_CONFIG_SOURCES={"config":{"entries":[{"url":"http://localhost:7002/policy-data","topics":["policy_data"],"dst_path":"/static"}]}}
+export OPAL_DATA_CONFIG_SOURCES='{"config":{"entries":[{"url":"http://localhost:7002/policy-data","topics":["policy_data"],"dst_path":"/static"}]}}'
 export OPAL_SERVER_URL=http://localhost:7002
+# Local use only: without keys (OPAL_AUTH_PUBLIC_KEY), the server and the client start
+# only with authentication turned off.
+export OPAL_AUTH_DISABLED=true
+# The data source above is on localhost, which the client refuses by default; its policy
+# store stays refused.
+export OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true
 ```
 
 More information about the available configurations can be found in the [OPAL documentation](https://opal.ac/getting-started/configuration).
 
 #### Using OPAL CLI
 ```bash
-opal-server run
-opal-client run
+uv run --locked opal-server run
+uv run --locked opal-client run
 ```
 
 #### Using uvicorn
 ```bash
-uvicorn opal_server.main:app --reload
-uvicorn opal_client.main:app --reload
+uv run --locked uvicorn opal_server.main:app --reload
+uv run --locked uvicorn opal_client.main:app --reload
 ```
 
 ### Building the Docker Images
 
 You can build the Docker images for the OPAL server and client using the following commands:
 ```bash
-make docker-build-server
-make docker-build-client  # with inline OPA engine
-make docker-build-client-cedar  # with inline cedar agent engine
-make docker-build-client-standalone  # without inline engine
+docker build -t permitio/opal-server --target server -f docker/Dockerfile .
+docker build -t permitio/opal-client --target client -f docker/Dockerfile .  # with inline OPA engine
+docker build -t permitio/opal-client-cedar --target client-cedar -f docker/Dockerfile .  # with inline cedar agent engine
+docker build -t permitio/opal-client-standalone --target client-standalone -f docker/Dockerfile .  # without inline engine
 ```
+
+The images install their Python packages from `uv.lock`: their Dockerfile exports the `image`
+dependency group with the pinned uv at build time, with every file's hash. After you change a
+dependency in `pyproject.toml`, regenerate the lock from the repository root, and `uv lock --check`
+fails until it is current:
+```bash
+uv lock
+prek run --all-files
+```
+
+### Taking an Urgent Security Fix
+
+uv resolves only releases that are at least 7 days old (`exclude-newer` in the root
+`pyproject.toml`). To take a security fix sooner, give its package a later limit there: a time
+just after the fix was uploaded to PyPI, so that no later release comes with it:
+```toml
+[tool.uv]
+exclude-newer = "7 days"
+exclude-newer-package = { some-package = "2026-01-31T12:00:00Z" }
+```
+If a `pyproject.toml` pins the package or sets its lowest version, raise that too. Then update the
+lock, and commit it with the `pyproject.toml`:
+```bash
+uv lock --upgrade-package some-package
+```
+Once the release is 7 days old, remove the entry, which holds back the package's later releases, and
+run `uv lock` again.
+
+The docs site has the same limit for pnpm: list the fix's exact version (`some-package@1.2.3`)
+under `minimumReleaseAgeExclude` in `documentation/pnpm-workspace.yaml`.
 
 ### Running the Documentation Locally
 
@@ -177,8 +218,19 @@ prek run --all-files
 
 You can run the tests using the following command:
 ```bash
-pytest
+uv run --locked pytest
 ```
+
+The unit tests of the workflow scripts in `.github/scripts` run with their own settings:
+```bash
+uv run --locked pytest -c .github/scripts/tests/pytest.ini .github/scripts/tests
+```
+
+The files in `api-snapshots/` list what outside code can import and call in the three packages, and one of these tests fails when a change to the code is not in them. This command rewrites them:
+```bash
+uv run --locked python .github/scripts/api_snapshot.py --write
+```
+A line that your PR removes or changes there can break code that uses the packages, so it needs an entry in the release notes, `documentation/docs/release-updates.mdx`.
 
 ### Running E2E Tests
 
@@ -186,6 +238,47 @@ The E2E tests run OPAL Server and Client in a docker-compose environment and tes
 They are external to the OPAL packages and are located in the `app-tests` directory.
 
 Read more about how to run the E2E tests in the [app-tests README](app-tests/README.md).
+
+### Slack Messages
+
+Four workflows post to Permit's own Slack channels with the action [`permitio/actions/slack-notify`](https://github.com/permitio/actions/tree/main/slack-notify), which words each message and decides whether there is something to post:
+
+- `tests.yml`: the CI check did not pass on `master`.
+- `on_release.yml`: a release is out, or did not finish.
+- `rebuild_images.yml`: an image rebuild failed or was cancelled.
+- `security.yml`: the result of each security scan, and the weekly digest.
+
+To change a text, change the `config` of the step; the action's README lists its options. The findings, counts and states come from `.github/scripts/scan-facts.sh` and `.github/scripts/digest-facts.sh`.
+
+To try a message without posting it, copy the step with `dry-run: true` into a workflow that runs on your pull request, and remove it before the merge. The step fails when Slack would not take the message, and its output `payload` is the message as JSON. Do not print the payload of a security message: it holds every finding, and the logs are public.
+
+The last step of each job that posts uses `curl` when the action did not start. Slack reads its text as it is, so never add a tag, a branch or other outside text to it.
+
+### Release Process
+
+A release is a GitHub release that a maintainer publishes with a tag. The tag is the version:
+`0.8.0` for a final release, or a tag with a pre-release identifier such as `0.8.0-rc1`, which
+must be marked as a pre-release on GitHub. The tag and the release's pre-release flag must agree,
+or the workflow stops before it builds anything.
+
+The `on_release.yml` workflow then:
+1. Sets the version in each package's `pyproject.toml` (and in the `opal-common` pin of
+   `opal-client` and `opal-server`), and builds the sdists and wheels of `opal-common`,
+   `opal-client` and `opal-server` with `uv build`.
+2. Builds the images for `linux/amd64` and `linux/arm64`, gates them on Trivy and Grype, and
+   tests them.
+3. Waits for a person from R&D or a maintainer to approve the release (the `release`
+   environment). Nothing is published before that approval.
+4. Publishes the images to Docker Hub and the packages to PyPI, then verifies the published
+   digests, moves the images' `latest` tag when this is the latest final release, and attests the
+   images.
+
+When a job fails, use "Re-run failed jobs" within 14 days: it publishes the same builds. "Re-run
+all jobs" builds new ones, and stops at a version that is already published: release a new version
+instead.
+
+The workflow's dry run on a pull request builds and tests the same artifacts under a
+`0.0.0-dev<run number>` version, and publishes nothing.
 
 ---
 

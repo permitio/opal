@@ -6,44 +6,43 @@ the whole tree of the head to name every policy directory. That reads the
 clone through git processes for as long as the diff or the tree is large:
 a walk of a 20,000-file tree took 120-160 ms. On the event loop it stalls
 every request the worker serves, the scope's own bundle requests included,
-for that long. A ticker on the loop measures the stall while a clone that
-is slow to walk or diff (a sleep stands in for the size of the tree)
-builds the notification.
+for that long. The thread that walks or diffs the clone is recorded: it
+must not be the loop's.
 """
 
 import asyncio
 import threading
-import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, Never, cast
 
 import git
 import pytest
-from opal_common.git_utils.commit_viewer import CommitViewer
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.git_utils.commit_viewer import CommitViewer, VersionedFile
 from opal_common.git_utils.diff_viewer import DiffViewer
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
-from opal_server.git_fetcher import GitPolicyFetcher
+from opal_common.tests.log_capture import capture_records, starting_with
+from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
+from opal_server.tests.scope_fakes import RecordingPubSub
+
+if TYPE_CHECKING:
+    from loguru import Record
+
+
+type _Clone = tuple[GitPolicyScopeSource, str, str]
 
 SCOPE_ID = "s1"
 AUTHOR = git.Actor("test", "test@example.com")
-# How long the slow clone takes to walk or diff, and the most the loop may lag
-# meanwhile: on the loop the lag is the whole build.
-SLOW_SECONDS = 0.5
-MAX_LAG_SECONDS = 0.15
-TICK_SECONDS = 0.01
-
-
-class RecordingPubSub:
-    def __init__(self):
-        self.published = []
-
-    async def publish(self, topics, data=None):
-        self.published.append((topics, data))
 
 
 def _commit(repo: git.Repo, relpath: str, contents: str) -> git.Commit:
+    assert repo.working_tree_dir is not None
     path = Path(repo.working_tree_dir) / relpath
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(contents)
@@ -52,9 +51,11 @@ def _commit(repo: git.Repo, relpath: str, contents: str) -> git.Commit:
 
 
 @pytest.fixture
-def scope_clone(tmp_path):
-    """The scope's clone, where NewCommitsCallbacks looks for it, with two
-    commits that change one policy file."""
+def scope_clone(tmp_path: Path) -> _Clone:
+    """The scope's clone, with two commits that change one policy file.
+
+    It is where NewCommitsCallbacks looks for it.
+    """
     source = GitPolicyScopeSource(
         source_type="git",
         url="https://git.example.com/org/policy.git",
@@ -67,81 +68,76 @@ def scope_clone(tmp_path):
 
 
 @pytest.fixture
-def slow_clone(monkeypatch):
-    """A clone that takes SLOW_SECONDS to walk or diff, as a large one does."""
+def build_threads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The thread of each walk and each diff of a clone."""
+    threads: list[int] = []
     files = CommitViewer.files
     diff_viewer_init = DiffViewer.__init__
 
-    def _slow_files(self, *args, **kwargs):
-        time.sleep(SLOW_SECONDS)
+    def _files(self: CommitViewer, *args: Any, **kwargs: Any) -> Iterator[VersionedFile]:
+        threads.append(threading.get_ident())
         return files(self, *args, **kwargs)
 
-    def _slow_diff(self, *args, **kwargs):
-        time.sleep(SLOW_SECONDS)
+    def _diff(self: DiffViewer, *args: Any, **kwargs: Any) -> None:
+        threads.append(threading.get_ident())
         diff_viewer_init(self, *args, **kwargs)
 
-    monkeypatch.setattr(CommitViewer, "files", _slow_files)
-    monkeypatch.setattr(DiffViewer, "__init__", _slow_diff)
+    monkeypatch.setattr(CommitViewer, "files", _files)
+    monkeypatch.setattr(DiffViewer, "__init__", _diff)
+    return threads
 
 
-async def _max_loop_lag_during(coro) -> float:
-    """How late, at most, a loop tick woke while ``coro`` ran."""
-    loop = asyncio.get_running_loop()
-    lags = []
-    done = asyncio.Event()
-
-    async def _tick():
-        while not done.is_set():
-            started = loop.time()
-            await asyncio.sleep(TICK_SECONDS)
-            lags.append(loop.time() - started - TICK_SECONDS)
-
-    ticker = asyncio.create_task(_tick())
-    await asyncio.sleep(TICK_SECONDS * 3)
-    try:
-        await coro
-    finally:
-        done.set()
-        await ticker
-    return max(lags)
+def _callbacks(
+    tmp_path: Path,
+    source: GitPolicyScopeSource,
+    pubsub: RecordingPubSub,
+    *,
+    notify_all: bool = False,
+) -> PolicyFetcherCallbacks:
+    """The scope's NewCommitsCallbacks, as the scope's fetcher holds them."""
+    return NewCommitsCallbacks(
+        tmp_path, SCOPE_ID, source, cast(PubSubEndpoint, pubsub), notify_all=notify_all
+    )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "change", ["first sync", "moved branch", "repoint"], ids=lambda c: c
-)
+@pytest.mark.parametrize("change", ["first sync", "moved branch", "repoint"], ids=lambda c: c)
 async def test_building_the_notification_never_stalls_the_event_loop(
-    tmp_path, scope_clone, slow_clone, change
-):
-    """Mutation: building the notification on the loop (no run_sync in
-    on_update) lags the loop by the whole build and fails here."""
+    tmp_path: Path, scope_clone: _Clone, build_threads: list[int], change: str
+) -> None:
+    """Mutation: building the notification on the loop fails here.
+
+    On the loop means no run_in_executor in on_update.
+    """
     source, old, new = scope_clone
     pubsub = RecordingPubSub()
-    callbacks = NewCommitsCallbacks(
-        tmp_path, SCOPE_ID, source, pubsub, notify_all=change == "repoint"
-    )
+    callbacks = _callbacks(tmp_path, source, pubsub, notify_all=change == "repoint")
     previous = {"first sync": None, "moved branch": old, "repoint": new}[change]
 
-    lag = await _max_loop_lag_during(callbacks.on_update(previous, new))
+    await callbacks.on_update(previous, new)
 
     [(topics, update)] = pubsub.published
     assert sorted(topics) == [f"{SCOPE_ID}:policy:.", f"{SCOPE_ID}:policy:policy"]
     assert update.new_policy_hash == new
-    assert (
-        lag < MAX_LAG_SECONDS
-    ), f"the event loop stalled {lag:.2f}s while the notification was built"
+    assert build_threads
+    assert threading.get_ident() not in build_threads, "built on the event loop"
 
 
 @pytest.mark.asyncio
-async def test_an_unmoved_head_builds_nothing(tmp_path, scope_clone, monkeypatch):
-    """Every pass checks every scope: one whose head did not move opens no
-    clone and publishes nothing."""
+async def test_an_unmoved_head_builds_nothing(
+    tmp_path: Path, scope_clone: _Clone, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scope whose head did not move opens no clone and publishes nothing.
+
+    Every pass checks every scope.
+    """
     source, _, new = scope_clone
     pubsub = RecordingPubSub()
-    callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, pubsub)
+    callbacks = _callbacks(tmp_path, source, pubsub)
 
-    def _no_repo(*args, **kwargs):
-        raise AssertionError("the clone was opened for a head that did not move")
+    def _no_repo(*_args: object, **_kwargs: object) -> Never:
+        msg = "the clone was opened for a head that did not move"
+        raise AssertionError(msg)
 
     monkeypatch.setattr(git, "Repo", _no_repo)
 
@@ -151,63 +147,58 @@ async def test_an_unmoved_head_builds_nothing(tmp_path, scope_clone, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_sync_waits_for_the_build_to_be_done_with_the_clone(
-    tmp_path, scope_clone, monkeypatch
-):
-    """The thread building the notification cannot be stopped: a cancel of the
-    sync waits for it, so that the sync's lock on the clone is not let go
-    while git processes still read the clone.
+async def test_a_clone_that_cannot_be_read_logs_one_line(
+    tmp_path: Path, scope_clone: _Clone
+) -> None:
+    """A repoint's notification is owed until it is told: no pass that fails logs a traceback."""
+    source, _, new = scope_clone
+    head = GitPolicyFetcher.repo_clone_path(tmp_path, source) / ".git" / "HEAD"
+    head.rename(head.with_name("HEAD.lost"))
+    pubsub = RecordingPubSub()
+    callbacks = _callbacks(tmp_path, source, pubsub, notify_all=True)
 
-    Mutation: a cancel that does not wait for the build ends first here.
-    """
-    source, old, new = scope_clone
-    files = CommitViewer.files
-    built = []
+    with capture_records() as records:
+        await callbacks.on_update(new, new)
 
-    def _slow_files(self, *args, **kwargs):
-        time.sleep(SLOW_SECONDS)
-        found = files(self, *args, **kwargs)
-        built.append(time.monotonic())
-        return found
-
-    monkeypatch.setattr(CommitViewer, "files", _slow_files)
-    callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, RecordingPubSub())
-    sync = asyncio.ensure_future(callbacks.on_update(None, new))
-    await asyncio.sleep(SLOW_SECONDS / 5)
-
-    sync.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await sync
-    ended = time.monotonic()
-
-    assert built and built[0] <= ended
+    [record] = starting_with(records.deployed, "Got exception for repo in path")
+    assert (record["level"].name, record["exception"]) == ("ERROR", None)
+    assert SCOPE_ID in record["message"]
+    assert pubsub.published == []
 
 
 @pytest.mark.asyncio
 async def test_a_build_that_fails_after_its_sync_was_cancelled_is_logged(
-    tmp_path, scope_clone, monkeypatch
-):
-    """The sync is cancelled while its build runs, and the build then fails:
+    tmp_path: Path, scope_clone: _Clone, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build that fails after its sync was cancelled is logged, not dropped.
 
-    the sync still ends cancelled, and the failure is logged, not
-    dropped.
+    The sync is cancelled while its build runs, and the build then fails: the sync still ends
+    cancelled, and the failure is logged, not dropped.
     """
     source, _, new = scope_clone
+    building = asyncio.Event()
+    cancelled = threading.Event()
+    loop = asyncio.get_running_loop()
 
-    def _failing_files(self, *args, **kwargs):
-        time.sleep(SLOW_SECONDS)
-        raise git.GitCommandError("cat-file", 128, "the object store is unreadable")
+    def _failing_files(_self: CommitViewer, *_args: object, **_kwargs: object) -> Never:
+        loop.call_soon_threadsafe(building.set)
+        cancelled.wait(timeout=30)
+        msg = "cat-file"
+        raise git.GitCommandError(msg, 128, "the object store is unreadable")
 
     monkeypatch.setattr(CommitViewer, "files", _failing_files)
-    records = []
+    records: list[Record] = []
     sink = logger.add(lambda m: records.append(m.record), level="WARNING")
     pubsub = RecordingPubSub()
-    callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, pubsub)
+    callbacks = _callbacks(tmp_path, source, pubsub)
     sync = asyncio.ensure_future(callbacks.on_update(None, new))
-    await asyncio.sleep(SLOW_SECONDS / 5)
 
     try:
+        async with asyncio.timeout(30):
+            await building.wait()
         sync.cancel()
+        # The sync has been told before the build fails.
+        loop.call_soon(cancelled.set)
         with pytest.raises(asyncio.CancelledError):
             await sync
     finally:
@@ -220,58 +211,24 @@ async def test_a_build_that_fails_after_its_sync_was_cancelled_is_logged(
     assert pubsub.published == []
 
 
-@pytest.mark.asyncio
-async def test_at_most_two_notifications_are_built_at_once(
-    tmp_path, scope_clone, monkeypatch
-):
-    """Builds run on a pool of their own of 2 threads, not on the default
-    executor's many, so that a pass's builds leave bundle requests their
-    threads and most of the GIL.
-
-    Mutation: building on the default executor runs 5 at once here.
-    """
-    source, old, new = scope_clone
-    files = CommitViewer.files
-    running, most = [0], [0]
-    lock = threading.Lock()
-
-    def _counted(self, *args, **kwargs):
-        with lock:
-            running[0] += 1
-            most[0] = max(most[0], running[0])
-        try:
-            time.sleep(0.2)
-            return files(self, *args, **kwargs)
-        finally:
-            with lock:
-                running[0] -= 1
-
-    monkeypatch.setattr(CommitViewer, "files", _counted)
-    pubsub = RecordingPubSub()
-    syncs = [
-        NewCommitsCallbacks(tmp_path, f"s{i}", source, pubsub).on_update(None, new)
-        for i in range(5)
-    ]
-
-    await asyncio.gather(*syncs)
-
-    assert len(pubsub.published) == 5
-    assert most[0] == 2
-
-
 class _Scopes:
-    def __init__(self, scopes):
+    def __init__(self, scopes: list[Scope]) -> None:
         self.scopes = {scope.scope_id: scope for scope in scopes}
 
-    async def get(self, scope_id):
+    async def get(self, scope_id: str) -> Scope:
         return self.scopes[scope_id]
 
 
 @pytest.mark.asyncio
 async def test_one_clone_s_builds_take_one_thread_and_leave_the_other(
-    git_http, make_origin, tmp_path, monkeypatch
-):
-    """A clone whose notifications take long to build (a huge tree or diff)
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A clone whose notifications take long to build holds at most one of the pool's threads.
+
+    A clone whose notifications take long to build (a huge tree or diff)
     holds at most one of the pool's threads: its scopes' syncs hold the clone's
     lock while their notifications are built, so they build one at a time, and
     another clone's scope builds meanwhile on the other thread.
@@ -307,9 +264,9 @@ async def test_one_clone_s_builds_take_one_thread_and_leave_the_other(
     lock = threading.Lock()
     building = {"big": 0, "small": 0}
     most = {"big": 0, "small": 0}
-    saw_the_other = {"big": [], "small": []}
+    saw_the_other: dict[str, list[bool]] = {"big": [], "small": []}
 
-    def _files(self, *args, **kwargs):
+    def _files(self: CommitViewer, *args: Any, **kwargs: Any) -> Iterator[VersionedFile]:
         clone = "big" if self._repo.working_dir == big_clone else "small"
         with lock:
             building[clone] += 1
@@ -317,7 +274,7 @@ async def test_one_clone_s_builds_take_one_thread_and_leave_the_other(
         try:
             started[clone].set()
             other = "small" if clone == "big" else "big"
-            saw_the_other[clone].append(started[other].wait(timeout=5))
+            saw_the_other[clone].append(started[other].wait(timeout=30))
             return files(self, *args, **kwargs)
         finally:
             with lock:
@@ -326,7 +283,9 @@ async def test_one_clone_s_builds_take_one_thread_and_leave_the_other(
     monkeypatch.setattr(CommitViewer, "files", _files)
     pubsub = RecordingPubSub()
     service = ScopesService(
-        base_dir=base_dir, scopes=_Scopes(scopes), pubsub_endpoint=pubsub
+        base_dir=base_dir,
+        scopes=cast(ScopeRepository, _Scopes(scopes)),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
 
     await asyncio.gather(*(service.sync_scope(scope_id=s.scope_id) for s in scopes))

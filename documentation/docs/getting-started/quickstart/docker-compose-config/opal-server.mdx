@@ -7,6 +7,8 @@ services:
   opal_server:
     image: permitio/opal-server:latest
     environment:
+      # Authentication off, for local use only
+      - OPAL_AUTH_DISABLED=true
       - OPAL_BROADCAST_URI=postgres://postgres:postgres@broadcast_channel:5432/postgres
       - UVICORN_NUM_WORKERS=4
       - OPAL_POLICY_REPO_URL=https://github.com/permitio/opal-example-policy-repo
@@ -46,7 +48,7 @@ This is what it looks like:
 OPAL_DATA_CONFIG_SOURCES={"config":{"entries":[{"url":"http://opal_server:7002/policy-data","topics":["policy_data"],"dst_path":"/static"}]}}
 ```
 
-We fetch the `/policy-data` route on the OPAL server and **assign it to the root data document on OPA** - `i.e: /`.
+We fetch the `/policy-data` route on the OPAL server and **write it to `/static` in OPA's data document** (`dst_path`).
 
 ### 2. Policy-code realtime updates
 

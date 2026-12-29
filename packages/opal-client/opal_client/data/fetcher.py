@@ -1,32 +1,42 @@
 import asyncio
-from typing import Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Self
 
 from opal_client.config import opal_client_config
-from opal_client.policy_store.base_policy_store_client import JsonableValue
 from opal_common.config import opal_common_config
 from opal_common.fetcher import FetchingEngine
-from opal_common.fetcher.events import FetcherConfig
-from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
-from opal_common.utils import get_authorization_header, tuple_to_dict
+from tenacity import stop_after_attempt
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from types import TracebackType
+
+    from opal_client.policy_store.base_policy_store_client import JsonableValue
+    from opal_common.fetcher.events import FetcherConfig
+    from opal_common.fetcher.fetch_targets import EntryFetchGuard
 
 
 class DataFetcher:
     """Fetches policy data from backend."""
 
-    def __init__(self, default_data_url: str = None, token: str = None):
-        """
+    def __init__(
+        self, *, entry_guard: EntryFetchGuard | None = None, one_attempt: bool = False
+    ) -> None:
+        """Creates the fetching engine, retrying as OPAL_DATA_UPDATER_CONN_RETRY says.
 
         Args:
-            default_data_url (str, optional): The URL used to fetch data if no specific url is given in a fetch request. Defaults to DEFAULT_DATA_URL.
-            token (str, optional): default auth token. Defaults to CLIENT_TOKEN.
+            entry_guard (EntryFetchGuard, optional): for a fetcher of data source
+                entries, or of the callbacks a data update message names, what
+                their requests may not reach; None checks nothing.
+            one_attempt (bool, optional): make each fetch once, and leave it to the
+                caller to log a failure: for a caller that makes the fetch again itself.
         """
-        # defaults
-        default_data_url: str = default_data_url or opal_client_config.DEFAULT_DATA_URL
-        token: str = token or opal_client_config.CLIENT_TOKEN
-
-        retry_config = opal_client_config.DATA_UPDATER_CONN_RETRY.toTenacityConfig()
+        retry_config: dict[str, Any] = (
+            {"stop": stop_after_attempt(1)}
+            if one_attempt
+            else opal_client_config.DATA_UPDATER_CONN_RETRY.toTenacityConfig()
+        )
         retry_config["reraise"] = True  # This is currently not configurable
 
         # The underlying fetching engine
@@ -35,35 +45,43 @@ class DataFetcher:
             callback_timeout=opal_common_config.FETCHING_CALLBACK_TIMEOUT,
             enqueue_timeout=opal_common_config.FETCHING_ENQUEUE_TIMEOUT,
             retry_config=retry_config,
-        )
-        self._data_url = default_data_url
-        self._token = token
-        self._auth_headers = tuple_to_dict(get_authorization_header(token))
-        self._default_fetcher_config = HttpFetcherConfig(
-            headers=self._auth_headers, is_json=True
+            entry_guard=entry_guard,
+            quiet=one_attempt,
         )
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> Self:
         await self.start()
         return self
 
-    async def __aexit__(self, exc_type, exc, tb):
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
         """Context handler to terminate internal tasks."""
         await self.stop()
 
-    async def start(self):
+    async def start(self) -> None:
+        """Starts the fetching engine's workers."""
         self._engine.start_workers()
 
-    async def stop(self):
+    async def stop(self) -> None:
         """Release internal tasks and resources."""
         await self._engine.terminate_workers()
 
     async def handle_url(
-        self, url: str, config: dict, data: Optional[JsonableValue]
-    ) -> Optional[JsonableValue]:
+        self,
+        url: str | None,
+        config: FetcherConfig | dict[str, Any] | None,
+        data: JsonableValue | None,
+    ) -> JsonableValue | None:
         """Helper function wrapping self._engine.handle_url."""
         if data is not None:
-            logger.info("Data provided inline for url: {url}", url=redact_url(url))
+            logger.info(
+                "Data provided inline for url: {url}",
+                url=None if url is None else redact_url(url),
+            )
             return data
 
         if url is None:
@@ -71,33 +89,25 @@ class DataFetcher:
             return None
 
         logger.info("Fetching data from url: {url}", url=redact_url(url))
-        try:
-            # ask the engine to get our data
-            response = await self._engine.handle_url(url, config=config)
-            return response
-        except asyncio.TimeoutError as e:
-            logger.exception("Timeout while fetching url: {url}", url=redact_url(url))
-            raise
+        # ask the engine to get our data
+        return await self._engine.handle_url(url, config=config)
 
     async def handle_urls(
-        self, urls: List[Tuple[str, FetcherConfig, Optional[JsonableValue]]] = None
-    ) -> List[Tuple[str, FetcherConfig, Any]]:
-        """Fetch data for each given url with the (optional) fetching
-        configuration; return the resulting data mapped to each URL.
+        self, urls: Sequence[tuple[str, FetcherConfig, JsonableValue | None]]
+    ) -> list[tuple[str, FetcherConfig, Any]]:
+        """Fetch data for each given url with the (optional) fetching configuration.
+
+        Returns the resulting data mapped to each URL.
 
         Args:
-            urls (List[Tuple[str, FetcherConfig]], optional): Urls (and fetching configuration) to fetch from.
-            Defaults to None - init data_url with HttpFetcherConfig (loaded with the provided auth token).
+            urls (List[Tuple[str, FetcherConfig, Optional[JsonableValue]]]): Urls
+                (with their fetching configuration and any inline data) to fetch.
 
         Returns:
             List[Tuple[str,FetcherConfig, Any]]: urls mapped to their resulting fetched data
         """
-
         # tasks
         tasks = []
-        # if no url provided - default to the builtin route
-        if urls is None:
-            urls = [(self._data_url, self._default_fetcher_config, None)]
         # create a task for each url
         for url, config, data in urls:
             tasks.append(self.handle_url(url, config, data))
@@ -105,11 +115,8 @@ class DataFetcher:
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         # Map results with their matching urls and config
-        results_with_url_and_config = [
+        return [
             (url, config, result)
-            for (url, config, data), result in zip(urls, results)
-            if result is not None  # FIXME ignores None results
+            for (url, config, data), result in zip(urls, results, strict=False)
+            if result is not None  # a None result (no data and no url) is left out
         ]
-
-        # return results
-        return results_with_url_and_config

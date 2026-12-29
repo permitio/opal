@@ -14,15 +14,13 @@ While OPAL provides a lightweight websocket pub/sub for OPAL-clients, the multip
 
 #### Broadcaster module
 
-Support for multiple backbone is provided by the [Python Broadcaster package](https://pypi.org/project/broadcaster/).
-To use it with Kafka we need to install the `broadcaster[kafka]` module - with:
-`pip install broadcaster[kafka]`
-
-Starting with OPAL 0.1.21, it is no longer needed to install the `broadcaster[kafka]` package - it already comes installed with OPAL.
+Support for multiple backbones is provided by Permit's port of the [Python Broadcaster package](https://pypi.org/project/permit-broadcaster/).
+opal-server installs it with its Kafka backend (`permit-broadcaster[postgres,kafka]`), and so do the
+official images: there is nothing more to install.
 
 ## Running with Kafka
 
-When you run the OPAL-server you can choose which backend it should use with the `OPAL_BROADCAST_URI` option default is Postgres but running with Kafka is as simple as `OPAL_BROADCAST_URI=kafka://kafka-host-name:9092`
+When you run the OPAL-server you can choose which backend it should use with the `OPAL_BROADCAST_URI` option. It has no default: without it the server runs no backbone, which suits one server with one worker. Running with Kafka is as simple as `OPAL_BROADCAST_URI=kafka://kafka-host-name:9092`
 notice the "kafka://" prefix, that's how we tell OPAL-server to use Kafka.
 
 #### Running Kafka with Advanced config
@@ -84,7 +82,7 @@ OPAL-server has a specific Schema for backbone events - [BroadcastNotification](
 - 'notifier_id': A random UUID identifying the source of the message (e.g. the OPAL-server sending it)- you can just make up one.
 
 - data the event content of type [DataUpdate](https://github.com/permitio/opal/blob/
-  8e1e63d585999902b9882633369cba5dcfe7ad3f/opal_common/schemas/data.py#L80) - 'id': UUID for the event itself (random / can be null) - 'reason': A human readable reason for the event (optional) - 'entires': a list of [DataSourceEntry](https://github.com/permitio/opal/blob/8e1e63d585999902b9882633369cba5dcfe7ad3f/opal_common/schemas/data.py#L9) - 'url': the url the clients should connect to in-order to get the data - 'config': the configuration for the data fetcher source (any object, optional) - 'topics': A list of OPAL topics to which the message is to be sent (for clients). - 'dst_path': [The path in OPA](https://www.openpolicyagent.org/docs/latest/rest-api/#data-api) to which the data should be saved. - 'save_method': The HTTP method to use when saving the data in OPA (PUT/ PATCH)
+  8e1e63d585999902b9882633369cba5dcfe7ad3f/opal_common/schemas/data.py#L80) - 'id': UUID for the event itself (random / can be null) - 'reason': A human readable reason for the event (optional) - 'entries': a list of [DataSourceEntry](https://github.com/permitio/opal/blob/8e1e63d585999902b9882633369cba5dcfe7ad3f/opal_common/schemas/data.py#L9) - 'url': the url the clients should connect to in-order to get the data - 'config': the configuration for the data fetcher source (any object, optional) - 'topics': A list of OPAL topics to which the message is to be sent (for clients). - 'dst_path': [The path in OPA](https://www.openpolicyagent.org/docs/latest/rest-api/#data-api) to which the data should be saved. - 'save_method': The HTTP method to use when saving the data in OPA (PUT/ PATCH)
 
       - 'callback': an [UpdateCallback](https://github.com/permitio/opal/blob/8e1e63d585999902b9882633369cba5dcfe7ad3f/opal_common/schemas/data.py#L71) - Configuration for how to notify other services on the status of Update
 

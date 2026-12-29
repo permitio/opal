@@ -24,19 +24,19 @@ import json
 import sys
 from pathlib import Path
 
+import pydantic
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from provider_shapes import run_all  # noqa: E402
+from provider_shapes import run_all  # ty: ignore[import-not-found]  # on the sys.path set above
 
 EXIT_PASS, EXIT_FAIL, EXIT_INVALID = 0, 1, 2
 
 
 def _version() -> str:
-    import pydantic
-
     return str(pydantic.VERSION)
 
 
-def cmd_run(args) -> int:
+def cmd_run(args: argparse.Namespace) -> int:
     results = run_all()
     record = {"pydantic": _version(), "shapes": results}
     if args.out:
@@ -46,18 +46,16 @@ def cmd_run(args) -> int:
     print(f"\nprovider shapes under pydantic {_version()}")
     for name in sorted(results):
         r = results[name]
-        detail = r.get("error") or ", ".join(
-            f"{k}={v}" for k, v in r.items() if k not in {"status"}
-        )
+        detail = r.get("error") or ", ".join(f"{k}={v}" for k, v in r.items() if k != "status")
         print(f"  {r['status']:7} {name:34} {detail}")
     return EXIT_PASS
 
 
-def cmd_compare(args) -> int:
+def cmd_compare(args: argparse.Namespace) -> int:
     try:
         a = json.loads(Path(args.compare[0]).read_text())
         b = json.loads(Path(args.compare[1]).read_text())
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(f"INVALID: cannot read inputs: {exc}", file=sys.stderr)
         return EXIT_INVALID
 

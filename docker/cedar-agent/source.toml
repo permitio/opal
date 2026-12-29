@@ -1,0 +1,9 @@
+# The cedar-agent release that docker/Dockerfile copies the binary of permitio/opal-client-cedar
+# from. The binary has no crate list inside it, so the image scanners cannot see its Rust crates;
+# .github/scripts/image_gate.py and security-scan.sh scan the Cargo.lock it was built from, which
+# they fetch from raw.githubusercontent.com at this commit. Change both lines with the tag in
+# docker/Dockerfile. To find the tag's commit, run
+#   git ls-remote https://github.com/permitio/cedar-agent 'refs/tags/<tag>*'
+# and take the line of refs/tags/<tag>^{} if there is one (an annotated tag), else of the tag.
+tag = "0.2.2"
+commit = "e78572fdc44e6bea71dae193a5515b683b688208"

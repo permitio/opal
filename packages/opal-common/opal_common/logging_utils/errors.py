@@ -1,5 +1,6 @@
 from opal_common.http_utils import redact_sensitive_text
 from pydantic import ValidationError
+from tenacity import RetryError
 
 
 def describe_validation_error(err: ValidationError) -> str:
@@ -19,13 +20,28 @@ def describe_validation_error(err: ValidationError) -> str:
     """
     locations = "; ".join(
         f"{'.'.join(str(part) for part in error['loc']) or '<root>'} ({error['type']})"
-        for error in err.errors(
-            include_url=False, include_context=False, include_input=False
-        )
+        for error in err.errors(include_url=False, include_context=False, include_input=False)
     )
     count = err.error_count()
     noun = "error" if count == 1 else "errors"
     return f"{count} validation {noun} for {err.title}: {locations}"
+
+
+def root_error(err: BaseException) -> BaseException:
+    """The error a ``RetryError`` stands for: that of its last attempt.
+
+    A ``RetryError`` says only that the retries are over. Any other error, and a
+    ``RetryError`` whose last attempt returned instead of raising, is returned as is.
+
+    Args:
+        err: The exception to unwrap.
+
+    Returns:
+        The last attempt's exception, unwrapped again while it is a ``RetryError``.
+    """
+    while isinstance(err, RetryError) and (cause := err.last_attempt.exception()) is not None:
+        err = cause
+    return err
 
 
 def describe_error(err: BaseException, url: str = "") -> str:
@@ -37,6 +53,9 @@ def describe_error(err: BaseException, url: str = "") -> str:
     ``str()`` of those omits the headers; any URL credentials, sensitive query
     params or auth header values left in the message are masked too.
 
+    A ``RetryError``, which says only that the retries are over, is rendered as
+    the error of the last attempt.
+
     Args:
         err: The exception to describe.
         url: A URL the message may quote (e.g. the one being fetched), redacted
@@ -46,6 +65,7 @@ def describe_error(err: BaseException, url: str = "") -> str:
         ``"<ExceptionType>: <redacted message>"``, or just the type name when the
         exception has no message (e.g. a ``TimeoutError``).
     """
+    err = root_error(err)
     if isinstance(err, ValidationError):
         message = describe_validation_error(err)
     else:

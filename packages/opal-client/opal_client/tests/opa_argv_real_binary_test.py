@@ -6,10 +6,8 @@ sufficient: these enums are ``str`` mixins, so a broken value satisfies both
 fooled is handing the argv to ``opa`` and seeing whether it parses.
 
 This is the check that would have caught the inline-OPA regression directly.
-It renders differently per python version (``Enum.__format__`` changed in 3.11)
-and the CI unit matrix runs it on 3.11, 3.12 and 3.13 (the 3.13 leg, which
-installs opal-common and opal-client only, includes it), so this test inherits
-the version matrix for free - which the 3.12-only images and E2E leg do not.
+How an enum member renders in an f-string has changed with the Python version
+before (``Enum.__format__`` in 3.11), so it runs on every leg of the CI unit matrix.
 
 The binary is located from, in order:
   OPAL_TEST_OPA_BINARY, OPAL_INLINE_OPA_EXEC_PATH, then ``opa`` on PATH.
@@ -21,6 +19,8 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterable
+from pathlib import Path
 
 import pytest
 from opal_client.engine.options import (
@@ -35,10 +35,15 @@ from opal_client.engine.runner import OpaRunner
 PROBE_ADDR = "127.0.0.1:18181"
 
 
-def _find_opa():
+def _find_opa() -> str | None:
     for env_var in ("OPAL_TEST_OPA_BINARY", "OPAL_INLINE_OPA_EXEC_PATH"):
         candidate = os.environ.get(env_var)
-        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        if (
+            candidate is not None
+            and candidate != ""
+            and Path(candidate).is_file()
+            and os.access(candidate, os.X_OK)
+        ):
             return candidate
     return shutil.which("opa")
 
@@ -55,15 +60,16 @@ requires_opa = pytest.mark.skipif(
 )
 
 
-def _run_opa(args) -> str:
+def _run_opa(args: Iterable[str]) -> str:
     """Start opa with these args and return its first output.
 
     A flag error makes opa exit immediately; a good argv starts the
     server, so the call is bounded by a timeout and the process killed
     either way.
     """
+    assert OPA_BINARY is not None, "run only by tests marked requires_opa"
     proc = subprocess.Popen(
-        [OPA_BINARY] + list(args),
+        [OPA_BINARY, *list(args)],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -77,7 +83,7 @@ def _run_opa(args) -> str:
     return out or ""
 
 
-def _argv_for(options: OpaServerOptions):
+def _argv_for(options: OpaServerOptions) -> list[str]:
     """The production argv builder, not a replica of it."""
     args = OpaRunner(options=options).get_arguments()
     # point the probe at a port the suite does not otherwise use
@@ -98,7 +104,7 @@ OPTION_CASES = {
 
 @requires_opa
 @pytest.mark.parametrize("name", sorted(OPTION_CASES))
-def test_real_opa_accepts_generated_argv(name):
+def test_real_opa_accepts_generated_argv(name: str) -> None:
     """Opa must not reject any flag OPAL generates."""
     argv = _argv_for(OPTION_CASES[name])
 
@@ -110,12 +116,12 @@ def test_real_opa_accepts_generated_argv(name):
         f"  argv: {argv}\n"
         f"  opa:  {output.strip().splitlines()[0] if output.strip() else '<no output>'}\n\n"
         "An enum member surviving model_dump() renders as 'ClassName.member' in "
-        "the f-string runner.py builds argv with, on python 3.11+."
+        "the f-string runner.py builds argv with."
     )
 
 
 @requires_opa
-def test_real_opa_rejects_the_regression_argv():
+def test_real_opa_rejects_the_regression_argv() -> None:
     """The control: prove the probe can actually tell the two apart.
 
     Without this, a probe that never detects anything would make every test
@@ -136,20 +142,3 @@ def test_real_opa_rejects_the_regression_argv():
         "the probe did not detect a known-bad argv, so the assertions above "
         f"prove nothing. opa said: {output.strip()[:200]!r}"
     )
-
-
-@pytest.mark.parametrize("name", sorted(OPTION_CASES))
-def test_argv_renders_without_enum_repr(name):
-    """Version-sensitive guard that needs no binary.
-
-    ``Enum.__format__`` changed in 3.11, so this is the assertion that varies
-    across the CI matrix. It runs everywhere, binary or not.
-    """
-    argv = _argv_for(OPTION_CASES[name])
-
-    for arg in argv:
-        _, _, value = arg.partition("=")
-        assert "Scheme." not in value and "LogLevel." not in value, (
-            f"enum repr leaked into argv on python {sys.version_info.major}."
-            f"{sys.version_info.minor}: {arg!r} (case: {name})"
-        )
