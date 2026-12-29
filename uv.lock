@@ -13,7 +13,7 @@ exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for 
 exclude-newer-span = "P7D"
 
 [options.exclude-newer-package]
-fastapi-websocket-pubsub = "2026-12-24T22:15:00Z"
+fastapi-websocket-pubsub = "2026-12-29T01:15:00Z"
 fastapi-websocket-rpc = "2026-12-24T21:30:00Z"
 permit-broadcaster = "2026-12-24T21:50:00Z"
 
@@ -734,7 +734,7 @@ wheels = [
 
 [[package]]
 name = "fastapi-websocket-pubsub"
-version = "2.0.0"
+version = "2.0.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastapi" },
@@ -744,9 +744,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c1/88/d6623704e3838aa97360cd22b3957545b5f8813e00d20351a9bb58d61ff0/fastapi_websocket_pubsub-2.0.0.tar.gz", hash = "sha256:31aa9140080517bb5e5301d971f6dc249633c9941ba99da458bcee8786a81759", size = 47406, upload-time = "2026-12-24T22:14:30.607Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/94/82/fe67a76abe374d3731e28a7b096d4200c772a7aedf60b2ae0cef04acadfb/fastapi_websocket_pubsub-2.0.1.tar.gz", hash = "sha256:ac4c40846d0702b15a077c8251c5676e234a4df2aad0b109c644b85aa242b25b", size = 47745, upload-time = "2026-12-29T01:14:14.621Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/da/81/757ca018ad71ab8ff6b3508082ceee5e4b41350cd5638138a1442a2b3828/fastapi_websocket_pubsub-2.0.0-py3-none-any.whl", hash = "sha256:a92da7a8c0d8c0f324c9ee34f5bb805e02c0fd3f55893404292b0e8d0827e876", size = 47838, upload-time = "2026-12-24T22:14:29.427Z" },
+    { url = "https://files.pythonhosted.org/packages/33/e8/503b1101a30fb73f54a62fe2c9693ea6ccb085b41ddf5d2f0b774fea899a/fastapi_websocket_pubsub-2.0.1-py3-none-any.whl", hash = "sha256:b50e28416413a55c6ff491d0bff5c718f8eb0e2c616a21dcd46f1a28e5ed0ca0", size = 48100, upload-time = "2026-12-29T01:14:13.357Z" },
 ]
 
 [package.optional-dependencies]
@@ -1304,7 +1304,7 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.14.4,<4" },
     { name = "anyio", specifier = ">=4.14.2" },
     { name = "fastapi", specifier = ">=0.163.2,<1" },
-    { name = "fastapi-websocket-pubsub", extras = ["postgres", "kafka"], specifier = ">=2.0.0,<2.1" },
+    { name = "fastapi-websocket-pubsub", extras = ["postgres", "kafka"], specifier = ">=2.0.1,<2.1" },
     { name = "fastapi-websocket-rpc", specifier = ">=0.2.0,<0.3" },
     { name = "gunicorn", specifier = ">=23.0.0" },
     { name = "idna", specifier = ">=3.15,<4" },
@@ -1365,7 +1365,7 @@ requires-dist = [
     { name = "ddtrace", specifier = ">=4.15.6,<5" },
     { name = "dnspython", specifier = ">=2.9.2" },
     { name = "fastapi", specifier = ">=0.163.2,<1" },
-    { name = "fastapi-websocket-pubsub", extras = ["postgres", "kafka"], specifier = ">=2.0.0,<2.1" },
+    { name = "fastapi-websocket-pubsub", extras = ["postgres", "kafka"], specifier = ">=2.0.1,<2.1" },
     { name = "fastapi-websocket-rpc", specifier = ">=0.2.0,<0.3" },
     { name = "gitpython", specifier = ">=3.2.1,<4" },
     { name = "gunicorn", specifier = ">=23.0.0" },
@@ -1520,7 +1520,7 @@ requires-dist = [
     { name = "asgiref", specifier = ">=3.5.2,<4" },
     { name = "click", specifier = ">=8.4.0,<9" },
     { name = "fastapi", specifier = ">=0.163.2,<1" },
-    { name = "fastapi-websocket-pubsub", extras = ["postgres", "kafka"], specifier = ">=2.0.0,<2.1" },
+    { name = "fastapi-websocket-pubsub", extras = ["postgres", "kafka"], specifier = ">=2.0.1,<2.1" },
     { name = "fastapi-websocket-rpc", specifier = ">=0.2.0,<0.3" },
     { name = "gitpython", specifier = ">=3.2.1,<4" },
     { name = "gunicorn", specifier = ">=23.0.0" },

@@ -18,9 +18,10 @@ package = false
 required-version = ">=0.13.4"
 # Only releases at least 7 days old resolve, for the lock and for every `uv` command here.
 exclude-newer = "7 days"
-# The WebSocket libraries OPAL maintains, released on 2026-12-24 for OPAL 0.10.1. Remove these
-# once they are 7 days old, after 2026-12-31T22:15Z (from 2027-01-01), and run `uv lock`.
-exclude-newer-package = { fastapi-websocket-pubsub = "2026-12-24T22:15:00Z", fastapi-websocket-rpc = "2026-12-24T21:30:00Z", permit-broadcaster = "2026-12-24T21:50:00Z" }
+# The WebSocket libraries OPAL maintains, released on 2026-12-24 and 2026-12-29 for OPAL 0.10.1.
+# Remove these once all are 7 days old, after 2027-01-05T01:15Z (from 2027-01-06), and run
+# `uv lock`.
+exclude-newer-package = { fastapi-websocket-pubsub = "2026-12-29T01:15:00Z", fastapi-websocket-rpc = "2026-12-24T21:30:00Z", permit-broadcaster = "2026-12-24T21:50:00Z" }
 
 [tool.uv.workspace]
 members = ["packages/opal-common", "packages/opal-client", "packages/opal-server"]

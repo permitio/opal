@@ -6,10 +6,13 @@ instead of answering it, or one that falls behind with 1013. The pub/sub library
 random time of up to a second, twice as long after each refusal that follows, 30 seconds at most.
 A connection that lasted a minute starts that again, and one that lasted and was closed with
 another code (as the server's resync after a backbone gap does, with 1012) has the client connect
-again at once. Each close is one WARNING with its code and reason. A stop ends the wait.
+again at once. The attempts that failed while the server was away no longer count once it accepted
+the client's topics, unless it then refuses the client. Each close is one WARNING with its code
+and reason. A stop ends the wait.
 """
 
 import asyncio
+import http
 import json
 import logging
 from collections.abc import AsyncGenerator
@@ -22,6 +25,7 @@ from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.tests.loop_clock import LoopClock
 from websockets.asyncio.server import ServerConnection, serve
+from websockets.http11 import Request, Response
 
 #: How long a test waits for what must come before it fails.
 STUCK = 30
@@ -35,17 +39,27 @@ class ClosingServer:
     """Answers each subscribe, then closes the connection with the next of ``closes``.
 
     With ``answers_subscribe=False`` it closes instead of answering. Once ``closes`` are used
-    up, it keeps the connections it gets.
+    up, it keeps the connections it gets. The first ``away_for`` attempts to connect get a 503,
+    as from a proxy whose server is away.
     """
 
-    def __init__(self, *closes: tuple[int, str], answers_subscribe: bool = True) -> None:
+    def __init__(
+        self, *closes: tuple[int, str], answers_subscribe: bool = True, away_for: int = 0
+    ) -> None:
         self._closes = list(closes)
         self._answers_subscribe = answers_subscribe
+        self._away_for = away_for
         # when each connection came, on the event loop's clock
         self.connections: list[float] = []
         self.subscribed = asyncio.Event()
         self.may_close = asyncio.Event()
         self.may_close.set()
+
+    def refuse_while_away(self, peer: ServerConnection, _request: Request) -> Response | None:
+        if self._away_for == 0:
+            return None
+        self._away_for -= 1
+        return peer.respond(http.HTTPStatus.SERVICE_UNAVAILABLE, "")
 
     async def serve(self, peer: ServerConnection) -> None:
         self.connections.append(asyncio.get_running_loop().time())
@@ -66,7 +80,9 @@ class ClosingServer:
 @asynccontextmanager
 async def _listening(server: ClosingServer) -> AsyncGenerator[str]:
     """The URL of ``server``."""
-    async with serve(server.serve, "127.0.0.1", 0) as listening:
+    async with serve(
+        server.serve, "127.0.0.1", 0, process_request=server.refuse_while_away
+    ) as listening:
         yield f"ws://127.0.0.1:{listening.sockets[0].getsockname()[1]}/ws"
 
 
@@ -192,6 +208,35 @@ async def test_a_connection_that_lasted_and_closed_otherwise_comes_back_at_once(
         await _connected_times(server, 2)
 
     assert _waits(library_logs)[0] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "wait_after_the_close"),
+    [
+        pytest.param(1012, 1, id="the-resync-forgets-the-outage"),
+        pytest.param(1008, 8, id="a-refusal-does-not"),
+    ],
+)
+async def test_a_close_soon_after_an_outage(
+    monkeypatch: pytest.MonkeyPatch,
+    library_logs: pytest.LogCaptureFixture,
+    code: int,
+    wait_after_the_close: int,
+) -> None:
+    """The server is away for three attempts, then takes the client's topics and closes."""
+    _draw(monkeypatch)
+    waits = [1, 2, 4, wait_after_the_close]
+    server = ClosingServer((code, ""), away_for=3)
+    clock = LoopClock()
+
+    async with _connected_to(server):
+        for ended, wait in enumerate(waits, start=1):
+            await _waited_times(library_logs, ended)
+            clock.advance(wait)
+        await _connected_times(server, 2)
+
+    assert _waits(library_logs)[: len(waits)] == waits
 
 
 @pytest.mark.asyncio

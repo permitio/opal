@@ -144,14 +144,16 @@ What changes:
   before it connects again: a random time of up to a second, twice as long after each failure
   that follows, at most 30 seconds after a refusal (a 1008 or 1013) and 120 seconds after
   another failure. A failure is a refusal, a failed attempt to connect, or the close of a
-  connection that lasted less than a minute: the client keeps counting across such connections,
-  where 0.10.0 counted again from each connection and reconnected at once after a close that was
-  no refusal. So a server that keeps closing connections soon after they open is tried again
-  after up to 120 seconds. Failed attempts while the server is away count too: a client
-  whose next connection the server closes within a minute, as its resync does, waits up to 120
-  seconds before it connects again. Meanwhile it serves the policy and data it has, and it
-  fetches both again once it is connected. A connection that lasted a minute starts the count
-  again, and after its close the client reconnects at once, unless the server refused it.
+  connection that lasted less than a minute. Once the server has accepted the client's topics,
+  the attempts that failed before that no longer count, unless the server then refuses the
+  client. So when a client comes back after an outage and the server soon closes its connection,
+  as its resync does, the client connects again after up to a second. The closes of such short
+  connections do add up, where 0.10.0 counted again from each connection and reconnected at once
+  after a close that was no refusal: a server that keeps closing connections soon after they
+  open is tried again after up to 120 seconds. Meanwhile the client serves the policy and data
+  it has, and it fetches both again once it is connected. A connection that lasted a minute
+  starts the count again, and after its close the client reconnects at once, unless the server
+  refused it.
 - **A server URL that is not valid stops opal-client.** Such a URL, for example from
   `OPAL_SERVER_URL=opal-server:7002` without `http://`, cannot start to work, and 0.10.0 tried it
   again and again. The client now logs `The URL of the OPAL server is not valid` (ERROR) with the
@@ -359,7 +361,7 @@ time.
 
 #### Dependencies
 
-- **The pub/sub libraries.** All three packages require fastapi-websocket-pubsub 2.0 or later,
+- **The pub/sub libraries.** All three packages require fastapi-websocket-pubsub 2.0.1 or later,
   below 2.1, and fastapi-websocket-rpc 0.2 or later, below 0.3, where 0.10.0 took 1.0.1 and 0.1.29;
   opal-server pins permit-broadcaster 0.3.0, where 0.10.0 pinned 0.2.7. A backend you install
   beside it, such as Apache Pulsar's, must be of that version: see
