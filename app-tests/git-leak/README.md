@@ -161,7 +161,9 @@ Docker + docker compose v2, plus uv and host Python 3.14, with the git-leak grou
   hung fetch against the `blackhole` sidecar stops at 10 s.
   `OPAL_SCOPES_GIT_CLONE_TIMEOUT` is unset, so a hung clone stops at 5 x 10 =
   50 s (code default: 5 x 120 = 600 s); it gives its git slot back after 10 s.
-  Either then gets `OPAL_SCOPES_GIT_CLI_KILL_GRACE` (5 s) to exit. The code
+  Either then gets `OPAL_SCOPES_GIT_CLI_KILL_GRACE` (5 s) to exit.
+  `OPAL_SCOPES_GIT_FIRST_TRY_SHARE` is `0` (code default: `0.25`), so git runs
+  once per op and those are the times a hung one ends at. The code
   defaults exceed this bed's serve windows, so offline-repo/timeout gates need
   the short timeouts to observe a healthy scope recover within their deadlines.
 - `OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES` is `true` (code default: `false`):

@@ -115,6 +115,7 @@ opal_server.config:OpalServerConfig.SCOPES_GIT_CLONE_PER_CREDENTIALS attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_CLONE_TIMEOUT attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_FETCH_PRUNE attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_FETCH_TIMEOUT attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_FIRST_TRY_SHARE attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_HOST_SHARE attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_MAX_CLONE_BYTES attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_MAX_TOTAL_CLONE_BYTES attribute
@@ -223,6 +224,7 @@ opal_server.git_cli:clones_total function (clones_dir, *, again=...)
 opal_server.git_cli:close_leftover_lock_fds function ()
 opal_server.git_cli:drop_clone_lock function (fd)
 opal_server.git_cli:filesystem_bytes function (path)
+opal_server.git_cli:first_try_seconds function (timeout)
 opal_server.git_cli:floor_off function ()
 opal_server.git_cli:free_bytes function (path)
 opal_server.git_cli:git_dir_bytes function (git_dir)

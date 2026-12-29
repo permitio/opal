@@ -35,6 +35,7 @@ from opal_server.git_cli import (
     cli_clone,
     cli_fetch,
     first_try_seconds,
+    validate_git_cli_settings,
 )
 from opal_server.git_fetcher import (
     GitPolicyFetcher,
@@ -79,6 +80,16 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
 def log() -> Iterator[CapturedRecords]:
     with capture_records() as captured:
         yield captured
+
+
+def _info(log: CapturedRecords, kind: str) -> list[str]:
+    """What a deployed server logs at INFO of the first and the second try of an op."""
+    lines = starting_with(log.deployed, f"git {kind} ")
+    return [
+        r["message"]
+        for r in lines
+        if r["level"].name == "INFO" and (" first try" in r["message"] or "over" in r["message"])
+    ]
 
 
 async def _until(predicate: Callable[[], object], seconds: float = 30.0) -> None:
@@ -200,7 +211,9 @@ async def test_a_git_past_its_first_try_starts_over_as_the_same_op(
     await asyncio.sleep(0.05)
     assert not op.task.done()
     clock.advance(60)
-    with pytest.raises(GitCliTimeoutError, match=f"exceeded {_TIMEOUT}s"):
+    with pytest.raises(
+        GitCliTimeoutError, match=f"exceeded {_TIMEOUT}s, after a first try of {_FIRST_TRY:g}s"
+    ):
         await op.end()
 
     assert op.started == 2
@@ -208,14 +221,15 @@ async def test_a_git_past_its_first_try_starts_over_as_the_same_op(
     assert not op.locked()
     assert op.beside() == []
     assert [tags for metric, tags in emitted if metric == _STARTED_OVER] == [{"op": kind}]
-    lines = [r for r in starting_with(log.deployed, f"git {kind}") if "first try" in r["message"]]
-    assert [r["level"].name for r in lines] == ["WARNING"]
+    [line] = _info(log, kind)
+    assert f" was not done after {_FIRST_TRY:g}s, its first try: stopped, " in line
+    assert line.endswith(f"starting over on a new connection, with {_TIMEOUT:g}s")
 
 
 @pytest.mark.asyncio
 @_KINDS
 async def test_a_new_connection_that_answers_ends_the_op_as_a_success(
-    kind: str, start: _Start, remote: _Remote
+    kind: str, start: _Start, remote: _Remote, log: CapturedRecords
 ) -> None:
     clock = LoopClock()
     op = start(kind)
@@ -227,6 +241,7 @@ async def test_a_new_connection_that_answers_ends_the_op_as_a_success(
     assert op.gone == [True]
     assert op.started == 2
     assert remote_refs(op.path)[_MASTER] == remote.head
+    assert _info(log, kind)[-1].endswith("s after it started over")
     assert not op.locked()
     assert op.beside() == []
 
@@ -246,11 +261,10 @@ async def test_a_git_done_within_its_first_try_runs_once(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("share", [0.0, -1.0, 1.0, 2.0])
-async def test_a_share_that_leaves_no_second_try_gives_git_the_whole_timeout_once(
-    share: float, start: _Start, remote: _Remote, monkeypatch: pytest.MonkeyPatch
+async def test_a_share_of_0_gives_git_the_whole_timeout_once(
+    start: _Start, remote: _Remote, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FIRST_TRY_SHARE", share)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FIRST_TRY_SHARE", 0.0)
     clock = LoopClock()
     op = start("fetch")
     await remote.stalled()
@@ -360,6 +374,26 @@ async def test_no_other_git_starts_beside_one_that_outlives_its_stop(
 
 
 @pytest.mark.asyncio
+@_KINDS
+async def test_no_other_git_starts_over_what_the_first_one_left(
+    kind: str, start: _Start, remote: _Remote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What git left could not be removed: the op ends, for the next one to clean up."""
+    clock = LoopClock()
+    op = start(kind)
+    await remote.stalled()
+    monkeypatch.setattr(git_cli, "remove_tree", lambda _path: False)
+    monkeypatch.setattr(git_cli, "remove_kill_leftovers", lambda _path: False)
+    clock.advance(_FIRST_TRY)
+    with pytest.raises(GitCliTimeoutError, match=f"exceeded {_FIRST_TRY}s$"):
+        await op.end()
+
+    assert op.started == 1
+    assert op.gone == [False]
+    assert not op.locked()
+
+
+@pytest.mark.asyncio
 async def test_a_clone_whose_new_directory_cannot_be_made_again_ends_its_op(
     start: _Start, remote: _Remote, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -418,7 +452,7 @@ async def test_a_sync_whose_fetch_started_over_is_neither_a_failure_nor_a_hang(
 
 
 @pytest.mark.asyncio
-async def test_an_op_counts_as_stuck_from_its_last_start(
+async def test_an_op_in_its_second_try_counts_as_stuck_only_past_the_bound_of_both(
     remote: _Remote, git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     clone = tmp_path / "clones" / "src"
@@ -443,8 +477,10 @@ async def test_an_op_counts_as_stuck_from_its_last_start(
     clock.advance(_FIRST_TRY)
     await remote.stalled()
 
-    assert cli_ops_past_bound(now=first + cli_op_bound(_TIMEOUT)) == 0
-    assert cli_ops_past_bound(now=time.monotonic() + cli_op_bound(_TIMEOUT) + 1) == 1
+    both = cli_op_bound(_TIMEOUT)
+    one = _TIMEOUT + (both - _FIRST_TRY - _TIMEOUT) / 2
+    assert cli_ops_past_bound(now=first + one) == 0
+    assert cli_ops_past_bound(now=first + both) == 1
     op.cancel()
     with pytest.raises(asyncio.CancelledError):
         await op
@@ -457,8 +493,6 @@ async def test_an_op_counts_as_stuck_from_its_last_start(
         (120.0, 0.25, 30.0),
         (600.0, 0.25, 150.0),
         (120.0, 0.0, None),
-        (120.0, 1.0, None),
-        (120.0, math.nan, None),
         (0.0, 0.25, None),
         (-1.0, 0.25, None),
         (math.inf, 0.25, None),
@@ -469,6 +503,25 @@ def test_the_first_try_is_a_share_of_a_timeout_that_is_a_limit(
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FIRST_TRY_SHARE", share)
     assert first_try_seconds(timeout) == seconds
+
+
+@pytest.mark.parametrize("share", [-0.1, 1.0, 2.0, math.nan, math.inf])
+def test_the_server_does_not_start_with_a_share_that_is_none(
+    share: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(opal_server_config, "SCOPES", True)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FIRST_TRY_SHARE", share)
+    with pytest.raises(ValueError, match="SCOPES_GIT_FIRST_TRY_SHARE"):
+        validate_git_cli_settings()
+
+
+@pytest.mark.parametrize("share", [0.0, 0.25, 0.99])
+def test_the_server_starts_with_a_share_below_1(
+    share: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(opal_server_config, "SCOPES", True)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FIRST_TRY_SHARE", share)
+    validate_git_cli_settings()
 
 
 def test_an_op_may_live_for_both_its_tries_and_both_their_stops(

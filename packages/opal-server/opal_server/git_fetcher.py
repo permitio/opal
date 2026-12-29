@@ -1519,7 +1519,7 @@ class HostReserveSemaphore:
 # the semaphore is minted per running loop (WeakKeyDictionary: a dead loop's
 # entry vanishes with it), and the hosts it has seen are the loop's, which is
 # its worker process's. A fetch holds its slot until it returns, git's stop
-# past its timeout included; a clone until it returns or has run
+# past its timeout included, and both its tries; a clone until it returns or has run
 # SCOPES_GIT_FETCH_TIMEOUT (run_git_cli_op's slot_timeout); a repack until its
 # timeout, its thread lingering after. What runs on past its slot holds none,
 # and still counts toward SCOPES_GIT_MAX_ZOMBIES.
@@ -2127,10 +2127,11 @@ class _HungOpMarker:
 # How far past the point where a git command-line op should have stopped git
 # (its timeout, SCOPES_GIT_CLI_KILL_GRACE and git_cli.KILL_WAIT_SECONDS) the
 # op may still be awaited before cli_ops_past_bound counts it: its clean-up.
+# The stop and clean-up of its first try, when it has one, get as long.
 _CLI_OP_BOUND_SLACK_SECONDS = 30.0
 # Each git command-line op this process awaits that has a timeout -> the
 # monotonic time past which it counts as stuck (see cli_ops_past_bound): its
-# bound from its start, then from git's start once git started.
+# bound from its start, then from git's first start once git started.
 _cli_ops_awaited: dict[int, float] = {}
 _cli_op_tokens = itertools.count()
 
@@ -2260,19 +2261,45 @@ async def run_git_cli_op(
         _give_slot_back()
 
 
-def _cli_op_timed_out(host_op: _HostOp, hung: _HungOpMarker) -> None:
-    """Count a git op that passed its timeout for its hosts, and mark it hung."""
-    host_op.timed_out()
-    hung.timed_out()
+class _CliOpClock:
+    """What a git op awaited here is timed by: its timeout, and the bound past which it is stuck.
 
+    The timeout counts from git's last start, the bound (cli_op_bound, which covers a
+    first try and the second) from the op's start, then from git's first start. An op with
+    no timeout has neither.
+    """
 
-def _timer_from_now(
-    armed: asyncio.TimerHandle | None, seconds: float, call: Callable[[], None]
-) -> asyncio.TimerHandle:
-    """Call ``call`` in ``seconds``, in place of what ``armed`` was to call."""
-    if armed is not None:
-        armed.cancel()
-    return asyncio.get_running_loop().call_later(seconds, call)
+    def __init__(self, timeout: float, bound: float, timed_out: Callable[[], None]) -> None:
+        self._timeout = timeout
+        self._bound = bound
+        self._timed_out = timed_out
+        self._limited = bool(timeout and math.isfinite(timeout) and timeout > 0)
+        self._token = next(_cli_op_tokens)
+        self._timer: asyncio.TimerHandle | None = None
+        # Until git starts: an op stuck before it counts as stuck too.
+        self._count_from_now()
+
+    def _count_from_now(self) -> None:
+        if self._limited:
+            _cli_ops_awaited[self._token] = time.monotonic() + self._bound
+
+    def git_started(self) -> None:
+        if not self._limited:
+            return
+        if self._timer is None:
+            self._count_from_now()
+        else:
+            self._timer.cancel()
+        self._timer = asyncio.get_running_loop().call_later(self._timeout, self._timed_out)
+
+    def gone(self) -> None:
+        """Nothing of the op is left: it no longer times out."""
+        if self._timer is not None:
+            self._timer.cancel()
+
+    def returned(self) -> None:
+        """The op is awaited no more: it is not stuck here."""
+        _cli_ops_awaited.pop(self._token, None)
 
 
 async def _await_cli_op(
@@ -2289,29 +2316,22 @@ async def _await_cli_op(
     Arms the op's timeout each time git starts, and counts the op's outcome for
     its hosts (``host_op``), its hung-op marker (``hung``) and its busy key.
     """
-    limited = bool(op_timeout and math.isfinite(op_timeout) and op_timeout > 0)
-    timer: asyncio.TimerHandle | None = None
-    token = next(_cli_op_tokens)
 
-    def _started() -> None:
-        nonlocal timer
-        if limited:
-            timer = _timer_from_now(timer, op_timeout, partial(_cli_op_timed_out, host_op, hung))
-            _cli_ops_awaited[token] = time.monotonic() + bound
+    def _timed_out() -> None:
+        host_op.timed_out()
+        hung.timed_out()
+
+    clock = _CliOpClock(op_timeout, bound, _timed_out)
 
     def _gone(how: bool | None) -> None:  # noqa: FBT001  # git_cli's OnGone passes it positionally
-        if timer is not None:
-            timer.cancel()
+        clock.gone()
         host_op.gone()
         _mark_git_op_done(busy_key)
         if how is not None:
             hung.returned(succeeded=how)
 
-    if limited:
-        # Until git starts: an op stuck before it counts as stuck too.
-        _cli_ops_awaited[token] = time.monotonic() + bound
     try:
-        await op(on_gone=_gone, on_started=_started)
+        await op(on_gone=_gone, on_started=clock.git_started)
     except TimeoutError:
         host_op.timed_out()
         raise
@@ -2321,7 +2341,7 @@ async def _await_cli_op(
         host_op.answered()
         raise
     finally:
-        _cli_ops_awaited.pop(token, None)
+        clock.returned()
     host_op.answered()
 
 

@@ -185,7 +185,8 @@ class LeaderHeartbeat:
                 logger.warning(
                     "Not writing the scopes leader heartbeat: {count} git "
                     "command-line op(s) still awaited past their timeout, "
-                    "SCOPES_GIT_CLI_KILL_GRACE and 40 seconds more; "
+                    "SCOPES_GIT_CLI_KILL_GRACE and 40 seconds more (a first try, see "
+                    "SCOPES_GIT_FIRST_TRY_SHARE, and as much after it included); "
                     "/healthz/live answers 503 once the heartbeat is {age:.0f}s old",
                     count=stuck,
                     age=_LEADER_HEARTBEAT_MAX_AGE,

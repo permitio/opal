@@ -267,8 +267,8 @@ def preload(
 
 _SETTINGS_LINE = (
     "Scope git settings: git command-line fetches, fetch timeout 60s, "
-    "clone timeout 900s, kill grace 7s, a fetch asks for up to 250 branches "
-    "by name, one clone per repository, SSH host keys "
+    "clone timeout 900s, first try 0.2 of either, kill grace 7s, a fetch asks for "
+    "up to 250 branches by name, one clone per repository, SSH host keys "
 )
 
 
@@ -298,6 +298,7 @@ def test_the_preload_logs_the_scope_git_settings_once(
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 900.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 7.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FIRST_TRY_SHARE", 0.2)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 250)
 
     with capture_records() as logs:

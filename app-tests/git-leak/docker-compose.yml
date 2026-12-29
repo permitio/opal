@@ -142,6 +142,9 @@ services:
       # real. A gate that waits for a hung clone itself to end must allow the
       # 50 s.
       OPAL_SCOPES_GIT_FETCH_TIMEOUT: "10"
+      # One git per op: a first try of a quarter of 10 s is too short for a busy
+      # bed, and the gates count on a hung op's end at the timeouts above.
+      OPAL_SCOPES_GIT_FIRST_TRY_SHARE: "0"
       # gitea and the blackhole are on this compose network, whose addresses are
       # private: a scope's source may be on one only with this.
       OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES: "true"

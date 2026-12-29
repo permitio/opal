@@ -88,11 +88,12 @@ def _log_scope_git_settings() -> None:
     narrow = f"up to {most} branches by name" if most > 0 else "every branch (narrow off)"
     logger.info(
         "Scope git settings: git command-line fetches, fetch timeout "
-        "{fetch_timeout}, clone timeout {clone_timeout}, kill grace "
-        "{grace:g}s, a fetch asks for {narrow}, one clone per repository, SSH "
+        "{fetch_timeout}, clone timeout {clone_timeout}, first try {first_try:g} of "
+        "either, kill grace {grace:g}s, a fetch asks for {narrow}, one clone per repository, SSH "
         "host keys {host_keys}",
         fetch_timeout=fetch_timeout,
         clone_timeout=_limit(clone_timeout()),
+        first_try=opal_server_config.SCOPES_GIT_FIRST_TRY_SHARE,
         grace=kill_grace_seconds(),
         narrow=narrow,
         host_keys=host_keys,
@@ -336,7 +337,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         # Cancel the passes and our tasks BEFORE draining the purges, not
         # after: a queued purge first waits on GitPolicyFetcher.lock_source,
         # which a sync holds across a clone/fetch (up to
-        # SCOPES_GIT_FETCH_TIMEOUT, and unbounded when that is 0). Draining
+        # its cli_op_bound, and unbounded when its timeout is 0). Draining
         # first would wait on a lock whose release requires the very
         # cancellation the drain is blocking — an unrecoverable shutdown hang,
         # taken while the leadership lock is still held. The passes first:
