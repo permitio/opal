@@ -237,13 +237,16 @@ What changes:
   refuses it as before. A service that writes such a scope again and again now gets 422 instead
   of 201. See [A scope's source URL](/overview/scopes#a-scopes-source-url).
 
-- **More than 100 scope reads at once no longer fail.** 0.10.0 moved to redis-py 8, which opens at
-  most 100 connections per worker and fails every command past that with `MaxConnectionsError:
-  Too many connections`. A sync pass reads up to 8 scopes of a repository at once, for up to
+- **More than 100 scope reads at once no longer fail.** 0.10.0 moved to redis-py 8, whose
+  client opens at most 100 connections and fails every command past that with
+  `MaxConnectionsError: Too many connections`. A worker has one client for its sync passes and
+  one for its requests. A sync pass reads up to 8 scopes of a repository at once, for up to
   [`OPAL_SCOPES_GIT_MAX_WORKERS`](/getting-started/configuration#opal_scopes_git_max_workers)
   repositories (10 by default). So with that setting above 12, 0.10.0 could skip some scopes of
-  many shared repositories in each pass, with an ERROR `sync_scope failed for <id>`. With any
-  setting, many policy requests at once could fail. The limit is gone, as before 0.10.0. On
+  many shared repositories in each pass, with an ERROR `sync_scope failed for <id>`, and the
+  clients of a skipped scope were not told of its new policy. With any setting, a worker with
+  more than 100 policy or data requests at once could answer the rest with 500 while Redis was
+  slow to answer (for 0.1 seconds or more in a test). The limit is gone, as before 0.10.0. On
   0.10.0, set it higher in the URL:
   `OPAL_REDIS_URL=redis://<host>?max_connections=10000`. See
   [`OPAL_REDIS_URL`](/getting-started/configuration#opal_redis_url).

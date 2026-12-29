@@ -71,9 +71,9 @@ class RedisDB:
         # redis-py's Unix socket connection does not take it.
         #
         # One sync pass can read more than 100 scopes at the same time (with
-        # SCOPES_GIT_MAX_WORKERS above 12), and so can the policy requests of
-        # clients that reconnect together. A max_connections in the URL's query
-        # limits the pool.
+        # SCOPES_GIT_MAX_WORKERS above 12), and so can the requests of clients
+        # that reconnect together while Redis is slow to answer. A
+        # max_connections in the URL's query limits the pool.
         self._redis = redis.Redis.from_url(
             self._url,
             protocol=2,
