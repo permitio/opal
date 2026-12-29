@@ -770,7 +770,7 @@ jobs:
       - name: Post to Slack
         id: post
         if: ${{ always() }}
-        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d  # v1.0.0
+        uses: permitio/actions/slack-notify@b38f402c198e473bcacc5c4ab2ed2844cf31f090  # v1.1.0
         with:
           webhook-url: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
           message: checks
