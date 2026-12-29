@@ -165,7 +165,7 @@ async def test_a_patch_of_data_that_opa_lacks_is_made_again(opa: _Opa) -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_waits")
 async def test_a_patch_of_data_that_never_comes_is_refused_in_the_end(opa: _Opa) -> None:
-    """The data updater then gives it up, as it does any other write that OPA refuses."""
+    """The data updater then gives it up, unless OPA's first policy is still to come."""
     opa.status = 404
 
     with pytest.raises(RetryError) as failed:

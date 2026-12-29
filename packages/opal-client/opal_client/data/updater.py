@@ -39,7 +39,12 @@ from opal_client.pubsub_connection import (
     warn_of_a_message_too_big,
     with_extra_callbacks,
 )
-from opal_client.update_retry import retry_may_help, store_may_have_it, store_may_recover
+from opal_client.update_retry import (
+    is_patch_before_its_data,
+    retry_may_help,
+    store_may_have_it,
+    store_may_recover,
+)
 from opal_common.async_utils import TasksPool, repeated_call
 from opal_common.config import opal_common_config
 from opal_common.fetcher.conditional import CacheValidators, NotModified, ValidatedData
@@ -1305,7 +1310,12 @@ class DataUpdater:
             data = await asyncio.to_thread(item.write.merged, data, newer)
             if data is None:
                 return False
-        await self._store_fetched_data(item.entry, data, store_transaction)
+        await self._store_fetched_data(
+            item.entry,
+            data,
+            store_transaction,
+            data_may_come=not item.was_late_before_policy,
+        )
         return True
 
     def _after_save(self, item: PendingEntry) -> None:
@@ -1334,15 +1344,18 @@ class DataUpdater:
     def _after_failed_save(self, item: PendingEntry, data: JsonableValue, error: Exception) -> None:
         """Has an entry tried again, unless the policy store would refuse it again.
 
-        It may take later what it refused while an older entry is late: a patch may change
-        data that is not there yet.
+        It may take later what it refused while an older entry is late, or before its first
+        policy: a patch may change data that is not there yet.
         """
         item.failed_at_store = True
         item.refused = not store_may_recover(error)
         item.older_gone.clear()
         item.write.know(data)
+        item.awaits_policy = self._policy_may_bring_data_for(item, data, error)
         if item.refused and not (
-            self._pending.older_than(item) or self._holds_back_ready(item.entry)
+            item.awaits_policy
+            or self._pending.older_than(item)
+            or self._holds_back_ready(item.entry)
         ):
             self._give_up(item, describe_error(error, item.entry.url))
             return
@@ -1356,12 +1369,29 @@ class DataUpdater:
             item.write.text = None
         self._keep_late(item)
 
+    def _policy_may_bring_data_for(
+        self, item: PendingEntry, data: JsonableValue, error: Exception
+    ) -> bool:
+        """Whether the store lacks what a patch changes, and its first policy is still to come.
+
+        Not for a patch that is split by root key if to write it twice could change the data
+        twice: the store may have taken a part of it.
+        """
+        return (
+            item.write.is_patch
+            and is_patch_before_its_data(error)
+            and (item.write.is_repeatable or not isinstance(data, dict))
+            and self._policy_store.awaits_policy()
+        )
+
     def _keep_late(self, item: PendingEntry) -> None:
         """Has an entry that was not saved tried again, unless its task does that already.
 
         Nor is it when a newer entry that makes the same fetch is tried again: that one brings all
         that this one would.
         """
+        if self._policy_store.awaits_policy():
+            item.was_late_before_policy = True
         if self._stopping or self._is_replaced(item.config_load) or item.task is not None:
             return
         if item.entry.data is not None:
@@ -1375,12 +1405,15 @@ class DataUpdater:
             older = self._pending.patch_before(item)
             logger.warning(
                 "Data entry for {entry} was not saved; fetching it again until it is saved or "
-                "newer data replaces it{limit}{older}{ready}",
+                "newer data replaces it{limit}{older}{policy}{ready}",
                 entry=self._name(item.entry),
                 limit=", for ten minutes at most" if self._is_given_up_in_time(item) else "",
                 older=""
                 if older is None
                 else f". It waits for data entry for {self._name(older.entry)}",
+                policy=". It waits for the policy, which may bring the data that it changes"
+                if item.awaits_policy
+                else "",
                 ready=self._ready_waits(item.entry),
             )
         item.task = self._tasks.add_task(self._retry(item))
@@ -1525,11 +1558,32 @@ class DataUpdater:
         if item.is_fetched and self._pending.patch_before(item) is not None:
             while (older := self._pending.patch_before(item)) is not None:
                 await older.passed.wait()
+        elif item.awaits_policy:
+            await self._wait_for_policy_or_older(item)
+            item.awaits_policy = False
         elif item.is_fetched and item.refused and self._pending.older_than(item):
             # only an older entry may bring what it lacks
             await item.older_gone.wait()
         else:
             await asyncio.sleep(retry_wait(item.retries))
+
+    async def _wait_for_policy_or_older(self, item: PendingEntry) -> None:
+        """Waits until the store's first policy, or an older entry, may have brought what it lacks.
+
+        One that /ready waits for does not wait longer than for any other retry: newer data may
+        bring it as well.
+        """
+        longest = retry_wait(item.retries) if self._holds_back_ready(item.entry) else None
+        waits = [
+            asyncio.create_task(self._policy_store.wait_for_policy()),
+            asyncio.create_task(item.older_gone.wait()),
+        ]
+        try:
+            await asyncio.wait(waits, timeout=longest, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for wait in waits:
+                wait.cancel()
+            await asyncio.wait(waits)
 
     async def _fetch_again(self, item: PendingEntry) -> JsonableValue | None:
         """Fetches the data of a late entry, with one request, unless it is here."""
@@ -1736,6 +1790,8 @@ class DataUpdater:
         entry: DataSourceEntry,
         result: JsonableValue,
         store_transaction: PolicyStoreTransactionContextManager,
+        *,
+        data_may_come: bool,
     ) -> None:
         """Decides how to store fetched data in the policy store based on the configuration.
 
@@ -1746,6 +1802,7 @@ class DataUpdater:
             result (JsonableValue): The fetched data to be stored.
             store_transaction (PolicyStoreTransactionContextManager): The policy store
                 transaction under which to perform the write operations.
+            data_may_come (bool): Whether what a patch lacks may arrive a moment later.
 
         Raises:
             Exception: If storing data fails for any reason.
@@ -1767,6 +1824,7 @@ class DataUpdater:
                 url=entry.url,
                 save_method=entry.save_method,
                 data=result,
+                data_may_come=data_may_come,
             )
         else:
             await self._set_policy_data(
@@ -1775,6 +1833,7 @@ class DataUpdater:
                 path=policy_store_path,
                 save_method=entry.save_method,
                 data=result,
+                data_may_come=data_may_come,
             )
 
     async def _set_split_policy_data(
@@ -1783,6 +1842,8 @@ class DataUpdater:
         url: str,
         save_method: str,
         data: dict[str, Any],
+        *,
+        data_may_come: bool,
     ) -> None:
         """Splits data writes for root path ("/") so we don't overwrite existing keys.
 
@@ -1794,6 +1855,7 @@ class DataUpdater:
             url (str): The data source URL (used for logging/reporting).
             save_method (str): Either "PUT" (full overwrite) or "PATCH" (merge).
             data (Dict[str, Any]): The dictionary to be split and stored.
+            data_may_come (bool): Whether what a patch lacks may arrive a moment later.
         """
         logger.info("Splitting root data to {n} keys", n=len(data))
 
@@ -1813,6 +1875,7 @@ class DataUpdater:
                 path=path,
                 save_method=save_method,
                 data=obj,
+                data_may_come=data_may_come,
             )
 
     @staticmethod
@@ -1835,6 +1898,8 @@ class DataUpdater:
         path: str,
         save_method: str,
         data: JsonableValue,
+        *,
+        data_may_come: bool,
     ) -> None:
         """Persists data to a specific path in the policy store.
 
@@ -1844,6 +1909,7 @@ class DataUpdater:
             path (str): The policy store path where data will be stored (e.g. "/roles").
             save_method (str): Either "PUT" (full overwrite) or "PATCH" (partial merge).
             data (JsonableValue): The data to be written.
+            data_may_come (bool): Whether what a patch lacks may arrive a moment later.
         """
         logger.info(
             "Saving fetched data to policy-store: source url='{url}', destination path='{path}'",
@@ -1852,8 +1918,11 @@ class DataUpdater:
         )
         if save_method == "PUT":
             await tx.set_policy_data(data, path=path)
-        else:
+        elif data_may_come:
             await tx.patch_policy_data(data, path=path)
+        else:
+            # only a store that has the data updater wait for its policy takes the argument
+            await tx.patch_policy_data(data, path=path, data_may_come=False)
 
     @property
     def callbacks_reporter(self) -> CallbacksReporter:

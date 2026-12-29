@@ -141,6 +141,23 @@ class AbstractPolicyStore:
         """
         return False
 
+    def awaits_policy(self) -> bool:
+        """Whether the data files of the first policy since the engine started are still to come.
+
+        They may bring the data that a patch changes a part of. So the data updater keeps a patch of
+        data that the store lacks until ``wait_for_policy()`` returns, and then tries it once more:
+        it passes ``data_may_come=False`` to ``patch_policy_data``, for the store to make one
+        attempt. Default is False: such a patch is given up.
+        """
+        return False
+
+    async def wait_for_policy(self) -> None:
+        """Wait until the store has the data files that it ``awaits_policy()`` for.
+
+        Default is not to wait.
+        """
+        return
+
     async def start_liveness_probe(self) -> None:
         """Optionally start a background task that probes the policy store.
 

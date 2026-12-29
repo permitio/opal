@@ -12,6 +12,8 @@ older value after a newer one. So:
   remove an item by its place, which is right only in the order the patches came. It waits until
   ten minutes after the older one came, if that cannot be fetched or the store refuses it: what
   it lacks may never come.
+- A patch of data that the store lacks may have come before the data files of the first policy.
+  It is late too, until they are stored, and is given up if it is refused after that.
 - Each entry of an update takes its place in the order when the update comes, and *waits for its
   turn* until the entries of the update before it were tried. Meanwhile it counts as one that is
   not saved yet, so that an entry of a later update that is saved first is not undone by it. A
@@ -311,6 +313,10 @@ class PendingEntry:
     failed_at_store: bool = False
     # whether the store refused it
     refused: bool = False
+    # whether it is a patch that waits for the store's first policy, which may bring what it lacks
+    awaits_policy: bool = False
+    # whether it was late before the store had that policy: it has waited for what it may lack
+    was_late_before_policy: bool = False
     # its order when its data was fetched: what is newer than that, the data may lack
     fetched_order: int = 0
     # set once the first report of its update was sent

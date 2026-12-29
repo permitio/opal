@@ -43,7 +43,7 @@ from opal_client.policy_store.data_files import (
 )
 from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 from opal_client.policy_store.schemas import PolicyStoreAuth
-from opal_client.update_retry import store_may_recover
+from opal_client.update_retry import is_patch_before_its_data, store_may_recover
 from opal_client.utils import policy_store_json, proxy_response
 from opal_common.engine.parsing import get_rego_package
 from opal_common.git_utils.bundle_utils import BundleUtils
@@ -63,7 +63,7 @@ from opal_common.synchronization.hierarchical_lock import HierarchicalLock
 from pydantic import (
     BaseModel,  # noqa: TC002  # store method annotations are evaluated at runtime
 )
-from tenacity import retry, retry_base, retry_if_exception
+from tenacity import retry, retry_all, retry_base, retry_if_exception
 
 if TYPE_CHECKING:
     from opal_client.utils import SslContextKwargs
@@ -124,9 +124,8 @@ RETRY_CONFIG: _RetryConfig = {
 }
 
 
-def _is_patch_before_its_data(error: BaseException) -> bool:
-    """Whether OPA answered a patch of data that it lacks what the patch changes."""
-    return isinstance(error, UnexpectedStatusError) and error.status == status.HTTP_404_NOT_FOUND
+def _data_may_come(patch: RetryCallState) -> bool:
+    return patch.kwargs.get("data_may_come") is not False
 
 
 #: For a patch of data: as RETRY_CONFIG, and OPA's 404 too. The data that a patch changes may
@@ -135,7 +134,8 @@ def _is_patch_before_its_data(error: BaseException) -> bool:
 _PATCH_RETRY_CONFIG: _RetryConfig = {
     "wait": _CONN_RETRY["wait"],
     "stop": _CONN_RETRY["stop"],
-    "retry": RETRY_CONFIG["retry"] | retry_if_exception(_is_patch_before_its_data),
+    "retry": RETRY_CONFIG["retry"]
+    | retry_all(retry_if_exception(is_patch_before_its_data), _data_may_come),
 }
 
 
@@ -375,6 +375,12 @@ class OpaTransactionLogState:
         # last started
         self._engine_has_policy = False
         self._engine_has_data = False
+        # whether the engine got the data files of a full bundle, or the backup, since it last
+        # started. It can have them without the policy, of which OPA may refuse a module
+        self._engine_has_data_files = False
+        # set once the engine has them. One for each wait, as an event belongs to the event loop
+        # it is awaited in, and the client may be started again in another one
+        self._data_file_waits: set[asyncio.Event] = set()
         self._last_policy_transaction: StoreTransaction | None = None
         self._last_failed_policy_transaction: StoreTransaction | None = None
         self._last_data_transaction: StoreTransaction | None = None
@@ -396,6 +402,31 @@ class OpaTransactionLogState:
         return self._engine_has_policy
 
     @property
+    def has_data_files(self) -> bool:
+        """Whether the engine got a policy's data files, or the backup, since it started.
+
+        Also when it refused one of the files, as it would again.
+        """
+        return self._engine_has_data_files
+
+    async def wait_for_data_files(self) -> None:
+        """Waits until the engine ``has_data_files``."""
+        if self._engine_has_data_files:
+            return
+        has_data_files = asyncio.Event()
+        self._data_file_waits.add(has_data_files)
+        try:
+            await has_data_files.wait()
+        finally:
+            self._data_file_waits.remove(has_data_files)
+
+    def note_data_files(self) -> None:
+        """Notes that the engine has the data files of a full bundle, or refused one of them."""
+        self._engine_has_data_files = True
+        for has_data_files in self._data_file_waits:
+            has_data_files.set()
+
+    @property
     def ready(self) -> bool:
         """Whether the engine got a policy, and data unless data updates are off."""
         is_ready: bool = self.policy_ready and (
@@ -407,11 +438,13 @@ class OpaTransactionLogState:
         """Notes that the engine starts again, without policy and data."""
         self._engine_has_policy = False
         self._engine_has_data = False
+        self._engine_has_data_files = False
 
     def note_loaded_backup(self) -> None:
         """Notes that the engine has the policy and data of the backup."""
         self._engine_has_policy = True
         self._engine_has_data = True
+        self.note_data_files()
 
     @property
     def engine_reachable(self) -> bool:
@@ -1187,8 +1220,16 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         module_ids_to_delete: set[str] = module_ids_in_store.difference(module_ids_in_bundle)
 
         async with self._lock:
+            restarts = self._engine_restarts
             # save bundled policy *static* data into store
-            await self._store_data_files(bundle)
+            try:
+                await self._store_data_files(bundle)
+            except Exception as error:
+                # OPA would refuse the file in the next bundle too: no patch is to wait for it
+                if not store_may_recover(error):
+                    self._note_data_files_since(restarts)
+                raise
+            self._note_data_files_since(restarts)
 
             await OpaClient._attempt_operations_with_postponed_failure_retry(
                 # save bundled policies into store
@@ -1208,6 +1249,11 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             # save policy version (hash) into store
             self._data_files.bundle_stored()
             self._policy_version = bundle.hash
+
+    def _note_data_files_since(self, restarts: int) -> None:
+        """Notes that OPA got the data files, if it has not restarted since it had ``restarts``."""
+        if self._engine_restarts == restarts:
+            self._transaction_state.note_data_files()
 
     async def _set_policies_from_delta_bundle(self, bundle: PolicyBundle) -> None:
         async with self._lock:
@@ -1558,8 +1604,14 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         policy_data: JsonableValue,
         path: str = "",
         transaction_id: str | None = None,  # noqa: ARG002  # the transaction proxy passes it
+        *,
+        data_may_come: bool = True,  # noqa: ARG002  # _PATCH_RETRY_CONFIG reads it
     ) -> Response:
-        """Apply the JSON-patch actions ``policy_data`` at ``path`` of OPA's data."""
+        """Apply the JSON-patch actions ``policy_data`` at ``path`` of OPA's data.
+
+        With ``data_may_come``, a patch of data that OPA lacks is made again, with the attempts of
+        OPAL_POLICY_STORE_CONN_RETRY: the data may arrive a moment later.
+        """
         path = self._safe_data_module_path(path)
         actions = await asyncio.to_thread(policy_store_json, policy_data)
         async with self._lock_data(parse_data_path(path)):
@@ -1764,6 +1816,14 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         self._transaction_state.forget_ready()
         self._engine_restarts += 1
         return was_ready
+
+    @override
+    def awaits_policy(self) -> bool:
+        return self._policy_updater_enabled and not self._transaction_state.has_data_files
+
+    @override
+    async def wait_for_policy(self) -> None:
+        await self._transaction_state.wait_for_data_files()
 
     @override
     async def is_healthy(self) -> bool:

@@ -3,6 +3,7 @@
 When the client starts, or refills an OPA that restarted, it loads the data and the policy at the
 same time. So a patch may come before the data file of the policy bundle that it changes a part of.
 OPA then answers it 404, and the client makes it again as OPAL_POLICY_STORE_CONN_RETRY says.
+For a policy that takes longer than that, see patch_before_policy_test.py.
 """
 
 import asyncio

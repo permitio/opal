@@ -521,6 +521,15 @@ time.
   `OPAL_POLICY_STORE_AUTH_TYPE=oauth`, a token request that the OAuth server refuses (such as 400
   or 401 for client credentials it does not take) is made once too, and raises `OAuthTokenError`
   (`opal_client.policy_store.opa_client`) instead of a `RetryError`.
+- **OPA: a `PATCH` of data that comes before the first policy is not lost.** When the client
+  starts, or OPA restarted, a patch may change a part of a data file of the policy bundle that
+  is not loaded yet. When OPA still answered 404 after the attempts, the client gave the patch
+  up, and the data stayed wrong until the next update. The patch now waits until the policy's
+  data files are stored, or OPA refuses one of them, and is then tried once more. While no policy
+  comes at all, later patches of the same data wait for it too, for ten minutes at most. A subclass
+  of `OpaClient` (`opal_client.policy_store.opa_client`) that overrides `patch_policy_data` must
+  take its new keyword `data_may_come`. See
+  [`OPAL_DATA_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_data_updater_conn_retry).
 - **OPA: a data update under the folder of a data file waits until the file is written, also while a
   failed write of it waits for its next attempt.** Made between two attempts, it could be erased.
   Such an update keeps its slot of
