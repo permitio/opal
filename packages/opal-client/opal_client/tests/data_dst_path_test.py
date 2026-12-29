@@ -13,10 +13,14 @@ missing parent becomes an object, a numeric segment indexes only an
 existing list, within its length, and no list is ever grown to an index.
 """
 
+import random
+from collections.abc import Callable
 from unittest.mock import AsyncMock
 
 import pytest
+from opal_client import data as client_data
 from opal_client.config import opal_client_config
+from opal_client.data import dst_path
 from opal_client.data.dst_path import normalize_data_path
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_client.policy_store.opa_client import OpaStaticDataCache
@@ -28,6 +32,7 @@ from opal_client.tests.data_fetch_targets_test import (
 )
 from opal_common.schemas.data import DataSourceEntry
 from opal_common.tests.redaction_fixtures import capture_logs
+from opal_common.tests.work_count import counted_work
 
 REFUSED_PATHS = [
     "/..",
@@ -66,6 +71,12 @@ ACCEPTED_PATHS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _no_path_kept() -> None:
+    """No test gets an answer that another one asked for."""
+    dst_path._kept.cache_clear()
+
+
 @pytest.mark.parametrize("path", REFUSED_PATHS)
 def test_paths_that_leave_the_data_api_are_refused(path: str) -> None:
     with pytest.raises(ValueError, match="dst_path"):
@@ -75,6 +86,55 @@ def test_paths_that_leave_the_data_api_are_refused(path: str) -> None:
 @pytest.mark.parametrize(("path", "normalized"), ACCEPTED_PATHS.items())
 def test_paths_under_the_data_api_are_accepted(path: str, normalized: str) -> None:
     assert normalize_data_path(path) == normalized
+
+
+def test_a_refused_path_is_refused_each_time() -> None:
+    for _ in range(2):
+        assert normalize_data_path("/users") == "/users"
+        with pytest.raises(ValueError, match=r"'/users/\.\.' has a '\.' or '\.\.' segment"):
+            normalize_data_path("/users/..")
+
+
+def _answer(check: Callable[[str], str], path: str) -> str:
+    try:
+        return check(path)
+    except ValueError as refusal:
+        return f"refused: {refusal}"
+
+
+def test_a_path_asked_for_again_gets_the_answer_of_the_check() -> None:
+    rng = random.Random(1)  # noqa: S311  # paths to repeat, not a secret
+    parts = ["a", "b", "/", ".", "..", "%", "%2e", "%2F", "%25", "?", "#", "\\", "\n", "\x7f", " "]
+    paths = ["".join(rng.choices(parts, k=rng.randrange(1, 8))) for _ in range(3000)]
+    answers = [_answer(dst_path._normalized, path) for path in paths]
+
+    for _ in range(2):
+        assert [_answer(normalize_data_path, path) for path in paths] == answers
+    refused = sum(answer.startswith("refused") for answer in answers)
+    assert 300 < refused < 2700
+
+
+def test_few_and_only_short_paths_are_kept() -> None:
+    long_path = "/users/" + "a" * 10_000
+    for _ in range(2):
+        assert normalize_data_path(long_path) == long_path
+    assert dst_path._kept.cache_info().currsize == 0
+
+    for number in range(5000):
+        normalize_data_path(f"/users/{number}")
+    assert dst_path._kept.cache_info().currsize == 1024
+
+
+def test_a_path_is_checked_once_when_it_is_asked_for_again() -> None:
+    path = "/level" * 30
+    with counted_work(client_data) as once:
+        normalize_data_path(path)
+    dst_path._kept.cache_clear()
+    with counted_work(client_data) as five_times:
+        for _ in range(5):
+            normalize_data_path(path)
+
+    assert 0 < five_times.steps < 1.2 * once.steps
 
 
 def _entry(dst_path: str, url: str) -> DataSourceEntry:
