@@ -18,9 +18,10 @@ import os
 import shutil
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 from opal_common.git_utils.kill_leftovers import partial_downloads
@@ -29,6 +30,7 @@ from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
+    CloneTooLargeError,
     GitCliBusyError,
     GitCliTimeoutError,
     cli_clone,
@@ -110,8 +112,8 @@ class _Remote:
         self.head = origin.commit("master", {"big.bin": os.urandom(1024 * 1024)})
         self.stall()
 
-    def stall(self) -> None:
-        self._server.stall_after = 1024
+    def stall(self, after: int = 1024) -> None:
+        self._server.stall_after = after
         self._server.stalled.clear()
 
     async def stalled(self) -> None:
@@ -534,6 +536,99 @@ async def test_no_other_git_starts_beside_one_that_outlives_its_stop(
     finally:
         release.touch()
     await _until(lambda: gone == [False])
+
+
+@pytest.mark.asyncio
+@_KINDS
+async def test_no_other_git_starts_when_the_first_ones_stop_failed(
+    kind: str, start: _Start, remote: _Remote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing says that git is gone: the op ends as at its timeout."""
+    clock = LoopClock()
+    op = start(kind)
+    await remote.stalled()
+
+    async def _broken(*_args: object) -> bool:
+        msg = "the stop failed"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(git_cli, "_stop", _broken)
+    clock.advance(_FIRST_TRY)
+    with pytest.raises(GitCliTimeoutError, match=f"exceeded {_FIRST_TRY}s$"):
+        await op.end()
+
+    assert op.started == 1
+    assert op.gone == [False]
+    # git holds the lock too, for as long as it lives.
+    await _until(lambda: not op.locked())
+
+
+@pytest.mark.asyncio
+async def test_a_second_git_is_held_to_the_clone_size_limit(
+    start: _Start, remote: _Remote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_CLONE_BYTES", 500_000)
+    monkeypatch.setattr(git_cli, "_DISK_POLL_SECONDS", 0.02)
+    clock = LoopClock()
+    op = start("clone")
+    await remote.stalled()
+    remote.stall(after=900_000)
+    clock.advance(_FIRST_TRY)
+    with pytest.raises(CloneTooLargeError):
+        await op.end()
+
+    assert op.started == 2
+    assert op.gone == [False]
+    assert not op.locked()
+    assert op.beside() == []
+
+
+@pytest.mark.asyncio
+async def test_the_fetch_past_a_ref_clash_does_not_start_over(
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It is the op's last git, with what is left of the timeout."""
+    origin = make_origin(git_http.root / "repo.git")
+    origin.commit("release", {"a": b"1"})
+    url = git_http.url("repo.git")
+    clone = tmp_path / "clones" / "src"
+    clone_at(clone, url, url)
+    origin.delete("release")
+    origin.commit("release/1.0", {"big": os.urandom(200_000)})
+    real = git_cli._RefClash.second_refspecs
+
+    def _then_stall(clash: git_cli._RefClash, asked: Sequence[str]) -> Sequence[str]:
+        origin.commit("release/1.0", {"big": os.urandom(300_000)})
+        git_http.stalled.clear()
+        git_http.stall_after = 1024
+        return real(clash, asked)
+
+    monkeypatch.setattr(git_cli._RefClash, "second_refspecs", _then_stall)
+    limits: list[float | None] = []
+    waited = git_cli._wait_for_group
+
+    async def _noting(*args: Any, limit: float | None, **kwargs: Any) -> bool:
+        limits.append(limit)
+        return await waited(*args, limit=limit, **kwargs)
+
+    monkeypatch.setattr(git_cli, "_wait_for_group", _noting)
+    clock = LoopClock()
+    op = asyncio.ensure_future(
+        cli_fetch(clone, "origin", git_source(url), prune=False, timeout=_TIMEOUT)
+    )
+    await _until(git_http.stalled.is_set)
+    clock.advance(_TIMEOUT)
+    with pytest.raises(GitCliTimeoutError):
+        async with asyncio.timeout(30):
+            await op
+
+    first, second = limits
+    assert first == _FIRST_TRY
+    assert second is not None
+    assert _TIMEOUT - 60 < second <= _TIMEOUT
 
 
 @pytest.mark.asyncio
