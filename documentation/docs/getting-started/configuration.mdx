@@ -910,7 +910,7 @@ The topic a waking-up OPAL server uses to notify others it needs their statistic
 
 Default: `__opal_stats_state_sync`
 
-The topic other servers with statistics provide their state to a waking-up server.
+The topic on which a server of 0.10.0 or earlier answers a waking-up server, with its whole list of clients. Since 0.10.1 a server only listens on it, and answers with the records of its own clients on [`OPAL_STATISTICS_ADD_CLIENT_CHANNEL`](#opal_statistics_add_client_channel).
 
 #### OPAL_STATISTICS_SERVER_KEEPALIVE_CHANNEL
 

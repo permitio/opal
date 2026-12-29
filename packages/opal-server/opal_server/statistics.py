@@ -72,13 +72,13 @@ class ServerStatsBrief(BaseModel):
 
 
 class SyncRequest(BaseModel):
-    """A waking-up worker's request for the other workers' statistics."""
+    """A waking-up worker's request for the records of the other workers' clients."""
 
     requesting_worker_id: str
 
 
 class SyncResponse(BaseModel):
-    """A worker's statistics, sent to a waking-up worker."""
+    """The whole table of a worker of an earlier release, its answer to a waking-up worker."""
 
     requesting_worker_id: str
     clients: dict[str, list[ChannelStats]]
@@ -195,6 +195,12 @@ SLEEP_TIME_FOR_BROADCASTER_READER_TO_START = 2
 # The longest pause between two records of its clients that a worker sends again
 # (OpalStatistics._send_records_again): about 100 records a second from each worker.
 _RESEND_INTERVAL_SECONDS = 0.02
+# The least time from when a worker starts to send its clients' records again to when
+# it next does: a worker that crashes in a loop asks for them at each start.
+_RESEND_REST_SECONDS = 15
+# It is also at least this many times as long as the sending took. The backbone carries the
+# policy and data updates too, so a worker with many clients sends a quarter of the time at most.
+_RESEND_REST_FACTOR = 4
 # How many of the workers it dropped for silence a worker remembers, the latest
 # ones, to tell when it hears one of them again; and how many of those it heard
 # again it keeps for its keepalives to name (ServerKeepalive.heard_again).
@@ -241,7 +247,7 @@ class OpalStatistics:
         workers = os.environ.get("UVICORN_NUM_WORKERS", "1")
         self._workers_count = int(workers) if workers.isdigit() else 1
 
-        # helps us realize when another server already responded to a sync request
+        # Names this worker in its request, its keepalives and its clients' records.
         self._worker_id = worker_id or uuid4().hex
         # Since when this worker hears the others' keepalives: run() sets it.
         self._listening_since = datetime.now(UTC)
@@ -270,9 +276,8 @@ class OpalStatistics:
         self._full = False
         self._lock = asyncio.Lock()
         self._synced_after_wakeup = asyncio.Event()
-        self._received_sync_messages: set[str] = set()
-        # The channels that left before this worker took its first list of clients,
-        # and when: that list skips them. Each is kept for the keepalive timeout.
+        # The channels that left before this worker took a list of clients (SyncResponse),
+        # and when: it skips them in that list. Each is kept for the keepalive timeout.
         self._left_before_list: dict[str, datetime] = {}
         self._publish_tasks = TasksPool()
         self._seen_servers: dict[str, datetime] = {}
@@ -288,6 +293,8 @@ class OpalStatistics:
         # task that sends them (_send_records_again).
         self._resend_due = False
         self._resend_task: asyncio.Task[None] | None = None
+        # When it may next start to send them, on the event loop's clock.
+        self._next_resend = 0.0
         # Set by stop(): this worker starts no keepalives and sends no records again.
         self._stopped = False
 
@@ -430,52 +437,88 @@ class OpalStatistics:
         """Have the records of this worker's clients sent again (``_send_records_again``).
 
         Asked again before the records go out, they go once; asked while they go
-        out, they go once more after. A worker that stopped sends none.
+        out, they go once more after. A worker that stopped, or that has no
+        clients, sends none.
         """
-        if self._stopped:
+        if self._stopped or not self._own_channels():
             return
         self._resend_due = True
         if self._resend_task is None or self._resend_task.done():
             self._resend_task = asyncio.create_task(self._send_records_again())
 
+    def _own_channels(self) -> list[str]:
+        """The ids of this worker's client channels that have a record in the table."""
+        return [
+            record.rpc_id
+            for records in self._state.clients.values()
+            for record in records
+            if record.worker_id == self._worker_id
+        ]
+
     async def _send_records_again(self) -> None:
         """Send the record of each of this worker's client channels again, spread out.
 
         It first waits a random time of up to ``MAX_TIME_TO_WAIT``, as the other
-        workers kept apart by the same outage send theirs too, then sends one
-        record at a time, a random pause of up to ``_RESEND_INTERVAL_SECONDS``
-        apart. Each goes as this worker holds it then: a channel that left
-        meanwhile is skipped. A record is what the channel's connection
-        published, so workers of every release take it as such.
+        workers asked by the same start, or kept apart by the same outage, send
+        theirs too, and at least until the rest after its last sending is over
+        (``_RESEND_REST_SECONDS``, ``_RESEND_REST_FACTOR``).
+
+        It sends nothing while the broadcaster is in a gap, and ends when one
+        begins: the broadcaster would hold the records, and drop the updates it
+        holds to make room for them. The time it sent until then counts for the
+        rest.
         """
+        clock = asyncio.get_running_loop().time
         try:
             while self._resend_due:
-                await asyncio.sleep(uniform(MIN_TIME_TO_WAIT, MAX_TIME_TO_WAIT))  # noqa: S311  # a jitter, no secret
+                wait = uniform(MIN_TIME_TO_WAIT, MAX_TIME_TO_WAIT)  # noqa: S311  # a jitter, no secret
+                await asyncio.sleep(max(wait, self._next_resend - clock()))
+                if self._in_gap():
+                    return
                 self._resend_due = False
-                rpc_ids = [
-                    record.rpc_id
-                    for records in self._state.clients.values()
-                    for record in records
-                    if record.worker_id == self._worker_id
-                ]
-                logger.info(
-                    "Statistics: sending the records of this worker's {count} client "
-                    "channels again, as other workers dropped them while they did not "
-                    "hear from it",
-                    count=len(rpc_ids),
-                )
-                for index, rpc_id in enumerate(rpc_ids):
-                    if index:
-                        await asyncio.sleep(uniform(0, _RESEND_INTERVAL_SECONDS))  # noqa: S311  # a jitter, no secret
-                    record = self._record(rpc_id)
-                    if record is not None:
-                        self._publish(
-                            opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL, record.model_dump()
-                        )
+                started = clock()
+                all_sent = await self._send_own_records()
+                rest = max(_RESEND_REST_SECONDS, _RESEND_REST_FACTOR * (clock() - started))
+                self._next_resend = started + rest
+                if not all_sent:
+                    return
         except asyncio.CancelledError:
             logger.debug("Statistics: sending the records of this worker's clients cancelled")
         except Exception:
             logger.exception("Statistics: sending the records of this worker's clients failed")
+
+    async def _send_own_records(self) -> bool:
+        """Send the record of each of this worker's client channels, one at a time.
+
+        A random pause of up to ``_RESEND_INTERVAL_SECONDS`` comes between two.
+        Each goes as this worker holds it then: a channel that left meanwhile is
+        skipped. A record is what the channel's connection published, so workers
+        of every release take it as such.
+
+        Returns:
+            Whether all of them went out. False when a gap of the broadcaster began.
+        """
+        rpc_ids = self._own_channels()
+        logger.info(
+            "Statistics: sending the records of this worker's {count} client "
+            "channels again, for workers that started or did not hear from it "
+            "for a while",
+            count=len(rpc_ids),
+        )
+        for index, rpc_id in enumerate(rpc_ids):
+            if index:
+                await asyncio.sleep(uniform(0, _RESEND_INTERVAL_SECONDS))  # noqa: S311  # a jitter, no secret
+            if self._in_gap():
+                return False
+            record = self._record(rpc_id)
+            if record is not None:
+                self._publish(opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL, record.model_dump())
+        return True
+
+    def _in_gap(self) -> bool:
+        """Whether the broadcaster lost the backbone, and holds what this worker publishes."""
+        broadcaster = self._endpoint.broadcaster
+        return broadcaster is not None and broadcaster.in_gap
 
     def _record(self, rpc_id: str) -> ChannelStats | None:
         """The record of channel ``rpc_id`` in the table, if it has one."""
@@ -633,12 +676,14 @@ class OpalStatistics:
     async def _receive_other_worker_wakeup_message(
         self, _subscription: Subscription, sync_request: object
     ) -> None:
-        """Callback when new server wakes up and requests our statistics state.
+        """Send the records of this worker's clients again, for a worker that starts.
 
-        Sends state only if we have state of our own and another
-        response to that request was not already received. Always reply
-        with hello message to refresh the "workers" state of other
-        servers.
+        Every worker sends those of its own clients, one record a message
+        (``_send_records_again``), so the worker that starts gets them all. One
+        worker's whole table would lack the clients that worker lacks, as when
+        it is starting itself, and is one message, which Postgres's NOTIFY
+        refuses past a few dozen channels. A worker of an earlier release still
+        answers with its table (``SyncResponse``).
 
         Args:
             _subscription (Subscription): not used, we get it from callbacks.
@@ -659,32 +704,16 @@ class OpalStatistics:
 
         logger.debug("received stats wakeup message: {}", request.requesting_worker_id)
 
-        if len(self._state.clients):
-            # wait random time in order to reduce the number of messages sent by all the
-            # other opal servers
-            wait = uniform(MIN_TIME_TO_WAIT, MAX_TIME_TO_WAIT)  # noqa: S311  # a jitter, no secret
-            await asyncio.sleep(wait)
-            # if didn't get any other message it means that this server is the first one to
-            # pass the sleep
-            if request.requesting_worker_id not in self._received_sync_messages:
-                logger.info("[{}] respond with my own stats", request.requesting_worker_id)
-                self._publish(
-                    opal_server_config.STATISTICS_STATE_SYNC_CHANNEL,
-                    SyncResponse(
-                        requesting_worker_id=request.requesting_worker_id,
-                        clients=self._state.clients,
-                        rpc_id_to_client_id=self._rpc_id_to_client_id,
-                    ).model_dump(),
-                )
+        self._send_records_again_soon()
 
     async def _receive_other_worker_synced_state(
         self, _subscription: Subscription, sync_response: object
     ) -> None:
-        """Callback when another server sends its statistics data.
+        """Take the table that a worker of an earlier release answers a request with.
 
-        It is a response to a sync request, this worker's or another's: every
-        worker gets it, and only the one that asked takes the data, once, also
-        when clients connected to it first. It takes only the records of
+        The request is this worker's or another's: every worker gets the
+        answer, and only the one that asked takes the data, once, also when
+        clients connected to it first. It takes only the records of
         channels it has not heard of itself: a channel whose record it holds
         came with that record, and one that left while the data was on its way
         is not brought back. Nor is one that ``rpc_id_to_client_id`` does not
@@ -707,8 +736,6 @@ class OpalStatistics:
             return
 
         async with self._lock:
-            self._received_sync_messages.add(response.requesting_worker_id)
-
             if (
                 response.requesting_worker_id == self._worker_id
                 and not self._synced_after_wakeup.is_set()
@@ -765,8 +792,8 @@ class OpalStatistics:
         """Add client record to statistics state.
 
         A record the table holds already, as it is, changes nothing: a worker
-        sends its records again after an outage (``_send_records_again``), and
-        each worker, the sender too, gets them.
+        sends its records again when another starts and after an outage
+        (``_send_records_again``), and each worker, the sender too, gets them.
 
         Args:
             _subscription (Subscription): not used, we get it from callbacks.
@@ -873,8 +900,8 @@ class OpalStatistics:
     async def remove_client(self, rpc_id: str, _topics: TopicList, *, publish: bool = True) -> None:
         """Remove client record from statistics state.
 
-        Until this worker takes its first list of clients from another worker,
-        it remembers the channel, which that list may still name.
+        Until this worker takes a list of clients from a worker of an earlier
+        release, it remembers the channel, which that list may still name.
 
         Args:
             rpc_id (str): channel id of rpc channel used as identifier to client id

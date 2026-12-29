@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from typing import Any
 from unittest.mock import NonCallableMock
 
+from fastapi_websocket_pubsub import EventBroadcaster
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.scopes.scope_repository import ScopeNotFoundError
@@ -65,6 +66,8 @@ class RecordingPubSub:
 
 class TopicListPubSub:
     """Records each publish in ``published``, with the topics as a list."""
+
+    broadcaster: EventBroadcaster | None = None
 
     def __init__(self) -> None:
         self.published: list[tuple[list[str], Any]] = []

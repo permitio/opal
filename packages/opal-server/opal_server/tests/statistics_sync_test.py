@@ -1,9 +1,10 @@
-"""A worker takes the statistics another worker sends only when it asked for them.
+"""A worker takes the table a worker of 0.10.0 or earlier sends only when it asked for it.
 
-A worker that starts asks the others for their statistics, and the answer
-reaches every worker. One that did not ask has handled each client's connect
-and disconnect itself since it started, so an answer sent by a worker that is
-behind would bring back clients that are gone.
+A worker that starts asks the others for their clients. One of 0.10.0 or
+earlier answers with its whole table, and the answer reaches every worker. A
+worker that did not ask has handled each client's connect and disconnect
+itself since it started, so an answer sent by a worker that is behind would
+bring back clients that are gone.
 
 The worker that asked takes from the answer only the channels it has not heard
 of itself: not one whose record it holds, which came straight from that
@@ -53,12 +54,17 @@ def _answer(asking: OpalStatistics, *records: ChannelStats) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 async def test_only_the_worker_that_asked_takes_the_statistics_sent() -> None:
-    """Every worker notes that the request was answered, so none answers it again."""
+    """The other worker no longer remembers client-1's channel, which left long before.
+
+    Mutation: without the check of who asked, it listed client-1 again.
+    """
     asking = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     other = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     gone = ChannelStats(rpc_id="rpc-1", client_id="client-1", topics=["policy_data"])
     await other._add_client(STATISTICS, gone.model_dump())
     await other._sync_remove_client(STATISTICS, gone.rpc_id)
+    timeout = timedelta(seconds=opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT)
+    await other._expire_old_servers(as_of=other._left_before_list[gone.rpc_id] + timeout)
     answer = SyncResponse(
         requesting_worker_id=asking._worker_id,
         clients={gone.client_id: [gone]},
@@ -70,7 +76,6 @@ async def test_only_the_worker_that_asked_takes_the_statistics_sent() -> None:
 
     assert other.state.clients == {}
     assert asking.state.clients == {gone.client_id: [gone]}
-    assert other._received_sync_messages == {asking._worker_id}
 
 
 @pytest.mark.asyncio

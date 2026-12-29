@@ -639,10 +639,28 @@ time.
   only up to a quarter of that timeout after its keepalive before, not to when the check ran, so
   a killed worker's clients go between 1.25 and 1.75 times that timeout after its last
   keepalive. During a rolling upgrade from 0.9, a 0.9 worker lists a client once more each time
-  its records are sent again, up to
+  its records are sent again, which is also each time another worker starts (see the next item),
+  up to
   [`OPAL_MAX_CHANNELS_PER_CLIENT`](/getting-started/configuration#opal_max_channels_per_client)
   records, also after the client disconnects, until that worker is upgraded. See
   [OPAL Statistics](/tutorials/monitoring_opal#opal-statistics).
+- **`GET /statistics` lists every client on a server worker that just started.** With
+  [`OPAL_STATISTICS_ENABLED`](/getting-started/configuration#opal_statistics_enabled), a worker
+  that started took the list of clients from the first worker that answered it, in one broadcast.
+  That worker could lack clients itself when several started within a few seconds of each other,
+  and a Postgres backbone refuses such a broadcast from about 25 client connections: the new
+  worker then left clients out until they connected again. Each worker now answers with the records
+  of its own clients, one small broadcast for each client connection, after a random wait of up to
+  5 seconds and about 100 a second. So the list of a worker that started is short for some
+  seconds, and then complete. The policy and data updates use the same backbone, so a worker
+  sends these records at most a quarter of the time, and starts again no sooner than 15 seconds
+  after it last did. The list of a worker that starts soon after another one can stay short for
+  longer: about 20 seconds, or about 100 seconds beside a worker with 2,000 client connections. In
+  the log, each start of a worker is followed by `Statistics: sending the records of this worker's
+  <n> client channels again` (INFO) from every other worker that has clients, and the new worker
+  logs `Set client statistics` (INFO) for each client connection. 0.10.0 workers take these records
+  and list each client once. Until they are upgraded, their own clients are listed on a new worker
+  within the limits of 0.10.0. See [OPAL Statistics](/tutorials/monitoring_opal#opal-statistics).
 - **`GET /statistics` no longer lists a client that disconnected while a starting worker's list
   of clients was on its way.** The starting worker listed it until it restarted.
 

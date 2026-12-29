@@ -1614,8 +1614,9 @@ class OpalServerConfig(Confi):
     STATISTICS_STATE_SYNC_CHANNEL = confi.str(
         "STATISTICS_STATE_SYNC_CHANNEL",
         "__opal_stats_state_sync",
-        description="The topic other servers with statistics provide their state to a waking-up "
-        "server",
+        description="The topic on which a server of 0.10.0 or earlier answers a waking-up "
+        "server, with its whole list of clients. Since 0.10.1 a server only listens on it, "
+        "and answers with the records of its own clients on STATISTICS_ADD_CLIENT_CHANNEL",
     )
     STATISTICS_SERVER_KEEPALIVE_CHANNEL = confi.str(
         "STATISTICS_SERVER_KEEPALIVE_CHANNEL",

@@ -4,10 +4,11 @@ Each record names the worker its client's channel is connected to. A worker
 that is killed removes none of its records, so each worker drops them once it
 has not heard that worker's keepalive within
 ``OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT``, as it drops the worker from its
-servers. A worker that starts in its place takes the others' records from one
-of them, also when a client connected to it first, and drops the killed
-worker's ones in the same round as the others: it counts a worker it never
-heard from as heard from when it started to listen, not when its app was made.
+servers. A worker that starts in its place gets the others' records from each
+of them (see statistics_worker_start_test). One whose list comes from a worker
+of 0.10.0 can get the killed worker's records with it, and drops them in the
+same round as the others: it counts a worker it never heard from as heard from
+when it started to listen, not when its app was made.
 A record from a worker of an earlier release names no worker, and stays until
 its channel goes.
 
@@ -51,7 +52,13 @@ from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import statistics
 from opal_server.backbone import POSTGRES_NOTIFY_MAX_BYTES
 from opal_server.config import opal_server_config
-from opal_server.statistics import ChannelStats, OpalStatistics, ServerKeepalive, SyncResponse
+from opal_server.statistics import (
+    ChannelStats,
+    OpalStatistics,
+    ServerKeepalive,
+    SyncRequest,
+    SyncResponse,
+)
 from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT, TopicListPubSub
 from opal_server.tests.scope_policy_clone_wait_test import until
 from opal_server.tests.shared_backbone import (
@@ -148,6 +155,8 @@ class _Backbone:
 class _Endpoint:
     """A worker's pub/sub endpoint on the backbone."""
 
+    broadcaster = None
+
     def __init__(self, backbone: _Backbone) -> None:
         self.backbone = backbone
         self.killed = False
@@ -205,7 +214,7 @@ class _Worker:
         """Once the records this worker sends again are out, and have reached the others."""
         task = self.stats._resend_task
         if task is not None:
-            await asyncio.wait({task})
+            await until(task.done)
         await self.endpoint.backbone.settled()
 
     def listed(self) -> dict[str, int]:
@@ -237,9 +246,64 @@ class _FirstRoundOnly(OpalStatistics):
         await self._keepalive_round()
 
 
-async def _started(backbone: _Backbone) -> _Worker:
+def _table(stats: OpalStatistics, requesting_worker_id: str = "new") -> SyncResponse:
+    """The answer of a worker of 0.10.0 that holds what ``stats`` does."""
+    return SyncResponse(
+        requesting_worker_id=requesting_worker_id,
+        clients=stats._state.clients,
+        rpc_id_to_client_id=stats._rpc_id_to_client_id,
+    )
+
+
+class _StatisticsOf0100(_FirstRoundOnly):
+    """The statistics of a worker of opal-server 0.10.0, as far as other workers can tell.
+
+    It answers a request with its whole table, unless it saw another answer to
+    it, takes every record of the first table sent to it, puts a record it gets
+    in place of the one it holds, and never sends its clients' records again.
+    """
+
+    def __init__(self, endpoint: PubSubEndpoint) -> None:
+        super().__init__(endpoint)
+        self._answered: set[str] = set()
+
+    @override
+    def _send_records_again_soon(self) -> None:
+        return None
+
+    @override
+    async def _keepalive_round(self) -> None:
+        await self._expire_old_servers()
+        self._publish(KEEPALIVE, {"worker_id": self._worker_id})
+
+    @override
+    async def _receive_other_worker_wakeup_message(
+        self, _subscription: Subscription, sync_request: object
+    ) -> None:
+        asking = SyncRequest.model_validate(sync_request).requesting_worker_id
+        if asking != self._worker_id and self._state.clients and asking not in self._answered:
+            self._publish(STATE_SYNC, _table(self, asking).model_dump())
+
+    @override
+    async def _receive_other_worker_synced_state(
+        self, _subscription: Subscription, sync_response: object
+    ) -> None:
+        response = SyncResponse.model_validate(sync_response)
+        self._answered.add(response.requesting_worker_id)
+        if response.requesting_worker_id != self._worker_id or self._synced_after_wakeup.is_set():
+            return
+        for records in response.clients.values():
+            for record in records:
+                self._heard_of(record.worker_id, self._listening_since)
+                self._keep(record)
+        self._synced_after_wakeup.set()
+
+
+async def _started(
+    backbone: _Backbone, statistics_type: type[OpalStatistics] = _FirstRoundOnly
+) -> _Worker:
     endpoint = _Endpoint(backbone)
-    stats = _FirstRoundOnly(cast(PubSubEndpoint, endpoint))
+    stats = statistics_type(cast(PubSubEndpoint, endpoint))
     await stats.run()
     return _Worker(stats, endpoint)
 
@@ -273,24 +337,35 @@ def quick_statistics(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(statistics, "SLEEP_TIME_FOR_BROADCASTER_READER_TO_START", 0)
     monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", statistics.MIN_TIME_TO_WAIT)
     monkeypatch.setattr(statistics, "_RESEND_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(statistics, "_RESEND_REST_SECONDS", 0)
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_statistics")
+@pytest.mark.parametrize(
+    "surviving",
+    [
+        pytest.param(_FirstRoundOnly, id="this-release-survives"),
+        pytest.param(_StatisticsOf0100, id="0.10.0-survives"),
+    ],
+)
 async def test_each_worker_lists_a_killed_workers_client_once_after_the_timeout(
-    clock: type[_Clock],
+    clock: type[_Clock], surviving: type[OpalStatistics]
 ) -> None:
     """As in ``opal-server run`` when one of its two workers is killed and started again.
 
+    A survivor of 0.10.0 answers the new worker with its whole table, which
+    still holds the killed worker's record.
+
     Mutation: without the records dropped with their worker, the survivor listed
-    kit-two twice; without the answer taken when a client came first, the new
-    worker did not list kit-one; counting the killed worker from the answer, the
+    kit-two twice; without that table taken when a client came first, the new
+    worker did not list kit-one; counting the killed worker from that table, the
     new worker listed kit-two twice a round longer; without a record counted as
     word from its worker, the survivor dropped kit-two's new record before the
     new worker's first keepalive.
     """
     backbone = _Backbone()
-    survivor, killed = await _started(backbone), await _started(backbone)
+    survivor, killed = await _started(backbone, surviving), await _started(backbone)
     await survivor.connect("kit-one")
     await killed.connect("kit-two")
     await backbone.settled()
@@ -310,7 +385,7 @@ async def test_each_worker_lists_a_killed_workers_client_once_after_the_timeout(
         await new.connect("kit-two")
         await survivor.keepalive_round()
         clock.seconds += 3
-        await backbone.settled()
+        await survivor.records_sent_again()
 
         clock.seconds += 7
         for worker in (survivor, new):
@@ -632,7 +707,7 @@ async def _keepalives(stats: OpalStatistics, *workers: str) -> None:
 async def _records_sent_again(stats: OpalStatistics) -> None:
     task = stats._resend_task
     if task is not None:
-        await asyncio.wait({task})
+        await until(task.done)
     await stats._publish_tasks.shutdown()
 
 
@@ -725,9 +800,11 @@ async def test_a_worker_heard_again_while_the_records_go_out_gets_them_all_once_
     await until(lambda: endpoint.published)
     await _keepalives(stats, "late")  # in the pause after the first record
     loop_clock.advance(pause)
-    sending = stats._resend_task
-    await until(lambda: len(endpoint.published) > len(records) or sending is None or sending.done())
-    loop_clock.advance(pause)  # the pause of the records' second going out
+    await until(lambda: len(endpoint.published) == len(records))
+    await loop_turns()
+    loop_clock.advance(pause * statistics._RESEND_REST_FACTOR)  # the rest after the first time
+    await until(lambda: len(endpoint.published) == len(records) + 1)
+    loop_clock.advance(pause)
     await _records_sent_again(stats)
 
     sent = [([ADD_CLIENT], record.model_dump()) for record in records]
@@ -1082,9 +1159,15 @@ class _Member:
 
 
 def _member(
-    backbone: SharedBackbone, broadcast_type: Callable[[str], Broadcast] | None = None
+    backbone: SharedBackbone,
+    broadcast_type: Callable[[str], Broadcast] | None = None,
+    *,
+    buffer_size: int = 10_000,
 ) -> _Member:
-    """A worker whose broadcaster connects with ``broadcast_type``, the backbone's own if None."""
+    """A worker whose broadcaster connects with ``broadcast_type``, the backbone's own if None.
+
+    In a gap the broadcaster holds the latest ``buffer_size`` broadcasts.
+    """
     notifier = EventNotifier()
     broadcaster = EventBroadcaster(
         "memory://",
@@ -1095,6 +1178,7 @@ def _member(
         backoff_max=0.02,
         operation_timeout=1.0,
         settle_seconds=0.05,
+        buffer_size=buffer_size,
     )
     endpoint = PubSubEndpoint(broadcaster=broadcaster, notifier=notifier)
     return _Member(OpalStatistics(endpoint), endpoint, broadcaster)
@@ -1105,12 +1189,13 @@ async def _fleet(
     backbone: SharedBackbone, *members: _Member
 ) -> AsyncGenerator[tuple[_Member, ...]]:
     """``members``, each listening to the backbone, with their statistics running."""
+    listening = backbone.subscriber_count() + len(members)
     async with AsyncExitStack() as stack:
         for member in members:
             await stack.enter_async_context(member.broadcaster.get_listening_context())
             stack.push_async_callback(member.stats._publish_tasks.shutdown)
             stack.push_async_callback(member.stats.stop)
-        await until(lambda: backbone.subscriber_count() == len(members))
+        await until(lambda: backbone.subscriber_count() == listening)
         for member in members:
             await member.stats.run()
         yield members
@@ -1133,6 +1218,7 @@ async def test_on_the_library_broadcaster_each_worker_lists_every_client_after_a
     monkeypatch.setattr(statistics, "SLEEP_TIME_FOR_BROADCASTER_READER_TO_START", 0)
     monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", statistics.MIN_TIME_TO_WAIT)
     monkeypatch.setattr(statistics, "_RESEND_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(statistics, "_RESEND_REST_SECONDS", 0)
     backbone = SharedBackbone()
     async with _fleet(backbone, _member(backbone), _member(backbone)) as (one, two):
         await one.connect("kit-one")
@@ -1195,6 +1281,7 @@ async def test_on_the_library_broadcaster_a_worker_whose_broadcasts_failed_is_li
     monkeypatch.setattr(statistics, "SLEEP_TIME_FOR_BROADCASTER_READER_TO_START", 0)
     monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", statistics.MIN_TIME_TO_WAIT)
     monkeypatch.setattr(statistics, "_RESEND_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(statistics, "_RESEND_REST_SECONDS", 0)
     backbone = SharedBackbone()
     muting = _Muting(backbone)
     async with _fleet(backbone, _member(backbone, muting), _member(backbone)) as (quiet, other):
