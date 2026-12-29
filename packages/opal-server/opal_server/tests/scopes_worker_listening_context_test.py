@@ -124,6 +124,9 @@ class _FakeStatistics:
     def remove_client(self, *a: Any, **k: Any) -> None:
         pass
 
+    async def sync_after_gap(self) -> None:
+        pass
+
 
 @pytest.fixture
 def scopes_config(tmp_path: Path) -> Iterator[None]:

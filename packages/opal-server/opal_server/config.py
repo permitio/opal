@@ -1608,8 +1608,8 @@ class OpalServerConfig(Confi):
     STATISTICS_WAKEUP_CHANNEL = confi.str(
         "STATISTICS_WAKEUP_CHANNEL",
         "__opal_stats_wakeup",
-        description="The topic a waking-up OPAL server uses to notify others he needs their "
-        "statistics data",
+        description="The topic on which a server asks the other servers for the records of "
+        "their clients: when it starts, and after a gap in its subscription to the backbone",
     )
     STATISTICS_STATE_SYNC_CHANNEL = confi.str(
         "STATISTICS_STATE_SYNC_CHANNEL",

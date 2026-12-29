@@ -773,6 +773,7 @@ opal_server.statistics:OpalStatistics.run async function ()
 opal_server.statistics:OpalStatistics.state attribute
 opal_server.statistics:OpalStatistics.state_brief attribute
 opal_server.statistics:OpalStatistics.stop async function ()
+opal_server.statistics:OpalStatistics.sync_after_gap async function ()
 opal_server.statistics:PROBLEMS_LISTED attribute
 opal_server.statistics:RECORD_OVERHEAD_BYTES attribute
 opal_server.statistics:SLEEP_TIME_FOR_BROADCASTER_READER_TO_START attribute

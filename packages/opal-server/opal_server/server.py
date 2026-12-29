@@ -629,6 +629,8 @@ class OpalServer:
                 if self.broadcast_listening_context is not None:
                     await self._start_listening(self.broadcast_listening_context)
                 if self.opal_statistics is not None:
+                    if self.pubsub.broadcaster is not None:
+                        self.pubsub.broadcaster.on_reconnect(self.opal_statistics.sync_after_gap)
                     self._statistics_task = asyncio.create_task(self.opal_statistics.run())
                     self._statistics_task.add_done_callback(_log_statistics_failure)
                     self.pubsub.endpoint.notifier.register_unsubscribe_event(

@@ -276,6 +276,9 @@ class OpalStatistics:
         self._full = False
         self._lock = asyncio.Lock()
         self._synced_after_wakeup = asyncio.Event()
+        # Whether a request of this worker went out: from the next gap on it takes no list
+        # (SyncResponse). False while the broadcaster holds the request made at the start.
+        self._request_went_out = False
         # The channels that left before this worker took a list of clients (SyncResponse),
         # and when: it skips them in that list. Each is kept for the keepalive timeout.
         self._left_before_list: dict[str, datetime] = {}
@@ -466,7 +469,7 @@ class OpalStatistics:
         It sends nothing while the broadcaster is in a gap, and ends when one
         begins: the broadcaster would hold the records, and drop the updates it
         holds to make room for them. The time it sent until then counts for the
-        rest.
+        rest. ``sync_after_gap`` has all of them sent once the gap is over.
         """
         clock = asyncio.get_running_loop().time
         try:
@@ -634,6 +637,9 @@ class OpalStatistics:
         await asyncio.sleep(SLEEP_TIME_FOR_BROADCASTER_READER_TO_START)
         if self._stopped:
             return
+        broadcaster = self._endpoint.broadcaster
+        if broadcaster is None or (broadcaster.is_connected and not broadcaster.gap_count):
+            self._request_went_out = True
         # Let all the other opal servers know that new opal server started
         logger.info("sending stats wakeup message: {}", self._worker_id)
         self._publish(
@@ -641,6 +647,44 @@ class OpalStatistics:
             SyncRequest(requesting_worker_id=self._worker_id).model_dump(),
         )
         self._periodic_keepalive_task = asyncio.create_task(self._periodic_server_keepalive())
+
+    async def sync_after_gap(self) -> None:
+        """Ask the other workers for their clients, after a gap in this worker's subscription.
+
+        The broadcaster calls it once the gap is over (``on_reconnect``). In a gap
+        that only this worker had, it missed the clients that connected to the
+        others, or left them. It asks as when it started, and lists those that
+        connected once their records come. It forgets no record: after an outage
+        of the whole backbone, where every broadcaster sends what it held, it
+        missed nothing, and its list would only get short until the records came.
+        So a client that left another worker in a gap of this worker alone stays
+        listed here until that worker goes.
+
+        A worker of an earlier release answers with its whole table, which can
+        hold clients that left. This worker takes one only for its request at the
+        start, so none from now on, unless that request only goes out now: the
+        broadcaster held it, as this worker could not connect at first.
+
+        It sends the records of its own clients again too, for a worker that
+        asked for them during the gap, or whose sending the gap ended.
+
+        The hooks before this one can take long, and another gap can begin
+        meanwhile. Then it does nothing: the broadcaster calls it after that one.
+        """
+        if self._stopped or self._in_gap():
+            return
+        logger.info(
+            "Statistics: asking the other workers for their clients again after a broadcaster gap"
+        )
+        if self._request_went_out:
+            self._synced_after_wakeup.set()
+            self._left_before_list.clear()
+        self._request_went_out = True
+        self._publish(
+            opal_server_config.STATISTICS_WAKEUP_CHANNEL,
+            SyncRequest(requesting_worker_id=self._worker_id).model_dump(),
+        )
+        self._send_records_again_soon()
 
     async def stop(self) -> None:
         """Stop sending this worker's keepalive, and the records of its clients again.
@@ -676,14 +720,15 @@ class OpalStatistics:
     async def _receive_other_worker_wakeup_message(
         self, _subscription: Subscription, sync_request: object
     ) -> None:
-        """Send the records of this worker's clients again, for a worker that starts.
+        """Send the records of this worker's clients again, for a worker that asks for them.
 
-        Every worker sends those of its own clients, one record a message
-        (``_send_records_again``), so the worker that starts gets them all. One
-        worker's whole table would lack the clients that worker lacks, as when
-        it is starting itself, and is one message, which Postgres's NOTIFY
-        refuses past a few dozen channels. A worker of an earlier release still
-        answers with its table (``SyncResponse``).
+        A worker asks when it starts, and after a gap in its subscription to the
+        backbone (``sync_after_gap``). Every worker sends those of its own
+        clients, one record a message (``_send_records_again``), so the worker
+        that asks gets them all. One worker's whole table would lack the clients
+        that worker lacks, as when it is starting itself, and is one message,
+        which Postgres's NOTIFY refuses past a few dozen channels. A worker of
+        an earlier release still answers with its table (``SyncResponse``).
 
         Args:
             _subscription (Subscription): not used, we get it from callbacks.
@@ -713,7 +758,8 @@ class OpalStatistics:
 
         The request is this worker's or another's: every worker gets the
         answer, and only the one that asked takes the data, once, also when
-        clients connected to it first. It takes only the records of
+        clients connected to it first, and not after a later gap in its
+        subscription (``sync_after_gap``). It takes only the records of
         channels it has not heard of itself: a channel whose record it holds
         came with that record, and one that left while the data was on its way
         is not brought back. Nor is one that ``rpc_id_to_client_id`` does not
@@ -900,7 +946,7 @@ class OpalStatistics:
     async def remove_client(self, rpc_id: str, _topics: TopicList, *, publish: bool = True) -> None:
         """Remove client record from statistics state.
 
-        Until this worker takes a list of clients from a worker of an earlier
+        While this worker may take a list of clients from a worker of an earlier
         release, it remembers the channel, which that list may still name.
 
         Args:

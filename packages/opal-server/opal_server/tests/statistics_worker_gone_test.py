@@ -107,8 +107,9 @@ class _Backbone:
     A killed worker hears nothing, and nothing it publishes goes out. A publish
     made while the backbone is ``down``, or by a ``muted`` worker, reaches only
     its own worker: the others never get it. A muted worker still hears the
-    others. A worker whose event loop is ``held`` up handles what reaches it
-    only once it is released.
+    others. A ``deaf`` worker never gets what the others publish meanwhile, as
+    during a gap in its subscription. A worker whose event loop is ``held`` up
+    handles what reaches it only once it is released.
     """
 
     def __init__(self) -> None:
@@ -133,7 +134,7 @@ class _Backbone:
     ) -> None:
         try:
             for endpoint, topic, callback in list(self._listeners):
-                reached = endpoint is sender or to_others
+                reached = endpoint is sender or (to_others and not endpoint.deaf)
                 if topic in topics and reached and not sender.killed and not endpoint.killed:
                     heard = Subscription(id=topic, subscriber_id="worker", topic=topic)
                     if endpoint.held:
@@ -161,6 +162,7 @@ class _Endpoint:
         self.backbone = backbone
         self.killed = False
         self.muted = False
+        self.deaf = False
         self.held = False
         self.waiting: list[tuple[_Callback, Subscription, object]] = []
 

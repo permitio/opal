@@ -661,6 +661,15 @@ time.
   logs `Set client statistics` (INFO) for each client connection. 0.10.0 workers take these records
   and list each client once. Until they are upgraded, their own clients are listed on a new worker
   within the limits of 0.10.0. See [OPAL Statistics](/tutorials/monitoring_opal#opal-statistics).
+- **`GET /statistics` lists the clients that connected during a gap in a worker's broadcaster
+  subscription.** A worker that lost the backbone alone, for less than about
+  [`OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT`](/getting-started/configuration#opal_statistics_server_keepalive_timeout),
+  missed the clients that connected to the other workers meanwhile, and left them out until they
+  connected again. After each gap a worker now asks the other workers for their clients, and sends
+  the records of its own clients again; it logs `Statistics: asking the other workers for their
+  clients again after a broadcaster gap` (INFO). A client that left another worker during a gap
+  that only one worker had stays listed there, as in 0.10.0, until the other worker stops. See
+  [OPAL Statistics](/tutorials/monitoring_opal#opal-statistics).
 - **`GET /statistics` no longer lists a client that disconnected while a starting worker's list
   of clients was on its way.** The starting worker listed it until it restarted.
 
