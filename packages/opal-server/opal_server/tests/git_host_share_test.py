@@ -574,6 +574,38 @@ async def test_a_local_failure_does_not_lift_the_limit() -> None:
         await probe
 
 
+@pytest.mark.asyncio
+async def test_a_timeout_told_once_the_op_is_gone_counts_for_its_host() -> None:
+    """A git op that ends after its first try raises its timeout early, with nothing of it left.
+
+    The host's only op then is gone before its timeout is told, and with it the host's record.
+    """
+
+    async def _over_before_its_timeout(*, on_gone: OnGone, on_started: Callable[[], None]) -> Never:
+        on_started()
+        on_gone(_FAILED)
+        msg = "git was stopped after its first try"
+        raise git_cli.GitCliTimeoutError(msg)
+
+    for n in range(2):
+        with pytest.raises(TimeoutError):
+            await run_git_cli_op(
+                _over_before_its_timeout,
+                timeout=_AN_HOUR,
+                busy_key=f"early-{n}",
+                hosts=(_HOST,),
+            )
+
+    clock = LoopClock()
+    probe = asyncio.ensure_future(_cli("early-probe", hang=True, op_timeout=_AN_HOUR))
+    await _settle()
+    with pytest.raises(GitHostShareExceededError):
+        await _cli("early-refused", hang=False)
+    clock.advance(2 * _AN_HOUR)
+    with pytest.raises(TimeoutError):
+        await probe
+
+
 @contextmanager
 def _forked_here() -> Generator[None]:
     """Run the fork handler in this process, as a worker forked now would, until the block ends.

@@ -1867,9 +1867,8 @@ class _HostOp:
                 return
             self._timed_out = True
             for host in self._hosts:
-                ops = _host_ops.get(host)
-                if ops is None:
-                    continue
+                # None when the op was the host's only one and is gone already.
+                ops = _host_ops.setdefault(host, _HostOps())
                 ops.unanswered += 1
                 if not self._gone and not self._overdue:
                     ops.timed_out += 1
