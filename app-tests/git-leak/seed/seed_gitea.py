@@ -59,7 +59,7 @@ def _ensure_token(base_url: str, user: str, password: str) -> str:
         f"{base_url}/api/v1/users/{user}/tokens",
         auth=(user, password),
         json={"name": name, "scopes": ["write:repository", "write:user"]},
-        timeout=10,
+        timeout=30,
     )
     if resp.status_code == 201:
         # Gitea answers the new token's secret as a str.
@@ -68,13 +68,13 @@ def _ensure_token(base_url: str, user: str, password: str) -> str:
     requests.delete(
         f"{base_url}/api/v1/users/{user}/tokens/{name}",
         auth=(user, password),
-        timeout=10,
+        timeout=30,
     )
     resp = requests.post(
         f"{base_url}/api/v1/users/{user}/tokens",
         auth=(user, password),
         json={"name": name, "scopes": ["write:repository", "write:user"]},
-        timeout=10,
+        timeout=30,
     )
     resp.raise_for_status()
     return cast("str", resp.json()["sha1"])
@@ -82,14 +82,14 @@ def _ensure_token(base_url: str, user: str, password: str) -> str:
 
 def _ensure_repo(base_url: str, token: str, user: str, name: str) -> None:
     headers = {"Authorization": f"token {token}"}
-    exists = requests.get(f"{base_url}/api/v1/repos/{user}/{name}", headers=headers, timeout=10)
+    exists = requests.get(f"{base_url}/api/v1/repos/{user}/{name}", headers=headers, timeout=30)
     if exists.status_code == 200:
         return
     created = requests.post(
         f"{base_url}/api/v1/user/repos",
         headers=headers,
         json={"name": name, "private": False, "auto_init": False},
-        timeout=10,
+        timeout=30,
     )
     created.raise_for_status()
 
@@ -158,7 +158,7 @@ def main() -> int:
             head = requests.get(
                 f"{base_url}/api/v1/repos/{user}/{name}/branches/main",
                 headers={"Authorization": f"token {token}"},
-                timeout=10,
+                timeout=30,
             )
             if head.status_code != 200:
                 _push_policy(base_url, token, user, name, workdir)

@@ -72,6 +72,7 @@ def test_boot_loads_all_scopes(opal: OpalServerClient, repo_count: int) -> None:
         time.sleep(2)
     elapsed = time.time() - start
 
+    # Real time on purpose: the time a boot of real clones takes is what this measures.
     boot_target_seconds = int(os.environ.get("BOOT_TARGET_SECONDS", "2000"))
     print(f"boot served {len(served)}/{n} scopes in {elapsed:.1f}s (target {boot_target_seconds}s)")
     assert len(served) == n, f"only {len(served)}/{n} scopes served after boot"

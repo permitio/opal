@@ -29,6 +29,7 @@ import pygit2
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
@@ -681,7 +682,8 @@ def test_a_wait_for_sh_that_fails_while_a_stop_runs_still_ends_the_op(
     lock released, rather than at the end of the kill grace, an hour here.
 
     The timeout counts from once sh has started: sh's start returns here
-    only once the held git has said that a SIGTERM no longer ends it.
+    only once the held git has said that a SIGTERM no longer ends it. It runs
+    out as the test moves the loop's clock on.
     """
     monkeypatch.delattr(os, "pidfd_open", raising=False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 3600.0)
@@ -703,18 +705,26 @@ def test_a_wait_for_sh_that_fails_while_a_stop_runs_still_ends_the_op(
     gone: list[bool | None] = []
 
     async def main() -> None:
-        with pytest.raises(GitCliTimeoutError):
-            await asyncio.wait_for(
-                cli_fetch(
-                    clone,
-                    "origin",
-                    _source(git_origin.url),
-                    prune=False,
-                    timeout=0.2,
-                    on_gone=gone.append,
-                ),
-                30,
+        clock = LoopClock()
+        started = asyncio.Event()
+        fetching = asyncio.create_task(
+            cli_fetch(
+                clone,
+                "origin",
+                _source(git_origin.url),
+                prune=False,
+                timeout=3600,
+                on_gone=gone.append,
+                on_started=started.set,
             )
+        )
+        async with asyncio.timeout(30):
+            await started.wait()
+        await loop_turns()  # to the wait for git's group, which counts the timeout
+        clock.advance(3600)
+        with pytest.raises(GitCliTimeoutError):
+            async with asyncio.timeout(30):
+                await fetching
         await _until(lambda: gone)
 
     with capture_records() as logs:

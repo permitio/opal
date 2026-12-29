@@ -33,10 +33,11 @@ async def test_retry_failure() -> None:
         # Use an event on an invalid port - and only to attempts
         retry_config = HttpFetchProvider.DEFAULT_RETRY_CONFIG.copy()
         retry_config["stop"] = tenacity.stop.stop_after_attempt(2)
+        retry_config["wait"] = tenacity.wait_none()
         event = HttpFetchEvent(url="http://localhost:25", retry=retry_config)
         # queue the event
         await engine.queue_fetch_event(event, callback)
         # wait for the failure callback
-        await asyncio.wait_for(got_error.wait(), 25)
+        await asyncio.wait_for(got_error.wait(), 30)
         assert not got_data_event.is_set()
         assert got_error.is_set()

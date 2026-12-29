@@ -16,9 +16,9 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opal_client.policy_store.cedar_client import CedarClient
+from opal_common.http_utils import UnexpectedStatusError
 from opal_common.schemas.policy import DeletedFiles, PolicyBundle, RegoModule
 from opal_common.tests.redaction_fixtures import capture_logs
-from tenacity import RetryError
 
 PERMIT = "permit(principal, action, resource);"
 BROKEN = "permit(principal, action"
@@ -167,8 +167,8 @@ async def test_a_read_that_the_agent_refuses_names_the_status(
         aiofiles.open(tmp_path / "backup.json", "w") as backup,
     ):
         client = CedarClient(cedar_server_url=str(server.make_url("")).rstrip("/"))
-        with pytest.raises(RetryError) as refused:
+        with pytest.raises(UnexpectedStatusError) as refused:
             await client.full_export(backup)
 
-    assert "401" in str(refused.value.last_attempt.exception())
+    assert "401" in str(refused.value)
     assert (tmp_path / "backup.json").read_text() == ""

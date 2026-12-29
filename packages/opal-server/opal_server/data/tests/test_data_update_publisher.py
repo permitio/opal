@@ -17,6 +17,7 @@ from opal_common.fetcher.providers.http_fetch_provider import (
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.topics.publisher import ServerSideTopicPublisher, TopicPublisher
+from opal_server.backbone import POSTGRES_NOTIFY_MAX_BYTES
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import (
     DataUpdatePublisher,
@@ -24,7 +25,6 @@ from opal_server.data.data_update_publisher import (
     broadcast_too_big,
     refuse_oversized_data_update,
 )
-from opal_server.pubsub_resilience import POSTGRES_NOTIFY_MAX_BYTES
 from opal_server.tests.scope_fakes import RecordingPubSub as _RecordingPublisher
 
 

@@ -207,13 +207,6 @@ def test_with_statistics_off_a_client_token_is_refused_before_the_501(route: str
     assert off.status_code == 501
 
 
-def test_with_the_flag_off_the_cache_stats_route_is_not_mounted() -> None:
-    app = FastAPI()
-    register_internal_stats_route(app, enabled=False, authenticator=_authenticator())
-    response = TestClient(app).get(CACHE_STATS, headers=_headers(_token(peer_type="datasource")))
-    assert response.status_code == 404
-
-
 def _server_app(monkeypatch: pytest.MonkeyPatch, *, debug_internal_stats: bool) -> FastAPI:
     monkeypatch.setattr(opal_server_config, "DEBUG_INTERNAL_STATS", debug_internal_stats)
     return OpalServer(

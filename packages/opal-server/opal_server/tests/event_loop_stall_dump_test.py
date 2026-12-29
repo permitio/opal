@@ -209,6 +209,7 @@ from opal_server.server import OpalServer
 
 
 def stall_after_the_servers_shutdown():
+    # Real time: a timer left armed fires on faulthandler's own thread, which no fake clock holds.
     time.sleep(1.0)
     print("stalled after the shutdown")
 

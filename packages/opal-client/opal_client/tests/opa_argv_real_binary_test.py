@@ -17,8 +17,10 @@ missing instrument is not evidence that the argv is correct.
 
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import time
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -30,9 +32,10 @@ from opal_client.engine.options import (
     OpaServerOptions,
 )
 from opal_client.engine.runner import OpaRunner
+from opal_common.tests.keyless_start import free_port
 
-# A port nothing else in the suite binds; the server is killed immediately.
-PROBE_ADDR = "127.0.0.1:18181"
+# How long opa may take to exit at a bad flag, or to listen with good ones: only a hang runs out.
+START_SECONDS = 30
 
 
 def _find_opa() -> str | None:
@@ -60,24 +63,38 @@ requires_opa = pytest.mark.skipif(
 )
 
 
-def _run_opa(args: Iterable[str]) -> str:
-    """Start opa with these args and return its first output.
+def _listening(port: int) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+    except OSError:
+        return False
+    return True
 
-    A flag error makes opa exit immediately; a good argv starts the
-    server, so the call is bounded by a timeout and the process killed
-    either way.
+
+def _run_opa(args: Iterable[str]) -> str:
+    """Start opa with these args and return what it printed.
+
+    It listens on a free port of its own instead of the ``--addr`` in ``args``. A flag error
+    makes opa exit at once. With good flags it listens, which it does only once it has taken
+    every flag, and is killed then.
     """
     assert OPA_BINARY is not None, "run only by tests marked requires_opa"
+    port = free_port()
+    argv = [f"--addr=127.0.0.1:{port}" if a.startswith("--addr=") else a for a in args]
     proc = subprocess.Popen(
-        [OPA_BINARY, *list(args)],
+        [OPA_BINARY, *argv],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
     )
     try:
-        out, _ = proc.communicate(timeout=4)
-    except subprocess.TimeoutExpired:
-        # still running == it accepted the flags and bound the port
+        deadline = time.monotonic() + START_SECONDS
+        while proc.poll() is None and not _listening(port):
+            assert time.monotonic() < deadline, (
+                f"opa neither exited nor listened in {START_SECONDS} s: {argv}"
+            )
+            time.sleep(0.05)
+    finally:
         proc.kill()
         out, _ = proc.communicate()
     return out or ""
@@ -85,9 +102,7 @@ def _run_opa(args: Iterable[str]) -> str:
 
 def _argv_for(options: OpaServerOptions) -> list[str]:
     """The production argv builder, not a replica of it."""
-    args = OpaRunner(options=options).get_arguments()
-    # point the probe at a port the suite does not otherwise use
-    return [a if not a.startswith("--addr=") else f"--addr={PROBE_ADDR}" for a in args]
+    return OpaRunner(options=options).get_arguments()
 
 
 OPTION_CASES = {
@@ -130,7 +145,7 @@ def test_real_opa_rejects_the_regression_argv() -> None:
     broken = [
         "run",
         "--server",
-        f"--addr={PROBE_ADDR}",
+        "--addr=127.0.0.1:8181",
         "--authentication=AuthenticationScheme.off",
         "--authorization=AuthorizationScheme.off",
         "--log-level=LogLevel.info",

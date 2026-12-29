@@ -109,7 +109,10 @@ def _assert_logged_and_redacted(text: list[str], serialized: list[str], fragment
 
 
 def _raise_always(error: Exception) -> _MakeBundle:
-    def make_bundle(_self: GitPolicyFetcher, _base_hash: str | None) -> Never:
+    def make_bundle(
+        _self: GitPolicyFetcher, _base_hash: str | None, *, head: str | None = None
+    ) -> Never:
+        del head  # the route passes it by keyword; it fails whatever it is given
         raise error
 
     return make_bundle
@@ -119,7 +122,10 @@ def _not_populated_then(error: Exception) -> _MakeBundle:
     """First attempt: clone not populated yet; every later attempt: ``error``."""
     calls: list[str | None] = []
 
-    def make_bundle(_self: GitPolicyFetcher, base_hash: str | None) -> Never:
+    def make_bundle(
+        _self: GitPolicyFetcher, base_hash: str | None, *, head: str | None = None
+    ) -> Never:
+        del head  # the route passes it by keyword; the attempt count decides
         calls.append(base_hash)
         if len(calls) == 1:
             msg = "clone not populated"

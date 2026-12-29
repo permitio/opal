@@ -57,13 +57,14 @@ async def test_a_cancelled_caller_does_not_wait_for_work_that_has_not_begun() ->
     loop = asyncio.get_running_loop()
     loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
     release = threading.Event()
-    other = loop.run_in_executor(None, release.wait, 30)
+    # It ends by itself only after the guard below has run out.
+    other = loop.run_in_executor(None, release.wait, 60)
     ran: list[str] = []
     caller = asyncio.create_task(run_to_its_end(lambda: ran.append("the work")))
     await asyncio.sleep(0)
 
     caller.cancel()
-    await asyncio.wait({caller}, timeout=5)
+    await asyncio.wait({caller}, timeout=30)
     ended_before_the_other = caller.done()
     release.set()
     with pytest.raises(asyncio.CancelledError):

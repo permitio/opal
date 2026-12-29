@@ -186,7 +186,7 @@ def opened(monkeypatch: pytest.MonkeyPatch) -> list[_Recorded]:
 def test_each_request_closes_the_repo_it_opened(
     client: TestClient, opened: list[_Recorded], params: dict[str, str], status: int
 ) -> None:
-    """Every request closes the git.Repo it opened, the 404 included.
+    """Every git.Repo a request opens is closed: its own, and its build's; the 404 included.
 
     An open git.Repo keeps `git cat-file` processes, and the packs they read,
     until it is closed.
@@ -194,5 +194,5 @@ def test_each_request_closes_the_repo_it_opened(
     for _ in range(3):
         assert client.get("/policy", params=params).status_code == status
 
-    assert len(opened) == 3
+    assert len(opened) == (3 if status == 404 else 6)
     assert all(repo.closed for repo in opened)

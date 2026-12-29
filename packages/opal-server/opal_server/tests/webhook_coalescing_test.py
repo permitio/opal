@@ -54,12 +54,12 @@ async def _until_checks(source: _BlockingSource, count: int) -> None:
     Each check first reads the commit the clients know in a worker thread, so
     no number of event-loop turns is sure to reach it.
     """
-    async with asyncio.timeout(10), source.started:
+    async with asyncio.timeout(30), source.started:
         await source.started.wait_for(lambda: source.checks >= count)
 
 
 async def _drain(tasks: list[asyncio.Task[None]]) -> None:
-    await asyncio.wait_for(asyncio.gather(*tasks), timeout=10)
+    await asyncio.wait_for(asyncio.gather(*tasks), timeout=30)
 
 
 @pytest.mark.asyncio

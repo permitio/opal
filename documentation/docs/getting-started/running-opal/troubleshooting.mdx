@@ -9,11 +9,14 @@ In case the client cannot connect to the server, this may be a networking/dns is
 OPAL client is configured to keep the connection with server open, and in case of disconnection - retry again and again to reconnect. But if something is wrong with the server address (server is down / unreachable / dns not configured) you might see the following logs:
 
 ```
-2021-06-27T15:58:12.564384+0300 |fastapi_websocket_pubsub.pub_sub_client    | INFO  | Trying to connect to Pub/Sub server - ws://localhost:7002/ws
-2021-06-27T15:58:12.564687+0300 |fastapi_websocket_rpc.websocket_rpc_client | INFO  | Trying server - ws://localhost:7002/ws
-2021-06-27T15:58:12.567187+0300 |fastapi_websocket_rpc.websocket_rpc_client | INFO  | RPC connection was refused by server
+2026-12-28T02:12:59.824011+0000 | fastapi_websocket_rpc.websocket_rpc_c...|WARNING | RPC connection failed (ConnectionRefusedError, errno 111)
+2026-12-28T02:12:59.824955+0000 | fastapi_websocket_pubsub.pub_sub_client | INFO  | Connecting to opal-server:7002 again in 0.6s
 ...
 ```
+
+The first line has the type of the error: for example `ConnectionRefusedError` when nothing listens at the address, `gaierror` when the host name cannot be resolved, and `TimeoutError` when the server does not answer.
+
+A server address that is not a valid URL, such as `OPAL_SERVER_URL=opal-server:7002` without `http://`, is not tried again. The client logs `The URL of the OPAL server is not valid` with the settings to check, and stops. In offline mode, once the backup is loaded, it runs on without the server instead.
 
 #### OPAL Log verbosity
 

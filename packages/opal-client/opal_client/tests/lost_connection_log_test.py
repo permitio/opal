@@ -4,6 +4,7 @@ One that the client ends itself is not.
 """
 
 import asyncio
+import logging
 import socket
 from collections.abc import Callable
 from unittest.mock import AsyncMock
@@ -71,8 +72,14 @@ def _unused_port() -> int:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("make_updater", [DataUpdater, PolicyUpdater], ids=["data", "policy"])
 async def test_the_client_warns_when_it_cannot_reach_the_server(
-    make_updater: Callable[..., DataUpdater | PolicyUpdater],
+    make_updater: Callable[..., DataUpdater | PolicyUpdater], caplog: pytest.LogCaptureFixture
 ) -> None:
+    """The pub/sub library logs each failed attempt, and the wait before the next.
+
+    The attempt at WARNING, with the error's type; the wait at INFO, with the server's address.
+    No line shows the credentials in the URL.
+    """
+    caplog.set_level(logging.INFO, logger="fastapi_ws_rpc")
     port = _unused_port()
     updater = make_updater(
         token="client-token",
@@ -83,18 +90,22 @@ async def test_the_client_warns_when_it_cannot_reach_the_server(
     with capture_logs() as logs:
         await updater.start()
         async with asyncio.timeout(30):
-            while not (warnings := _unreachable_warnings(logs.text)):  # noqa: ASYNC110  # a captured log sets no event
+            while not _records(caplog, "Connecting to "):  # noqa: ASYNC110  # a captured log sets no event
                 await asyncio.sleep(0.01)
         await updater.stop()
 
-    assert f"127.0.0.1:{port}/ws" in warnings[0]
-    assert "ConnectionRefusedError" in warnings[0]
-    assert "retrying in" in warnings[0]
-    assert "url-password" not in "".join(warnings)
+    failure = _records(caplog, "RPC connection failed")[0]
+    assert failure.levelno == logging.WARNING
+    assert failure.getMessage().startswith("RPC connection failed (ConnectionRefusedError")
+    wait = _records(caplog, "Connecting to ")[0]
+    assert wait.levelno == logging.INFO
+    assert wait.getMessage().startswith(f"Connecting to 127.0.0.1:{port} again in ")
+    lines = [record.getMessage() for record in caplog.records] + logs.text
+    assert not [line for line in lines if "url-password" in line]
 
 
-def _unreachable_warnings(lines: list[str]) -> list[str]:
-    return [line for line in lines if "WARNING" in line and "pub/sub connection" in line]
+def _records(caplog: pytest.LogCaptureFixture, start: str) -> list[logging.LogRecord]:
+    return [record for record in caplog.records if record.getMessage().startswith(start)]
 
 
 @pytest.mark.asyncio

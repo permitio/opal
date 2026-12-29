@@ -74,7 +74,7 @@ class OpalServerClient:
         """
         merged: dict[str, Any] = {}
         for i in range(max(1, samples)):
-            resp = requests.get(f"{self.base_url}/internal/git-fetcher-cache-stats", timeout=10)
+            resp = requests.get(f"{self.base_url}/internal/git-fetcher-cache-stats", timeout=30)
             resp.raise_for_status()
             for key, value in resp.json().items():
                 if key != "pid" and isinstance(value, (int, float)):
@@ -272,7 +272,7 @@ class GiteaAdmin:
         resp = requests.get(
             f"{self.base_url}/api/v1/repos/{self._user}/{name}",
             auth=self._auth,
-            timeout=10,
+            timeout=30,
         )
         return resp.status_code == 200
 
@@ -284,7 +284,7 @@ class GiteaAdmin:
                 f"{self.base_url}/api/v1/users/{self._user}/repos",
                 params={"page": page, "limit": 50},
                 auth=self._auth,
-                timeout=10,
+                timeout=30,
             )
             resp.raise_for_status()
             batch = resp.json()
@@ -306,7 +306,7 @@ class GiteaAdmin:
                 "default_branch": "main",
             },
             auth=self._auth,
-            timeout=10,
+            timeout=30,
         )
         resp.raise_for_status()
 
@@ -314,7 +314,7 @@ class GiteaAdmin:
         resp = requests.delete(
             f"{self.base_url}/api/v1/repos/{self._user}/{name}",
             auth=self._auth,
-            timeout=10,
+            timeout=30,
         )
         if resp.status_code not in (204, 404):
             resp.raise_for_status()
@@ -470,11 +470,11 @@ def worker_pids(service: str = "opal_server") -> set[int]:
 # included (scopes/task.py `_SyncPassQueue`).
 SYNC_PASS_ENDED = "Scope sync pass for "
 
-# Logged by a worker's broadcast reader each time it has connected to the
+# Logged by a worker's broadcast reader each time it has subscribed to the
 # backbone channel (at boot, and after each drop), and each time it has lost it
-# or failed to connect to it (pubsub_resilience.py `_read_and_reconnect`).
-BROADCASTER_CONNECTED = "Broadcaster listener connected to channel"
-BROADCASTER_DROPPED = ("Broadcast subscriber ended", "Broadcaster listener error")
+# or failed to connect to it (fastapi_websocket_pubsub's EventBroadcaster).
+BROADCASTER_CONNECTED = "Broadcast reader subscribed"
+BROADCASTER_DROPPED = ("Broadcast connection lost", "Broadcast connection failed")
 
 # A log line with OPAL_LOG_FORMAT_INCLUDE_PID on: "<time> | <pid> | <logger> | ...",
 # where the time may carry color codes.

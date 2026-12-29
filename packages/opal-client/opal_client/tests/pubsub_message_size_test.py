@@ -7,7 +7,9 @@ larger data updates are applied on the open connection.
 
 A message above the client's limit closes the connection (the websocket
 protocol leaves no other way); the client logs a WARNING that names the
-client's and the server's settings, then reconnects.
+client's and the server's settings, then reconnects. So does a message the
+client publishes above the server's limit, which the server closes the
+connection on: the limit that the WARNING's reason names tells the two apart.
 """
 
 import asyncio
@@ -19,7 +21,7 @@ import pytest_asyncio
 import uvicorn
 from fastapi import FastAPI
 from fastapi_websocket_pubsub import PubSubClient, PubSubEndpoint
-from fastapi_websocket_rpc.rpc_channel import RpcChannel
+from fastapi_websocket_rpc.rpc_channel import RpcChannel, RpcChannelClosedException
 from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
@@ -29,12 +31,14 @@ TOPIC = "policy_data"
 
 
 class InProcessPubSubServer:
-    def __init__(self) -> None:
+    def __init__(self, ws_max_size: int = 16 * 1024 * 1024) -> None:
         self.endpoint = PubSubEndpoint()
         app = FastAPI()
         self.endpoint.register_route(app, "/ws")
         self.server = uvicorn.Server(
-            uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning")
+            uvicorn.Config(
+                app, host="127.0.0.1", port=0, log_level="warning", ws_max_size=ws_max_size
+            )
         )
         self.url = ""
 
@@ -61,9 +65,11 @@ class ConnectionCounter:
     def __init__(self) -> None:
         self.connects = 0
         self.connected = asyncio.Event()
+        self.client: PubSubClient | None = None
 
-    async def on_connect(self, _client: PubSubClient, _channel: RpcChannel) -> None:
+    async def on_connect(self, client: PubSubClient, _channel: RpcChannel) -> None:
         self.connects += 1
+        self.client = client
         self.connected.set()
 
 
@@ -140,9 +146,36 @@ async def test_a_message_over_the_limit_is_logged_with_the_setting(
         line for line in logs.text if "WARNING" in line and "OPAL_PUBSUB_MAX_MESSAGE_BYTES" in line
     ]
     assert len(warnings) == 1
-    assert "100000" in warnings[0]
+    assert "(100000 bytes)" in warnings[0]
+    assert "limit of 100000 bytes" in warnings[0]
     assert "OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES" in warnings[0]
     assert "OPAL_DATA_UPDATE_MAX_BYTES" in warnings[0]
+    assert counter.connects == 2
+
+
+@pytest.mark.asyncio
+async def test_a_publish_over_the_servers_limit_is_not_taken_for_a_message_from_the_server() -> (
+    None
+):
+    """Code that embeds the client may publish on an updater's connection."""
+    counter = ConnectionCounter()
+    async with InProcessPubSubServer(ws_max_size=50_000) as pubsub_server:
+        with capture_logs() as logs:
+            updater = await _connected_updater(pubsub_server.url, counter)
+            try:
+                assert counter.client is not None
+                with pytest.raises(RpcChannelClosedException):
+                    await counter.client.publish([TOPIC], data=_update_of(100_000))
+                await asyncio.wait_for(counter.connected.wait(), timeout=30)
+            finally:
+                await asyncio.wait_for(updater.stop(), timeout=30)
+
+    [warning] = [
+        line for line in logs.text if "WARNING" in line and "OPAL_PUBSUB_MAX_MESSAGE_BYTES" in line
+    ]
+    assert "limit of 50000 bytes" in warning
+    assert "refused a message that the client published" in warning
+    assert "on a message from the server larger than" not in warning
     assert counter.connects == 2
 
 

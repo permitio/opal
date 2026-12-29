@@ -38,13 +38,14 @@ from opal_common.schemas.policy_source import (
     UserPassAuthData,
 )
 from opal_common.schemas.scopes import Scope
-from opal_common.tests.loop_clock import LoopClock
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server import server as server_module
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError, GitCliTimeoutError, OnGone, cli_clone, cli_fetch
 from opal_server.git_fetcher import (
+    CloneNotPopulatedError,
     GitConcurrencyLimitExceededError,
     GitPolicyFetcher,
     git_op_in_flight,
@@ -161,11 +162,13 @@ async def test_git_clones_and_fetches(git_origin: GitOrigin, tmp_path: Path) -> 
 
     await fetcher.fetch_and_notify_on_changes()
     second = git_origin.commit("master", {"policy.rego": "package p\n# two\n"})
-    before = (clone / ".git" / "FETCH_HEAD").stat().st_mtime_ns
+    fetch_head = clone / ".git" / "FETCH_HEAD"
+    # Dated at the epoch: the fetch's rewrite moves it, however soon it comes.
+    os.utime(fetch_head, ns=(0, 0))
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
     assert updates_of(fetcher) == [(None, first), (first, second)]
-    assert (clone / ".git" / "FETCH_HEAD").stat().st_mtime_ns > before
+    assert fetch_head.stat().st_mtime_ns > 0
     assert fetcher.clone_source_id in GitPolicyFetcher.repos_last_fetched
     bundle = fetcher.make_bundle()
     assert bundle.hash == second
@@ -457,7 +460,7 @@ async def test_without_a_positive_finite_slot_timeout_an_op_holds_its_slot(
     await _until(lambda: _waiting_for_a_slot() == 1)
 
     clock.advance(_AN_HOUR)  # short of the op's timeout
-    await asyncio.sleep(0.05)  # for a slot given back by then to be taken
+    await loop_turns()  # for a slot given back by then to be taken
     assert _waiting_for_a_slot() == 1
     clock.advance(_AN_HOUR)
     with pytest.raises(GitCliTimeoutError):
@@ -563,14 +566,19 @@ async def test_a_git_error_is_counted_and_backed_off(
     with pytest.raises(GitCliError):
         await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
-    assert _failures(emitted) == [{"op": "fetch", "reason": "git_error"}]
+    # git: "'<path>' does not appear to be a git repository".
+    assert _failures(emitted) == [{"op": "fetch", "reason": "git_error", "cause": "repo_not_found"}]
     entry = GitPolicyFetcher.source_backoff[fetcher.clone_source_id]
     assert entry.consecutive_failures == 1
     assert "GitCliError" in entry.last_error
 
     missing = _fetcher(tmp_path / "base2", _source(f"file://{tmp_path / 'none.git'}"))
     await missing.fetch_and_notify_on_changes()  # logged, not raised
-    assert _failures(emitted)[-1] == {"op": "clone", "reason": "git_error"}
+    assert _failures(emitted)[-1] == {
+        "op": "clone",
+        "reason": "git_error",
+        "cause": "repo_not_found",
+    }
     assert missing.clone_source_id in GitPolicyFetcher.source_backoff
     assert updates_of(missing) == []
 
@@ -648,13 +656,21 @@ async def test_a_bundle_request_during_a_cli_clone_is_held_until_the_clone_lands
     (shims / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
     attempts: list[tuple[Any, ...]] = []
-    make_bundle = api_module._make_bundle
+    missed: list[tuple[Any, ...]] = []
+    shared_bundle = api_module._shared_bundle
 
-    def _counted(*args: Any) -> PolicyBundle:
+    async def _counted(*args: Any) -> PolicyBundle:
         attempts.append(args)
-        return make_bundle(*args)
+        try:
+            return await shared_bundle(*args)
+        except CloneNotPopulatedError:
+            # The request goes on to sleep for its next poll with no await
+            # in between: once a miss is counted, it sleeps.
+            missed.append(args)
+            raise
 
-    monkeypatch.setattr(api_module, "_make_bundle", _counted)
+    monkeypatch.setattr(api_module, "_shared_bundle", _counted)
+    clock = LoopClock()
     app = FastAPI()
     app.include_router(
         init_scope_router(
@@ -676,22 +692,29 @@ async def test_a_bundle_request_during_a_cli_clone_is_held_until_the_clone_lands
     try:
         await _until(started.exists)
         assert not clone.exists()
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://t"
+        ) as client:
             asked = asyncio.ensure_future(client.get("/scopes/scope-1/policy"))
-            # The request's own attempt, and two more while it is held.
-            await _until(lambda: asked.done() or len(attempts) >= 3)
+            # The request's own attempt, and two more while it is held, a poll apart.
+            await _until(lambda: asked.done() or len(missed) >= 1)
+            clock.advance(api_module._CLONE_WAIT_POLL_SECONDS)
+            await _until(lambda: asked.done() or len(missed) >= 2)
+            clock.advance(api_module._CLONE_WAIT_POLL_SECONDS)
+            await _until(lambda: asked.done() or len(missed) >= 3)
             assert not asked.done(), asked.result()
             gate.touch()
             await cloning
+            # No attempt from before the clone landed is under way: the next poll serves.
+            await _until(lambda: asked.done() or len(missed) == len(attempts))
+            clock.advance(api_module._CLONE_WAIT_POLL_SECONDS)
             answer = await asyncio.wait_for(asked, 30)
     finally:
         gate.touch()
         await asyncio.wait({cloning}, timeout=30)
 
     assert answer.status_code == 200, answer.text
-    head = str(git_origin.repo.references["refs/heads/master"].target)
-    assert answer.json()["hash"] == head
+    assert answer.json()["hash"] == str(git_origin.repo.references["refs/heads/master"].target)
 
 
 @pytest.mark.asyncio

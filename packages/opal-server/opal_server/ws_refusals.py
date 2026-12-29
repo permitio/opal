@@ -1,8 +1,15 @@
-"""The log lines of the ``/ws`` peers the server refuses, limited so that none fills the log."""
+"""The log lines of the ``/ws`` peers the server refuses, limited so that none fills the log.
 
+Those are the server's own lines (``log_refusal``) and the RPC library's line for each
+connection it closes with a refusal (``LibraryRefusalLimit``). With
+``WS_RPC_LOGGING=LOGURU``, the library logs through loguru, and its line is not limited.
+"""
+
+import logging
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import override
 
 from opal_common.logger import logger
 
@@ -16,6 +23,10 @@ _FURTHER_REFUSALS = (
     ". Further such refusals of this token or address for "
     f"{_MEMORY_SECONDS:.0f} seconds log at DEBUG."
 )
+#: The RPC library's logger of the line it logs for each connection it ends.
+RPC_CHANNEL_LOGGER_NAME = "fastapi_ws_rpc.RPC_CHANNEL"
+# How that line starts for a connection the library closes with an RpcRefusedError.
+_LIBRARY_REFUSAL = "RPC connection refused"
 
 
 def is_new_to[Key](memory: dict[Key, float], key: Key, now: float, seconds: float) -> bool:
@@ -85,3 +96,31 @@ def log_refusal(reason: str, message: str, *, level: str = "WARNING", **fields: 
         log(level, message, **fields)
         return
     log(level if refusals.is_new(reason) else "DEBUG", f"{message}{_FURTHER_REFUSALS}", **fields)
+
+
+class LibraryRefusalLimit(logging.Filter):
+    """Limits the RPC library's line for a refused ``/ws`` peer as ``log_refusal`` limits OPAL's.
+
+    The library logs ``RPC connection refused (<code>)...`` at WARNING for each connection it
+    closes with an ``RpcRefusedError``: a refusal of the server's, or a message that is not an
+    RPC message. In a ``/ws`` connection, a peer's first such line in a minute stays a WARNING,
+    and the next ones go out at DEBUG; each says so. Other lines pass as they are.
+    """
+
+    @override
+    def filter(self, record: logging.LogRecord) -> bool:
+        refusals = current_refusals.get(None)
+        line = record.getMessage()
+        if refusals is None or not line.startswith(_LIBRARY_REFUSAL):
+            return True
+        record.msg, record.args = f"{line}{_FURTHER_REFUSALS}", None
+        if not refusals.is_new(_LIBRARY_REFUSAL):
+            record.levelno, record.levelname = logging.DEBUG, logging.getLevelName(logging.DEBUG)
+        return True
+
+
+def limit_library_refusal_lines() -> None:
+    """Have ``LibraryRefusalLimit`` limit the RPC library's refusal lines, once per process."""
+    channel_logger = logging.getLogger(RPC_CHANNEL_LOGGER_NAME)
+    if not any(isinstance(limit, LibraryRefusalLimit) for limit in channel_logger.filters):
+        channel_logger.addFilter(LibraryRefusalLimit())

@@ -3,13 +3,15 @@
 A refused websocket handshake (401 or 403: an expired or revoked
 OPAL_CLIENT_TOKEN, a rotated signing key, a proxy that answers 403) is
 retried with exponential backoff and jitter, up to two minutes apart,
-like any other failed connection, instead of at once in a loop. Each
-refusal is logged once, at WARNING, with the next wait. Stopping the
-updater stops the retries.
+like any other failed connection, instead of at once in a loop. The
+pub/sub library logs each refusal once, at WARNING with the HTTP status,
+and the wait before the next attempt at INFO. Stopping the updater stops
+the retries.
 """
 
 import asyncio
 import http
+import logging
 import re
 from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
@@ -21,9 +23,11 @@ from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.tests.loop_clock import LoopClock
-from opal_common.tests.redaction_fixtures import capture_logs
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.http11 import Request, Response
+
+#: How the library's line for the wait before the next attempt starts.
+AGAIN = "Connecting to "
 
 
 class RefusingServer:
@@ -72,16 +76,14 @@ def _policy_updater(url: str) -> PolicyUpdater:
     )
 
 
-def _refusal_warnings(lines: list[str]) -> list[str]:
-    return [
-        line for line in lines if "WARNING" in line and "refused the pub/sub connection" in line
-    ]
+def _records(caplog: pytest.LogCaptureFixture, start: str) -> list[logging.LogRecord]:
+    return [record for record in caplog.records if record.getMessage().startswith(start)]
 
 
-def _wait_in(warning: str) -> float:
-    """The wait a refusal warning names."""
-    found = re.search(r"retrying in ([\d.]+)s", warning)
-    assert found is not None, warning
+def _wait_in(line: str) -> float:
+    """The wait the library's line before the next attempt names."""
+    found = re.search(r" again in ([\d.]+)s$", line)
+    assert found is not None, line
     return float(found[1])
 
 
@@ -91,31 +93,36 @@ async def test_a_refused_handshake_is_retried_with_backoff(
     refusing_server: RefusingServer,
     make_updater: Callable[[str], DataUpdater | PolicyUpdater],
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Attempt n waits a random time of up to 2**(n-1) seconds (120 at most) before the next.
 
     Here always the longest. The test moves the loop's clock past each wait, and each
     handshake comes no sooner.
     """
-    monkeypatch.setattr("tenacity.wait.random", SimpleNamespace(uniform=lambda _low, high: high))
+    caplog.set_level(logging.INFO, logger="fastapi_ws_rpc")
+    longest = SimpleNamespace(uniform=lambda _low, high: high)
+    monkeypatch.setattr("fastapi_websocket_pubsub.pub_sub_client.random", longest)
     clock = LoopClock()
     updater = make_updater(refusing_server.url)
 
-    with capture_logs() as logs:
-        await updater.start()
-        for attempt in range(1, 6):
-            async with asyncio.timeout(30):
-                while len(_refusal_warnings(logs.text)) < attempt:  # noqa: ASYNC110  # a captured log sets no event
-                    await asyncio.sleep(0.01)
-            clock.advance(2 ** (attempt - 1))
-        await asyncio.wait_for(updater.stop(), timeout=30)
+    await updater.start()
+    for attempt in range(1, 6):
+        async with asyncio.timeout(30):
+            while len(_records(caplog, AGAIN)) < attempt:  # noqa: ASYNC110  # a captured log sets no event
+                await asyncio.sleep(0.01)
+        clock.advance(2 ** (attempt - 1))
+    await asyncio.wait_for(updater.stop(), timeout=30)
 
     handshakes = refusing_server.handshakes
-    warnings = _refusal_warnings(logs.text)
-    assert len(handshakes) - 1 <= len(warnings) <= len(handshakes)
-    assert str(refusing_server.status.value) in warnings[0]
-    assert "OPAL_CLIENT_TOKEN" in warnings[0]
-    waits = [_wait_in(line) for line in warnings]
-    assert waits == [min(2**n, 120) for n in range(len(warnings))]
+    refusals = _records(caplog, "RPC connection failed")
+    assert len(handshakes) - 1 <= len(refusals) <= len(handshakes)
+    status = refusing_server.status.value
+    assert {r.getMessage() for r in refusals} == {
+        f"RPC connection failed (InvalidStatus, HTTP {status})"
+    }
+    assert {r.levelno for r in refusals} == {logging.WARNING}
+    waits = [_wait_in(r.getMessage()) for r in _records(caplog, AGAIN)]
+    assert waits == [min(2**n, 120) for n in range(len(waits))]
     for earlier, later, wait in zip(handshakes, handshakes[1:], waits, strict=False):
         assert later - earlier >= wait - 0.001

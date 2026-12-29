@@ -3,10 +3,10 @@ name: opal-single-topic-multi-tenant-example
 services:
   # When scaling the opal-server to multiple nodes and/or multiple workers, we use
   # a *broadcast* channel to sync between all the instances of opal-server.
-  # Under the hood, this channel is implemented by encode/broadcaster (see link below).
+  # Under the hood, this channel is implemented by permit-broadcaster (see link below).
   # At the moment, the broadcast channel can be either: postgresdb, redis or kafka.
   # The format of the broadcaster URI string (the one we pass to opal server as `OPAL_BROADCAST_URI`) is specified here:
-  # https://github.com/encode/broadcaster#available-backends
+  # https://docs.opal.ac/getting-started/configuration#opal_broadcast_uri
   broadcast_channel:
     image: postgres:alpine
     environment:
@@ -162,7 +162,7 @@ services:
 #      }'
 #
 # 5. Monitor logs to see real-time OPAL reactions (open separate terminals):
-#    # Watch OPAL Server logs (shows data config updates and broadcasting):
+#    # Watch OPAL Server logs (shows data config updates):
 #    docker compose -f docker-compose-single-topic-multi-tenant.yml logs -f opal_server
 #
 #    # Watch OPAL Client logs (shows data fetching and OPA updates):
@@ -170,7 +170,7 @@ services:
 #
 #    # Key log messages you should see:
 #    # OPAL Server:
-#    # - "Broadcasting incoming event: {'topic': 'tenant_data', 'notifier_id': ...}"
+#    # - "POST /data/config HTTP/1.1" 200
 #    #
 #    # OPAL Client:
 #    # - "Received notification of event: tenant_data"
@@ -215,7 +215,7 @@ services:
 #
 # 9. Monitor live update logs (same monitoring as step 5):
 #    # OPAL Server will show:
-#    # - "Broadcasting incoming event: {'topic': 'tenant_data', 'notifier_id': ...}"
+#    # - "POST /data/config HTTP/1.1" 200
 #    #
 #    # OPAL Client will show:
 #    # - "Received event on topic: tenant_data"

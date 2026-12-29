@@ -324,6 +324,10 @@ class DataEntryReport(BaseModel):
     saved: bool | None = False
     # Hash of the returned data
     hash: str | None = None
+    # The source answered a conditional fetch with "not modified", so the data in the store was
+    # kept: fetched and saved are true, and hash is that of the data saved before. Left out of
+    # a dump while false, so that the report's wire form stays as it was.
+    not_modified: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class DataUpdateReport(BaseModel):

@@ -24,8 +24,8 @@ the statistics of a real worker.
 import asyncio
 import contextlib
 import hashlib
-from collections.abc import AsyncGenerator, Callable, Coroutine
-from typing import Any, cast, override
+from collections.abc import AsyncGenerator, Callable
+from typing import Any, override
 
 import jwt
 import pytest
@@ -33,7 +33,6 @@ from fastapi_websocket_pubsub import PubSubClient
 from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventClientMethods
 from fastapi_websocket_rpc import RpcChannel
-from fastapi_websocket_rpc.rpc_methods import RpcMethodsBase
 from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records
 from opal_common.utils import get_authorization_header
@@ -79,9 +78,7 @@ async def _serving_with_statistics(
     pubsub = make_pubsub()
     stats = OpalStatistics(pubsub.endpoint, pubsub.worker_id)
     await stats.run()
-    # The library annotates the callback as a Coroutine; it takes a coroutine function.
-    remove_client = cast(Coroutine[Any, Any, None], stats.remove_client)
-    pubsub.endpoint.notifier.register_unsubscribe_event(remove_client)
+    pubsub.endpoint.notifier.register_unsubscribe_event(stats.remove_client)
     try:
         async with _serving(_app(pubsub)) as host:
             yield host, pubsub, stats
@@ -365,11 +362,13 @@ async def test_a_peer_that_reports_another_peers_id_leaves_that_peer_as_it_was(
             async def on_connect(_client: PubSubClient, _channel: RpcChannel) -> None:
                 connected.set()
 
+            async def ignore(**_kwargs: object) -> None:
+                return None
+
             leaving = PubSubClient(
                 [A_DATA],
-                lambda **_kwargs: None,
-                # The library annotates methods_class as an instance; it takes the class.
-                methods_class=cast(RpcMethodsBase, cast(object, ReportingOthersId)),
+                ignore,
+                methods_class=ReportingOthersId,
                 on_connect=[on_connect],
                 additional_headers=[get_authorization_header(token_a)],
                 server_uri=f"ws://{host}/ws",

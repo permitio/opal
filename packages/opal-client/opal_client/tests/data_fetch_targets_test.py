@@ -85,6 +85,15 @@ type _AddressInfo = list[
 ]
 
 
+@pytest.fixture(autouse=True)
+def fetch_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fetch from a test's own server gets 30 seconds, not the default 10.
+
+    It ends at once; the wait only turns a fetch that never ends into a failure.
+    """
+    monkeypatch.setattr(opal_common_config, "FETCHING_CALLBACK_TIMEOUT", 30)
+
+
 def _allow(
     monkeypatch: pytest.MonkeyPatch,
     hosts: Iterable[str] = (),
@@ -436,10 +445,15 @@ async def _fetch_for_real(*entries: DataSourceEntry) -> list[tuple[str, bool | N
 
 
 def _refusals(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """OPAL's warnings of a refused fetch.
+
+    Not the RPC library's line for the connection that a refusal ended, which names only the
+    error type: ``RPC connection failed (FetchTargetRefusedError)``.
+    """
     return [
         record.getMessage()
         for record in caplog.records
-        if record.levelno == logging.WARNING and "Refused" in record.getMessage()
+        if record.levelno == logging.WARNING and record.getMessage().startswith("Refused")
     ]
 
 

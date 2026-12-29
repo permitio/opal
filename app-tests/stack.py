@@ -46,7 +46,6 @@ JWT_ISSUER = "https://opal.ac/"
 DATA_SOURCE_URL = "http://opal_server:7002/policy-data"
 
 # Log lines the checks look for.
-CLIENT_CONNECTED = "Connected to PubSub server"
 CLIENT_GOT_POLICY = "Got policy bundle"
 CLIENT_LOADED_STATIC_DATA = "PUT /v1/data/static -> 204"
 # A client's two connections to the servers, by the logger of each, and what an
@@ -54,8 +53,8 @@ CLIENT_LOADED_STATIC_DATA = "PUT /v1/data/static -> 204"
 CLIENT_UPDATERS = ("opal_client.policy.updater", "opal_client.data.updater")
 UPDATER_CONNECTED = "Connected to server"
 UPDATER_DISCONNECTED = "Disconnected from server"
-BACKBONE_CONNECTED = "Broadcaster listener connected to channel"
-BACKBONE_DROPPED = ("Broadcast subscriber ended", "Broadcaster listener error")
+BACKBONE_CONNECTED = "Broadcast reader subscribed"
+BACKBONE_DROPPED = ("Broadcast connection lost", "Broadcast connection failed")
 BACKBONE_RESYNCED = "Resynced this worker's clients"
 SERVER_GOT_UPDATE_REPORT = "Received update report"
 
@@ -335,15 +334,6 @@ class Fleet:
         found = [line for line in logs.splitlines() if text in line]
         assert not found, f"{service} logged {text!r}:\n" + "\n".join(found)
 
-    def assert_not_logged_for(self, service: str, text: str, seconds: float) -> None:
-        """Fail as soon as any replica of ``service`` logs ``text``, until ``seconds`` pass."""
-        deadline = time.monotonic() + seconds
-        while True:
-            self.assert_not_logged(service, text)
-            if time.monotonic() >= deadline:
-                return
-            time.sleep(1)
-
     def server_lines(self, text: str) -> int:
         """How many lines with ``text`` the servers logged."""
         logs = self.compose.logs("opal_server")
@@ -574,17 +564,19 @@ class Gitea:
             "--admin",
             "--must-change-password=false",
         )
-        for _ in range(10):
+
+        def created() -> bool:
             try:
                 self._compose(*command)
             except RuntimeError as error:
                 if "database is locked" not in str(error):
                     raise
-            else:
-                return
-            time.sleep(2)
-        msg = "could not create the Gitea admin user: database locked"
-        raise RuntimeError(msg)
+                return False
+            return True
+
+        if not wait_until(created, timeout=60, interval=2):
+            msg = "could not create the Gitea admin user: its database stayed locked for 60 s"
+            raise RuntimeError(msg)
 
     def create_policy_repo(self, home: Path, branch: str) -> PolicyRepo:
         """Create the policy repo from ``opal-tests-policy-repo-main``.

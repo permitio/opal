@@ -33,7 +33,7 @@ from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
 ATTEMPTS = 2
 STORED = "a" * 40
 NEWEST = "b" * 40
-STUCK = 10
+STUCK = 30
 
 
 class _PolicyServer:
@@ -118,7 +118,8 @@ def _retry_after(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
 
 @pytest.fixture
 def quick_retries(monkeypatch: pytest.MonkeyPatch) -> None:
-    _retry_after(monkeypatch, 0.01)
+    """Each retry is due at once, with no wait."""
+    _retry_after(monkeypatch, 0)
 
 
 @pytest.fixture

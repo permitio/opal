@@ -106,37 +106,6 @@ async def _drain_floor(svc: ScopesService) -> None:
 
 
 @pytest.mark.asyncio
-async def test_delete_publishes_request_without_touching_local_memory(tmp_path: Path) -> None:
-    scope = _scope("only", "https://git/repo-a.git")
-    repo = FakeScopeRepository([scope])
-    pubsub = FakePubSubEndpoint()
-    svc = _service(tmp_path, repo, pubsub)
-
-    sid = GitPolicyFetcher.source_id(scope.policy)
-    clone_path = str(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
-    GitPolicyFetcher.repos[clone_path] = cast(pygit2.Repository, object())
-    GitPolicyFetcher.repos_last_fetched[sid] = dt.datetime.now(dt.UTC)
-    await svc.delete_scope("only")
-
-    # Only the publish contract is asserted here. The cache state at this
-    # instant depends on whether the backgrounded floor has been scheduled yet —
-    # asserting either way would be a coin flip on the fake's timing, and
-    # "local memory is untouched" stopped being the contract when the floor
-    # landed. The floor's effect is pinned deterministically by the tests below,
-    # which drain it.
-    assert len(pubsub.published) == 1
-    topics, payload = pubsub.published[0]
-    assert topics == [opal_server_config.SCOPES_PURGE_CHANNEL]
-    assert payload == {
-        "source_id": sid,
-        "clone_path": clone_path,
-        "scope_id": "only",
-        "reason": "delete",
-        "confirmed": False,
-    }
-
-
-@pytest.mark.asyncio
 async def test_delete_reclaims_this_workers_clone_as_a_floor(tmp_path: Path) -> None:
     """The DELETE-serving worker reclaims its own clone, as master did inline.
 

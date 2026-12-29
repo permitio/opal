@@ -14,12 +14,14 @@ from typing import override
 
 import pytest
 from fastapi_websocket_pubsub import PubSubEndpoint, Topic, TopicList
-from opal_common.tests.loop_clock import loop_turns
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_common.topics.publisher import PeriodicPublisher, ServerSideTopicPublisher
 
 SLOW = "slow-topic"
 # Turns a hang into a failure: a publish on SLOW never finishes by itself.
 TIMEOUT = 30
+# The keepalive's interval, which only the test's move of the loop's clock ends.
+AN_HOUR = 3600.0
 
 
 class _Endpoint(PubSubEndpoint):
@@ -47,6 +49,15 @@ class _Endpoint(PubSubEndpoint):
         while not predicate():
             self._published_more.clear()
             await self._published_more.wait()
+
+
+async def _next_keepalive(clock: LoopClock, endpoint: _Endpoint, count: int) -> None:
+    """Move the clock past the keepalive's interval, and wait for its ``count``th publish."""
+    await loop_turns()  # the keepalive is asleep until its next publish
+    clock.advance(AN_HOUR)
+    await asyncio.wait_for(
+        endpoint.until(lambda: endpoint.published.count("keepalive") >= count), TIMEOUT
+    )
 
 
 async def _publisher_with_a_slow_publish() -> tuple[_Endpoint, ServerSideTopicPublisher]:
@@ -89,13 +100,13 @@ async def test_the_keepalive_keeps_publishing_while_a_publish_is_pending() -> No
 
     A pending publish there neither stops it nor blocks the other publishes.
     """
+    clock = LoopClock()
     endpoint, publisher = await _publisher_with_a_slow_publish()
-    keepalive = PeriodicPublisher(publisher, 0.05, "keepalive")
+    keepalive = PeriodicPublisher(publisher, AN_HOUR, "keepalive")
     keepalive.start()
     try:
-        await asyncio.wait_for(
-            endpoint.until(lambda: endpoint.published.count("keepalive") >= 3), TIMEOUT
-        )
+        for count in (1, 2, 3):
+            await _next_keepalive(clock, endpoint, count)
         await asyncio.wait_for(publisher.publish(["other"]), TIMEOUT)
         await asyncio.wait_for(endpoint.until(lambda: "other" in endpoint.published), TIMEOUT)
     finally:

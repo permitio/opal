@@ -170,7 +170,7 @@ A deployment that raised its clients' websocket limit raises `OPAL_DATA_UPDATE_M
 
 ## An update sent while the broadcaster is disconnected
 A server with more than one worker, or more than one replica, passes each update between them through a broadcaster ([`OPAL_BROADCAST_URI`](/getting-started/configuration#opal_broadcast_uri)).
-While the worker that takes an update has lost its connection to the broadcaster's backbone (a backbone gap), it sends the update to no client, so that no client gets an update the other workers' clients miss ([`OPAL_BROADCAST_FREEZE_ON_DISCONNECT`](/getting-started/configuration#opal_broadcast_freeze_on_disconnect), on by default).
+While the worker that takes an update has lost its connection to the broadcaster's backbone, or has not been able to reach it since it started (a backbone gap), it sends the update to no client, so that no client gets an update the other workers' clients miss ([`OPAL_BROADCAST_FREEZE_ON_DISCONNECT`](/getting-started/configuration#opal_broadcast_freeze_on_disconnect), on by default).
 The routes still answer 200, and say that no client got the update:
 
 | Route | Answer | Answer during a backbone gap |
@@ -178,11 +178,16 @@ The routes still answer 200, and say that no client got the update:
 | `POST /data/config` | `{"status": "ok"}` | `{"status": "ok", "delivered": false}` |
 | `POST /scopes/{scope_id}/data/update` | `null` | `{"delivered": false}` |
 
-After the reconnect, the clients fetch their configured data sources again, so an update those sources cover reaches them then.
-An update with inline `data`, or with a `url` those sources do not cover, is lost: send it again.
+After its reconnect, that worker's clients fetch their configured data sources again, so an update those sources cover reaches them then.
+The clients of a worker that kept its connection fetch nothing again, and nothing keeps the update for them.
+So send an update that was answered `"delivered": false` again.
+Only an update that the configured data sources cover, sent while every worker had the gap, reaches every client without that.
 While the gap lasts, a resend is answered `"delivered": false` again.
 `opal-client publish-data-update` does not read the answer: it prints `Event Published Successfully` for this one too.
 
 Each such update counts [`opal_server.broadcast.frozen_publishes`](/tutorials/monitoring_opal#pubsub-metrics) with `kind:data`, once for each group of its topics that are sent the same entries (once when all its entries are on the same topics), and the first of a gap logs a WARNING on the server (`Broadcaster backbone gap; freezing publish`).
 The route checks for a gap before it publishes: an update caught by a gap that opens in between is counted and logged as frozen, but its answer has no `delivered` field.
-A worker that has not connected to the backbone since it started, as when it starts while the backbone is down, does not freeze: it sends the update to its own clients, keeps it for the other workers until the backbone is back, and answers without `delivered`.
+A worker that has not been able to reach the backbone since it started, as when it starts while the backbone is down, freezes in the same way since 0.10.1 and answers `"delivered": false`.
+0.10.0 sent the update to that worker's own clients and kept it for the other workers.
+Outside scopes mode, with [`OPAL_STATISTICS_ENABLED`](/getting-started/configuration#opal_statistics_enabled) off, a worker without clients may not listen to the backbone at all.
+Such a worker does not freeze: during an outage it holds the update (up to [`OPAL_BROADCAST_REPLAY_BUFFER_SIZE`](/getting-started/configuration#opal_broadcast_replay_buffer_size)), sends it to the other workers once the backbone is back, and answers without `delivered`.

@@ -53,7 +53,7 @@ def _opa_protects_packages() -> bool:
     if OPA_BINARY is None:
         return False
     version = subprocess.run(
-        [OPA_BINARY, "version"], capture_output=True, text=True, timeout=10, check=True
+        [OPA_BINARY, "version"], capture_output=True, text=True, timeout=30, check=True
     )
     found = re.search(r"^Version: (\d+)\.(\d+)\.(\d+)", version.stdout, re.MULTILINE)
     return found is not None and tuple(int(part) for part in found.groups()) >= (1, 23, 3)
@@ -71,20 +71,13 @@ def _stored(modules: dict[str, str]) -> dict[str, list[dict[str, str]]]:
     return {"result": [{"id": mid, "raw": raw} for mid, raw in modules.items()]}
 
 
-def test_a_module_that_only_mentions_a_system_package_can_be_removed() -> None:
-    stored = _stored({"app.rego": APP_MODULE_WITH_A_SYSTEM_LINE})
+def test_only_a_module_that_declares_a_system_package_is_kept() -> None:
+    """A module that has a system package's line only in a string can be removed."""
+    stored = _stored({"authz.rego": SYSTEM_MODULE, "app.rego": APP_MODULE_WITH_A_SYSTEM_LINE})
 
     removable = OpaClient._extract_modules_from_policies_json(stored)
 
     assert removable == {"app.rego": APP_MODULE_WITH_A_SYSTEM_LINE}
-
-
-def test_a_system_module_is_kept() -> None:
-    stored = _stored({"authz.rego": SYSTEM_MODULE, "app.rego": "package app\n"})
-
-    removable = OpaClient._extract_modules_from_policies_json(stored)
-
-    assert removable == {"app.rego": "package app\n"}
 
 
 @contextlib.contextmanager

@@ -8,6 +8,7 @@ import asyncio
 import functools
 import hashlib
 import shutil
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
@@ -18,6 +19,7 @@ import pygit2
 import pytest
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import clone_timeout, validate_git_cli_settings
@@ -27,6 +29,7 @@ from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import RecordedUpdates as _Recorder
 from opal_server.tests.git_clone import fresh_fetcher_state, updates_of
 from opal_server.tests.git_clone import git_op_failures as _failures
+from opal_server.tests.scope_policy_clone_wait_test import until
 
 if TYPE_CHECKING:
     from loguru import Record
@@ -295,7 +298,9 @@ async def test_a_shard_0_clone_is_fetched_for_every_branch_without_a_new_clone(
 
 @_needs_git
 @pytest.mark.parametrize(
-    ("clone_setting", "lands"), [(None, True), (1.0, False)], ids=["default", "1s"]
+    ("clone_setting", "lands"),
+    [(None, True), (1000.0, False)],
+    ids=["default", "the fetch timeout"],
 )
 @pytest.mark.asyncio
 async def test_a_clone_slower_than_the_fetch_timeout_lands_within_the_clone_timeout(
@@ -308,20 +313,32 @@ async def test_a_clone_slower_than_the_fetch_timeout_lands_within_the_clone_time
     clone_setting: float | None,
     lands: bool,
 ) -> None:
-    """The server holds each pack 2 seconds; the fetch timeout is 1.
+    """The server holds each pack until twice the fetch timeout has gone by.
 
     A clone gets the clone timeout (by default 5 times the fetch timeout)
     and lands; a fetch keeps the fetch timeout. The control sets the clone
-    timeout to the fetch timeout: the clone is stopped.
+    timeout to the fetch timeout: the clone is stopped. The time that goes
+    by is the loop's clock's, which the test moves on.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 1.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 1000.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", clone_setting)
     origin = make_origin(git_http.root / "repo.git")
     head = str(origin.repo.references["refs/heads/master"].target)
     source = _source(git_http.url("repo.git"))
-    git_http.delay = 2.0
+    clock = LoopClock()
 
-    fetcher = await _sync(tmp_path / "base", source)
+    async def _sync_past_the_fetch_timeout() -> GitPolicyFetcher:
+        git_http.hold = pack = threading.Event()
+        held = git_http.held
+        syncing = asyncio.ensure_future(_sync(tmp_path / "base", source))
+        await until(lambda: git_http.held > held or syncing.done())
+        clock.advance(2000.0)
+        await loop_turns()
+        pack.set()
+        async with asyncio.timeout(30):
+            return await syncing
+
+    fetcher = await _sync_past_the_fetch_timeout()
 
     if not lands:
         assert _failures(emitted) == [{"op": "clone", "reason": "timeout"}]
@@ -330,7 +347,7 @@ async def test_a_clone_slower_than_the_fetch_timeout_lands_within_the_clone_time
     assert _failures(emitted) == []
     assert updates_of(fetcher) == [(None, head)]
     origin.commit("master")
-    await _sync(tmp_path / "base", source)
+    await _sync_past_the_fetch_timeout()
     assert _failures(emitted) == [{"op": "fetch", "reason": "timeout"}]
 
 
@@ -362,22 +379,19 @@ async def _clone_limits(
     check_seconds: float,
     left: float,
     *,
-    clock: _Clock | None = None,
+    clock: _Clock,
 ) -> tuple[float, float, float | None]:
     """The timeouts a clone of ``source`` gives its git op after its source check.
 
     The timeouts a clone of ``source`` gives its git command-line op when
-    the source's check takes ``check_seconds`` (on ``clock``, when given) and
+    the source's check takes ``check_seconds`` (on ``clock``) and
     leaves ``left`` of the fetch timeout: the op's timeout, git's, and the
     op's slot timeout.
     """
     asked: list[tuple[float, float, float | None]] = []
 
     async def _check(_self: GitPolicyFetcher) -> tuple[ResolvedHosts, float]:
-        if clock is None:
-            await asyncio.sleep(check_seconds)
-        else:
-            clock.now += check_seconds
+        clock.now += check_seconds
         return ResolvedHosts(), left
 
     async def _op(op: functools.partial[Awaitable[None]], **limits: Any) -> Never:
@@ -408,13 +422,15 @@ async def test_a_git_clone_gets_what_the_source_check_left_of_the_clone_timeout(
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 10.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 50.0)
+    clock = _Clock(100.0)
+    monkeypatch.setattr(git_fetcher_module, "time", clock)
 
     timeout, git_timeout, slot_timeout = await _clone_limits(
-        monkeypatch, tmp_path, _source("https://h.example/r.git"), 0.3, 9.7
+        monkeypatch, tmp_path, _source("https://h.example/r.git"), 0.3, 9.7, clock=clock
     )
 
     assert git_timeout == timeout
-    assert 49.0 < timeout <= 49.7
+    assert timeout == pytest.approx(49.7)
     assert slot_timeout == 10.0
 
 

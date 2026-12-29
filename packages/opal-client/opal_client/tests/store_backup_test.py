@@ -35,6 +35,7 @@ from opal_common.tests.redaction_fixtures import capture_logs
 
 EXPORT = {"policies": {"rbac.rego": "package rbac"}, "data": {"users": ["alice"]}}
 EMPTY = {"policies": {}, "data": {}}
+STUCK = 30
 
 
 class _Store(MockPolicyStoreClient):
@@ -116,11 +117,23 @@ def _client(
     )
 
 
-def _policy_updater(monkeypatch: pytest.MonkeyPatch, store: _Store) -> PolicyUpdater:
-    updater = PolicyUpdater(
-        token="client-token", pubsub_url="ws://127.0.0.1:1/ws", policy_store=store
-    )
+def _policy_updater(
+    monkeypatch: pytest.MonkeyPatch, store: _Store, pubsub_url: str = "ws://127.0.0.1:1/ws"
+) -> PolicyUpdater:
+    updater = PolicyUpdater(token="client-token", pubsub_url=pubsub_url, policy_store=store)
     monkeypatch.setattr(updater, "_policy_fetcher", _Fetcher())
+    return updater
+
+
+def _failing_policy_updater(monkeypatch: pytest.MonkeyPatch, store: _Store) -> PolicyUpdater:
+    """One whose connection to the server ends with an error."""
+    updater = _policy_updater(monkeypatch, store)
+
+    async def failing() -> None:
+        msg = "a fault"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(updater, "_subscriber", failing)
     return updater
 
 
@@ -195,7 +208,7 @@ async def test_an_engine_that_restarts_during_a_backup_leaves_the_last_one(
         async def full_export(self, writer: AsyncTextIOWrapper) -> None:
             [pid] = starts.read_text().split()
             os.kill(int(pid), signal.SIGKILL)
-            async with asyncio.timeout(10):
+            async with asyncio.timeout(STUCK):
                 while len(starts.read_text().split()) < 2:  # noqa: ASYNC110  # the engine writes it
                     await asyncio.sleep(0.02)
             await writer.write(json.dumps(EMPTY))
@@ -213,7 +226,7 @@ async def test_an_engine_that_restarts_during_a_backup_leaves_the_last_one(
     monkeypatch.setattr(client.engine_runner, "health_check", healthy)
     monkeypatch.setattr(client, "launch_policy_store_dependent_tasks", launched)
     running = asyncio.create_task(client.start_client_background_tasks())
-    await asyncio.wait_for(started.wait(), timeout=10)
+    await asyncio.wait_for(started.wait(), timeout=STUCK)
 
     await client.backup_store()
 
@@ -221,6 +234,112 @@ async def test_an_engine_that_restarts_during_a_backup_leaves_the_last_one(
     assert _files_beside(good_backup) == [good_backup.name]
     await client.stop_client_background_tasks()
     await running
+
+
+@pytest.mark.asyncio
+async def test_a_backup_of_an_engine_that_restarted_and_was_refilled_meanwhile_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path
+) -> None:
+    class Refilled(_Store):
+        """Its engine restarts as the export begins, and has the policy again as it ends."""
+
+        @override
+        async def full_export(self, writer: AsyncTextIOWrapper) -> None:
+            client._on_engine_restart()
+            await updater.update_policy(None, force_full_update=False)
+            await super().full_export(writer)
+
+    store = Refilled(EMPTY)
+    updater = _policy_updater(monkeypatch, store)
+    client = _client(store, good_backup, policy_updater=updater)
+
+    await client.backup_store()
+
+    assert client._may_back_up_the_engine()
+    assert _content(good_backup) == EXPORT
+    assert _files_beside(good_backup) == [good_backup.name]
+
+
+@pytest.mark.parametrize("has_backup", [True, False])
+@pytest.mark.asyncio
+async def test_a_server_url_that_is_not_valid_stops_only_a_client_without_a_backup(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    backup: Path,
+    *,
+    has_backup: bool,
+) -> None:
+    """With the backup in the policy store, the client serves it, as without a server."""
+    if has_backup:
+        request.getfixturevalue("good_backup")
+    store = _Store()
+    updater = _policy_updater(monkeypatch, store, pubsub_url="opal-server:7002/ws")
+    client = _client(store, backup, policy_updater=updater)
+    shutdowns: list[str] = []
+    monkeypatch.setattr(client, "_trigger_shutdown", lambda: shutdowns.append("SIGTERM"))
+
+    with capture_logs() as logs:
+        async with asyncio.timeout(STUCK):
+            await client.launch_policy_store_dependent_tasks()
+    runs_without_server = client.opal_server_connectivity_disabled
+    await client.stop_client_background_tasks()
+
+    assert shutdowns == ([] if has_backup else ["SIGTERM"])
+    assert runs_without_server is has_backup
+    [error] = [line for line in logs.text if "The URL of the OPAL server is not valid" in line]
+    assert "| ERROR" in error
+    assert not [line for line in logs.text if "Traceback" in line]
+
+
+@pytest.mark.asyncio
+async def test_an_updater_that_fails_otherwise_stops_a_client_with_a_backup_too(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path
+) -> None:
+    """A restart may end such a failure. Without one, the client would get no more updates."""
+    store = _Store()
+    updater = _failing_policy_updater(monkeypatch, store)
+    client = _client(store, good_backup, policy_updater=updater)
+    shutdowns: list[str] = []
+    monkeypatch.setattr(client, "_trigger_shutdown", lambda: shutdowns.append("SIGTERM"))
+
+    async with asyncio.timeout(STUCK):
+        await client.launch_policy_store_dependent_tasks()
+
+    assert client._backup_loaded
+    assert shutdowns == ["SIGTERM"]
+    await client.stop_client_background_tasks()
+
+
+@pytest.mark.asyncio
+async def test_an_updater_that_fails_stops_the_client_while_the_other_one_still_ends(
+    monkeypatch: pytest.MonkeyPatch, backup: Path
+) -> None:
+    shutdown = asyncio.Event()
+
+    class EndsLate(DataUpdater):
+        """Takes its time to stop, as when the policy store does not answer."""
+
+        @override
+        async def stop(self) -> None:
+            await shutdown.wait()
+            await super().stop()
+
+    store = _Store()
+    client = _client(
+        store,
+        backup,
+        policy_updater=_failing_policy_updater(monkeypatch, store),
+        data_updater=EndsLate(
+            token="client-token", pubsub_url="ws://127.0.0.1:1/ws", policy_store=store
+        ),
+    )
+    monkeypatch.setattr(client, "_trigger_shutdown", shutdown.set)
+
+    async with asyncio.timeout(STUCK):
+        await client.launch_policy_store_dependent_tasks()
+
+    assert shutdown.is_set()
+    await client.stop_client_background_tasks()
 
 
 @pytest.mark.asyncio
@@ -314,7 +433,7 @@ async def test_a_backup_is_not_replaced_while_a_commit_is_written(
     client = _client(store, good_backup, policy_updater=updater)
     store.release.clear()
     update = asyncio.create_task(updater.update_policy(None, force_full_update=False))
-    await asyncio.wait_for(store.writing.wait(), timeout=10)
+    await asyncio.wait_for(store.writing.wait(), timeout=STUCK)
 
     await client.backup_store()
     kept = _content(good_backup)
@@ -382,7 +501,7 @@ async def test_the_connection_turned_off_during_an_update_backs_up_the_whole_com
     store.release.clear()
     updates = updater._policy_update_task = asyncio.create_task(updater.handle_policy_updates())
     await updater.trigger_update_policy()
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(STUCK):
         await store.writing.wait()
         disabling = asyncio.create_task(client.disable_opal_server_connectivity())
         while not updates.cancelling():  # noqa: ASYNC110  # nothing is set when it is cancelled
@@ -399,7 +518,10 @@ async def test_the_connection_turned_off_during_an_update_backs_up_the_whole_com
 async def test_an_engine_that_does_not_answer_holds_no_stop_up(
     monkeypatch: pytest.MonkeyPatch, good_backup: Path, held: str, ending: str
 ) -> None:
-    monkeypatch.setattr("opal_client.client._LONGEST_LAST_WRITES_SECONDS", 0.1)
+    clock = LoopClock()
+    monkeypatch.setattr("opal_client.client._LONGEST_LAST_WRITES_SECONDS", 3600)
+    # The data updater's own limit is longer, so the client's is the one that runs out.
+    monkeypatch.setattr("opal_client.data.updater._STOP_SECONDS", 7200)
     store = _Store({"policies": {"rbac.rego": "the new commit"}, "data": {}})
     policy_updater = _policy_updater(monkeypatch, store)
     data_updater = DataUpdater(
@@ -413,23 +535,30 @@ async def test_an_engine_that_does_not_answer_holds_no_stop_up(
             policy_updater.handle_policy_updates()
         )
         await policy_updater.trigger_update_policy()
-        policy_updater._tasks.add_task(asyncio.sleep(3600))  # a report that is being sent
+        policy_updater._tasks.add_task(asyncio.Event().wait())  # a report that is being sent
     elif held == "data":
         await data_updater.callbacks_reporter.start()
         entry = DataSourceEntry(url="", data={"bob": "viewer"}, dst_path="/users")
         await data_updater.trigger_data_update(DataUpdate(reason="a change", entries=[entry]))
 
-    async with asyncio.timeout(10):
-        if held != "export":
+    if held != "export":
+        async with asyncio.timeout(STUCK):
             await store.writing.wait()
-        with capture_logs() as logs:
-            if ending == "stop":
-                await client.stop_client_background_tasks()
-            else:
-                await client.disable_opal_server_connectivity()
+    with capture_logs() as logs:
+        ending_it = asyncio.create_task(
+            client.stop_client_background_tasks()
+            if ending == "stop"
+            else client.disable_opal_server_connectivity()
+        )
+        await loop_turns()  # to the client's wait for the last writes
+        async with asyncio.timeout(STUCK):
+            await store.writing.wait()  # the backup's export, when nothing else is held
+        clock.advance(3600)
+        async with asyncio.timeout(STUCK):
+            await ending_it
 
     assert store.writing.is_set()
-    assert [line for line in logs.text if "did not end within 0.1 seconds" in line]
+    assert [line for line in logs.text if "did not end within 3600 seconds" in line]
     assert asyncio.all_tasks() == tasks
     assert _content(good_backup) == EXPORT
     assert _files_beside(good_backup) == [good_backup.name]
@@ -457,13 +586,13 @@ async def test_a_report_that_gets_no_answer_leaves_a_stop_the_time_for_the_backu
     monkeypatch.setattr(updater.callbacks_reporter, "report_update_results", report)
     entry = DataSourceEntry(url="", data={"bob": {}}, dst_path="/users")
     await updater.trigger_data_update(DataUpdate(reason="a change", entries=[entry]))
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(STUCK):
         await reporting.wait()
     stopping = asyncio.create_task(client.stop_client_background_tasks())
     await loop_turns()
     assert not stopping.done()
     clock.advance(5)
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(STUCK):
         await stopping
 
     assert _content(good_backup) == store.content

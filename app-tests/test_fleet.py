@@ -19,9 +19,8 @@ from stack import (
     wait_until,
 )
 
-FROZEN = "freezing publish to preserve fleet consistency"
-BUFFERED = "buffered for replay"
-REPLAYED = "Replaying"
+FROZEN = "Broadcaster backbone gap; freezing publish"
+REPLAYED = "held broadcasts"
 FREEZE_SUMMARY = "publish(es) during the gap"
 DISCONNECT_ERROR = "list.remove(x): x not in list"
 
@@ -57,11 +56,11 @@ def push_and_expect(fleet: Fleet, policy_repo: PolicyRepo, package: str) -> None
 
 @pytest.mark.policy_repo
 def test_no_client_logs_an_error_at_startup(fleet: Fleet) -> None:
-    # Each client reports its first data update to a server from a task that runs after
-    # the update is saved. Once both reports are in, the clients get the 15 s that
-    # run.sh gave them after compose up to log an error.
-    fleet.wait_for_servers(SERVER_GOT_UPDATE_REPORT, since=len(REPLICAS) - 1)
-    fleet.assert_not_logged_for("opal_client", "ERROR", seconds=15)
+    # The last thing each client does at startup is report its first policy bundle and its
+    # first data update to a server, which logs each report and answers it at once. Once
+    # all of them are in, every client has logged all it logs at startup.
+    fleet.wait_for_servers(SERVER_GOT_UPDATE_REPORT, since=2 * len(REPLICAS) - 1)
+    fleet.assert_not_logged("opal_client", "ERROR")
 
 
 def test_each_client_trusts_a_full_ca_bundle(fleet: Fleet) -> None:
@@ -138,11 +137,13 @@ def test_updates_reach_every_client_after_the_broadcaster_is_killed(
     push_and_expect(fleet, policy_repo, "best_one_yet")
     # Every worker reconnected to the broadcast channel, and none raised the error
     # a second disconnect of the same client used to raise.
-    fleet.wait_for_every_listener((BACKBONE_CONNECTED,), connects, timeout=10)
+    fleet.wait_for_every_listener((BACKBONE_CONNECTED,), connects, timeout=30)
     fleet.assert_not_logged("opal_server", DISCONNECT_ERROR)
 
 
-def test_the_fleet_stays_consistent_across_a_backbone_outage(fleet: Fleet) -> None:
+def test_the_fleet_stays_consistent_across_a_backbone_outage(
+    fleet: Fleet, policy_repo: PolicyRepo
+) -> None:
     """A data update published while the broadcast channel is down reaches no client.
 
     So the clients of one server never see what the other server's clients do
@@ -155,20 +156,20 @@ def test_the_fleet_stays_consistent_across_a_backbone_outage(fleet: Fleet) -> No
     user = "consistency_user"
     drops = fleet.worker_counts(*BACKBONE_DROPPED)
     before_gap = fleet.resync_mark()
-    before = {
-        text: fleet.server_lines(text) for text in (FROZEN, BUFFERED, REPLAYED, FREEZE_SUMMARY)
-    }
+    before = {text: fleet.server_lines(text) for text in (FROZEN, REPLAYED, FREEZE_SUMMARY)}
 
     fleet.compose("kill", "broadcast_channel")
     fleet.wait_for_every_listener(BACKBONE_DROPPED, drops, timeout=30)
     fleet.publish_data(user)
     fleet.wait_for_servers(FROZEN, since=before[FROZEN])
-    # Internal topics are not frozen: the servers buffer them for a replay.
-    fleet.wait_for_servers(BUFFERED, since=before[BUFFERED], timeout=60)
+    # A webhook is never frozen: the server holds it until the backbone is back. So there is
+    # at least one held broadcast, also when no worker sent its statistics during the outage.
+    fleet.notify_push(policy_repo.server_url)
 
     fleet.compose("up", "--detach", "broadcast_channel")
     fleet.wait_for_broadcaster()
     fleet.wait_for_resync(before_gap)
+    # The broadcasts held during the outage go out now. The line does not say which.
     fleet.wait_for_servers(REPLAYED, since=before[REPLAYED])
     # Neither during the gap nor through the replay.
     fleet.assert_not_logged("opal_client", data_applied(user))

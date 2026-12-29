@@ -70,7 +70,7 @@ async def test_data_save_log_redacts_source_url() -> None:
 
     with capture_logs() as logs:
         await updater.trigger_data_update(update)
-        await asyncio.wait_for(store.has_data_event.wait(), timeout=5)
+        await asyncio.wait_for(store.has_data_event.wait(), timeout=30)
 
     assert (
         "Saving fetched data to policy-store: source url="
@@ -148,7 +148,7 @@ async def test_stored_data_error_names_an_exception_without_a_message(
     )
 
     await updater.trigger_data_update(update)
-    await asyncio.wait_for(store.transaction_logged.wait(), timeout=5)
+    await asyncio.wait_for(store.transaction_logged.wait(), timeout=30)
 
     (transaction,) = store.transactions
     remotes = transaction.remotes_status

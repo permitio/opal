@@ -114,6 +114,16 @@ async def server() -> AsyncIterator[TestServer]:
         await test_server.close()
 
 
+@pytest.fixture(autouse=True)
+def _request_timeout_of_an_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The requests' own timeout (OPAL_HTTP_FETCHER_TIMEOUT, 5 s) an hour away.
+
+    A slow runner then never reaches it, and a fetch that waits for a body that never comes
+    does not end.
+    """
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_TIMEOUT", 3600.0)
+
+
 @pytest.fixture
 def limit(monkeypatch: pytest.MonkeyPatch) -> int:
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", LIMIT, raising=False)
@@ -145,10 +155,11 @@ async def test_a_content_length_over_the_limit_is_refused_before_any_body_comes(
 ) -> None:
     """The server declares a body over the limit and sends none of it.
 
-    The fetch is refused at once, not held until the body would come.
+    The fetch is refused at once, not held until the body would come: the body never comes, so a
+    fetch that waited for it would not end at all.
     """
     with pytest.raises(FetchedResponseTooLargeError, match="Content-Length"):
-        await asyncio.wait_for(fetch_once(str(server.make_url("/declared-big"))), 2)
+        await asyncio.wait_for(fetch_once(str(server.make_url("/declared-big"))), 30)
 
 
 @pytest.mark.asyncio

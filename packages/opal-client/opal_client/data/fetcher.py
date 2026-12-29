@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from types import TracebackType
 
     from opal_client.policy_store.base_policy_store_client import JsonableValue
+    from opal_common.fetcher.conditional import CacheValidators, NotModified, ValidatedData
     from opal_common.fetcher.events import FetcherConfig
     from opal_common.fetcher.fetch_targets import EntryFetchGuard
 
@@ -75,8 +76,30 @@ class DataFetcher:
         url: str | None,
         config: FetcherConfig | dict[str, Any] | None,
         data: JsonableValue | None,
-    ) -> JsonableValue | None:
-        """Helper function wrapping self._engine.handle_url."""
+        *,
+        validators: CacheValidators | None = None,
+    ) -> JsonableValue | ValidatedData | NotModified | None:
+        """Returns ``data`` when the update has it inline, or fetches it from ``url``.
+
+        The data updater calls this for every fetch of a data source entry, so a subclass that
+        overrides it sees each one. It passes ``validators`` only for a conditional fetch, and
+        only to an override that takes them, by name or with ``**kwargs``: such an override must
+        pass them on. Another override gets none, and the entries with conditional requests are
+        then fetched in full, with a warning.
+
+        Args:
+            url: where to fetch the data from.
+            config: how to fetch it.
+            data: the data itself, inline: nothing is fetched then.
+            validators: those of the data last fetched from ``url``, for a conditional fetch.
+                Only a config that asks for conditional requests sends them: see
+                opal_common.fetcher.conditional.
+
+        Returns:
+            ``data`` when given, or None for neither data nor url. Otherwise the fetched data: a
+            fetch whose config asks for conditional requests returns it with its validators as
+            ValidatedData, or NotModified while it is the same as when it had ``validators``.
+        """
         if data is not None:
             logger.info(
                 "Data provided inline for url: {url}",
@@ -88,9 +111,11 @@ class DataFetcher:
             logger.error("Invalid data update: no embedded data or URL")
             return None
 
-        logger.info("Fetching data from url: {url}", url=redact_url(url))
-        # ask the engine to get our data
-        return await self._engine.handle_url(url, config=config)
+        if validators is None:
+            logger.info("Fetching data from url: {url}", url=redact_url(url))
+        else:
+            logger.info("Fetching data from url, if modified: {url}", url=redact_url(url))
+        return await self._engine.handle_url(url, config=config, validators=validators)
 
     async def handle_urls(
         self, urls: Sequence[tuple[str, FetcherConfig, JsonableValue | None]]

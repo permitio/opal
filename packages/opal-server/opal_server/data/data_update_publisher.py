@@ -7,13 +7,13 @@ from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.topics.publisher import ServerSideTopicPublisher, TopicPublisher
-from opal_server.config import opal_server_config
-from opal_server.pubsub_resilience import (
+from opal_server.backbone import (
     POSTGRES_NOTIFY_MAX_BYTES,
-    FreezablePubSubEndpoint,
+    FreezingPubSubEndpoint,
     backbone_is_postgres,
     topics_for_log,
 )
+from opal_server.config import opal_server_config
 from opal_server.ws_refusals import log_refusal
 
 if TYPE_CHECKING:
@@ -335,7 +335,7 @@ class DataUpdatePublisher:
     def would_freeze(self, update: DataUpdate) -> bool:
         """Whether publishing ``update`` now would be frozen by a broadcaster backbone gap.
 
-        See ``FreezablePubSubEndpoint.would_freeze``: no client would get it.
+        See ``FreezingPubSubEndpoint.would_freeze``: no client would get it.
         ``update`` is not changed.
 
         Args:
@@ -348,7 +348,7 @@ class DataUpdatePublisher:
         if not isinstance(self._publisher, ServerSideTopicPublisher):
             return False
         endpoint = self._publisher.endpoint
-        if not isinstance(endpoint, FreezablePubSubEndpoint):
+        if not isinstance(endpoint, FreezingPubSubEndpoint):
             return False
         topics = list(_expand_topics(update.model_copy(deep=True)))
         return endpoint.would_freeze(topics)

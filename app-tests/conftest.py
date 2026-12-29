@@ -11,13 +11,13 @@ from typing import cast
 
 import pytest
 from stack import (
-    CLIENT_CONNECTED,
     CLIENT_GOT_POLICY,
     CLIENT_LOADED_STATIC_DATA,
     COMPOSE_FILE,
     GITHUB_COMPOSE_FILE,
     REDIS_COMPOSE_FILE,
     REPLICAS,
+    UPDATER_CONNECTED,
     Compose,
     Fleet,
     Gitea,
@@ -171,6 +171,6 @@ def fleet(
     for service in ("opal_server", "opal_client"):
         assert running.split().count(service) == len(REPLICAS), running
     fleet = Fleet(compose, auth.data_source_token, broadcaster)
-    for line in (CLIENT_CONNECTED, CLIENT_GOT_POLICY, CLIENT_LOADED_STATIC_DATA):
+    for line in (UPDATER_CONNECTED, CLIENT_GOT_POLICY, CLIENT_LOADED_STATIC_DATA):
         fleet.wait_for_each_client(line, timeout=120)
     return fleet

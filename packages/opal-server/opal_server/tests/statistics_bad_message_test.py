@@ -3,8 +3,9 @@
 With ``OPAL_STATISTICS_ENABLED`` on, each worker hands the messages of the
 statistics channels to its handlers. A message is whatever its publisher
 sent, and any token may publish on the add-client channel. A message that is
-not a JSON object (a list, a string, null), a keepalive without a worker id,
-or a remove-client message that is not a channel id, gets the handler's
+not a JSON object (a list, a string, null), a keepalive without a worker id or
+whose ``heard_again`` is not a list of worker ids, or a remove-client message
+that is not a channel id, gets the handler's
 WARNING and changes nothing. The WARNING says what is wrong, not what the
 message held, and stays short however many problems the message has or
 however long its keys are. The handler takes the next message as before,
@@ -34,7 +35,7 @@ from opal_server.statistics import (
     SyncRequest,
     SyncResponse,
 )
-from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
+from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT, TopicListPubSub
 from opal_server.tests.scoped_topic_subscriptions_test import _peer, _response, _token, _wait_for
 from opal_server.tests.statistics_record_per_peer_test import (
     _serving_with_statistics,
@@ -84,16 +85,6 @@ ON_REMOVE_CLIENT = _subscription(opal_common_config.STATISTICS_REMOVE_CLIENT_CHA
 ON_SYNC_REQUEST = _subscription(opal_server_config.STATISTICS_WAKEUP_CHANNEL)
 ON_SYNC_RESPONSE = _subscription(opal_server_config.STATISTICS_STATE_SYNC_CHANNEL)
 ON_KEEPALIVE = _subscription(opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL)
-
-
-class _Endpoint:
-    """Records what the statistics publish."""
-
-    def __init__(self) -> None:
-        self.published: list[tuple[list[str], object]] = []
-
-    async def publish(self, topics: list[str], data: object = None) -> None:
-        self.published.append((topics, data))
 
 
 def _record(number: int = 0) -> dict[str, Any]:
@@ -150,7 +141,6 @@ async def test_a_sync_response_that_is_not_an_object_is_refused(message: object)
         await stats._receive_other_worker_synced_state(ON_SYNC_RESPONSE, message)
 
     _assert_refused_once(logs, SYNC_RESPONSE)
-    assert stats._received_sync_messages == set()
     assert not stats._synced_after_wakeup.is_set()
     assert stats.state.clients == {}
 
@@ -169,12 +159,16 @@ async def test_a_sync_response_after_ones_that_are_not_objects_is_applied() -> N
     await stats._receive_other_worker_synced_state(ON_SYNC_RESPONSE, response.model_dump())
 
     assert _rpc_ids(stats) == ["rpc-0"]
-    assert stats._received_sync_messages == {stats._worker_id}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "message", [*NOT_OBJECTS, pytest.param({"id": "worker-1"}, id="no-worker-id")]
+    "message",
+    [
+        *NOT_OBJECTS,
+        pytest.param({"id": "worker-1"}, id="no-worker-id"),
+        pytest.param({"worker_id": "worker-1", "heard_again": STRING}, id="heard-again-not-a-list"),
+    ],
 )
 async def test_a_keepalive_that_is_not_an_object_with_a_worker_id_is_refused(
     message: object,
@@ -206,15 +200,15 @@ async def test_a_keepalive_after_ones_that_are_not_objects_is_counted() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message", NOT_OBJECTS)
 async def test_a_sync_request_that_is_not_an_object_is_refused(message: object) -> None:
-    endpoint = _Endpoint()
+    endpoint = TopicListPubSub()
     stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
-    await stats._add_client(ON_ADD_CLIENT, _record())
+    await stats._add_client(ON_ADD_CLIENT, {**_record(), "worker_id": stats._worker_id})
 
     with capture_records() as logs:
         await stats._receive_other_worker_wakeup_message(ON_SYNC_REQUEST, message)
-    await stats._publish_tasks.shutdown()
 
     _assert_refused_once(logs, SYNC_REQUEST)
+    assert stats._resend_task is None
     assert endpoint.published == []
 
 
@@ -223,21 +217,22 @@ async def test_a_sync_request_after_ones_that_are_not_objects_is_answered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", statistics.MIN_TIME_TO_WAIT)
-    endpoint = _Endpoint()
+    endpoint = TopicListPubSub()
     stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
-    await stats._add_client(ON_ADD_CLIENT, _record())
+    record = ChannelStats(**_record(), worker_id=stats._worker_id)
+    await stats._add_client(ON_ADD_CLIENT, record.model_dump())
 
     for message in (LIST, STRING, None):
         await stats._receive_other_worker_wakeup_message(ON_SYNC_REQUEST, message)
     await stats._receive_other_worker_wakeup_message(
         ON_SYNC_REQUEST, SyncRequest(requesting_worker_id="worker-1").model_dump()
     )
+    assert stats._resend_task is not None
+    await stats._resend_task
     await stats._publish_tasks.shutdown()
 
-    [(topics, data)] = endpoint.published
-    assert topics == [opal_server_config.STATISTICS_STATE_SYNC_CHANNEL]
-    assert isinstance(data, dict)
-    assert SyncResponse(**data).requesting_worker_id == "worker-1"
+    add_client = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
+    assert endpoint.published == [([add_client], record.model_dump())]
 
 
 @pytest.mark.asyncio
@@ -361,7 +356,6 @@ async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(
     assert warning["level"].name == "WARNING"
     assert len(warning["message"]) <= WARNING_CHARS_AT_MOST
     assert [text for text in expected if text not in warning["message"]] == []
-    assert stats._received_sync_messages == set()
     assert stats.state.clients == {}
 
 

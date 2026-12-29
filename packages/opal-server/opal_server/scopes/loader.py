@@ -9,18 +9,16 @@ from opal_common.schemas.policy_source import (
     SSHAuthData,
 )
 from opal_common.schemas.scopes import Scope
-from opal_server import broadcast_redis
 from opal_server.config import opal_server_config
 from opal_server.scopes.scope_repository import ScopeRepository, reseal_at_start
 from redis.exceptions import RedisError
 
 DEFAULT_SCOPE_ID = "default"
 
-# Storing the default scope is bounded and retried as the Redis broadcaster
-# bounds a publish and backs off its resubscribes.
-_STORE_TIMEOUT_SECONDS = broadcast_redis.PUBLISH_TIMEOUT_SECONDS
-_RETRY_MIN_SECONDS = broadcast_redis.RESUBSCRIBE_BACKOFF_MIN_SECONDS
-_RETRY_MAX_SECONDS = broadcast_redis.RESUBSCRIBE_BACKOFF_MAX_SECONDS
+# How long one try to store the default scope may take, and the waits between tries.
+_STORE_TIMEOUT_SECONDS = 10
+_RETRY_MIN_SECONDS = 0.5
+_RETRY_MAX_SECONDS = 30
 # Retry jitter, drawn from the OS's random source.
 _RANDOM = random.SystemRandom()
 

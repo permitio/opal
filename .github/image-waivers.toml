@@ -3,9 +3,11 @@
 # so only such a finding needs a waiver here. Each waiver accepts one vulnerability in one package
 # (optionally one version, and some images) through its expiry date, the last day it applies, at
 # most 180 days ahead; after that, the finding fails the gate again. Say why it is accepted, and
-# delete the waiver once the gate reports that it covers no finding, unless the report adds that
-# none of its images was scanned: the pull-request gate scans only opal-client and opal-server.
-# The keys are listed in image_gate.py.
+# delete the waiver once no gate needs it. The pull-request gate and the release scan the four
+# images this tree builds. The weekly rebuild scans the latest GA release's images, with the
+# cedar-agent Cargo.lock that release names, against this file too: a waiver for a finding of
+# that release stays until a newer GA release is out, even when the pull-request gate reports
+# that it covers no finding. The keys are listed in image_gate.py.
 #
 # For permitio/opal-client-cedar the gate also scans the Cargo.lock its cedar-agent binary was
 # built from (docker/cedar-agent/source.toml), and counts those findings as the image's own. A
@@ -28,7 +30,8 @@ version = "0.15.0"
 images = ["permitio/opal-client-cedar"]
 expires = 2027-06-08
 reason = """\
-A crate of the cedar-agent 0.2.2 binary, from its Cargo.lock. The advisory is in hashbrown's \
-borsh serialization, built only with its borsh feature, and the lock has no borsh crate. The \
-fix is the next cedar-agent release, as 0.2.2 is the latest; OPAL starts the agent on \
-127.0.0.1 unless addr in OPAL_INLINE_CEDAR_CONFIG says otherwise."""
+A crate of the cedar-agent 0.2.2 binary, from its Cargo.lock. The latest GA release, 0.10.0, \
+ships that binary, and the weekly rebuild keeps it and gates it against this file; this tree \
+ships cedar-agent 0.3.0, so the pull-request gate reports that the waiver covers no finding. \
+The advisory is in hashbrown's borsh serialization, built only with its borsh feature, and the \
+lock has no borsh crate. Delete it once a GA release with cedar-agent 0.3.0 is the latest."""

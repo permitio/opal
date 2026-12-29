@@ -83,6 +83,19 @@ class AbstractPolicyStore:
         """Return the data at ``path`` (parsed JSON)."""
         raise NotImplementedError
 
+    async def get_instance_id(self) -> str:
+        """An id of the store's process, which a restart changes, as OPA's ``labels.id``.
+
+        A store that restarts empty loses the data it was given, so a caller that compares the
+        id with the one it read before can tell when to write that data again: the client's
+        watch of an OPA it does not run (OPAL_POLICY_STORE_REHYDRATION_ENABLED), and the data
+        updater before it trusts a "not modified" answer to a conditional fetch.
+
+        Raises:
+            NotImplementedError: the store has no such id.
+        """
+        raise NotImplementedError
+
     async def get_data_with_input(
         self,
         path: str,
@@ -120,12 +133,30 @@ class AbstractPolicyStore:
     def forget_ready(self) -> bool:
         """Have is_ready() wait for a policy and data again, as the engine restarts empty.
 
-        The client calls it for the inline engine it runs. Default is a no-op.
+        The client calls it for the inline engine it runs, and for an OPA it does not run when
+        it notices that OPA restarted (OPAL_POLICY_STORE_REHYDRATION_ENABLED). Default is a no-op.
 
         Returns:
             Whether the store was ready until now.
         """
         return False
+
+    def awaits_policy(self) -> bool:
+        """Whether the data files of the first policy since the engine started are still to come.
+
+        They may bring the data that a patch changes a part of. So the data updater keeps a patch of
+        data that the store lacks until ``wait_for_policy()`` returns, and then tries it once more:
+        it passes ``data_may_come=False`` to ``patch_policy_data``, for the store to make one
+        attempt. Default is False: such a patch is given up.
+        """
+        return False
+
+    async def wait_for_policy(self) -> None:
+        """Wait until the store has the data files that it ``awaits_policy()`` for.
+
+        Default is not to wait.
+        """
+        return
 
     async def start_liveness_probe(self) -> None:
         """Optionally start a background task that probes the policy store.
@@ -184,8 +215,9 @@ class PolicyStoreTransactionContextManager(AbstractPolicyStore):
         store_attr = getattr(self._store, name)
         # methods that have a transaction id will get it automatically through this proxy
         if callable(store_attr) and (
-            "transaction_id" in signature(store_attr).parameters
-            or hasattr(store_attr, "affects_transaction")
+            # the mark comes first: a burst makes thousands of writes, and signature() is slow
+            hasattr(store_attr, "affects_transaction")
+            or "transaction_id" in signature(store_attr).parameters
         ):
             # record the call as an action in the transaction
             self._actions.append(name)

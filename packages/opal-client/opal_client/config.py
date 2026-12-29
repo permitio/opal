@@ -143,6 +143,22 @@ class OpalClientConfig(Confi):
         description="Per-request HTTP timeout (seconds) for liveness probes against the policy "
         "store.",
     )
+    POLICY_STORE_REHYDRATION_ENABLED = confi.bool(
+        "POLICY_STORE_REHYDRATION_ENABLED",
+        False,
+        description="For an OPA that the client does not run (INLINE_OPA_ENABLED=false): read "
+        "OPA's instance id (labels.id of GET /v1/config) every "
+        "POLICY_STORE_REHYDRATION_INTERVAL_SECONDS, and when it changes, as it does each time "
+        "OPA starts, load the whole policy and all data into OPA again. Off by default. Ignored, "
+        "with a warning, for an inline engine (refilled after each restart already) and for a "
+        "policy store that is not OPA.",
+    )
+    POLICY_STORE_REHYDRATION_INTERVAL_SECONDS = confi.int(
+        "POLICY_STORE_REHYDRATION_INTERVAL_SECONDS",
+        10,
+        description="Seconds between two reads of OPA's instance id, with "
+        "POLICY_STORE_REHYDRATION_ENABLED. At least 1.",
+    )
     POLICY_UPDATER_CONN_RETRY: ConnRetryOptions = confi.model(
         "POLICY_UPDATER_CONN_RETRY",
         ConnRetryOptions,
@@ -186,6 +202,26 @@ class OpalClientConfig(Confi):
         "cannot stack an unbounded number of fetched datasets in memory. Higher values allow "
         "more update concurrency at the cost of a higher memory high-water mark. 0 or less "
         "turns the limit off.",
+    )
+
+    DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS: float | None = confi.float(
+        "DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS",
+        None,
+        description="For data source entries with conditional_requests on: seconds after "
+        "which the client stops trusting a 'not modified' answer and fetches the entry in "
+        "full again. Unset (the default): no such limit.",
+        finite=True,
+        above=0,
+    )
+    DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES = confi.int(
+        "DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES",
+        10 * 1024 * 1024,
+        description="The size of a data entry's data, in bytes, over which the client logs a "
+        "WARNING before it saves the data, with the entry's URL (credentials masked), its "
+        "dst_path and the size: a policy store can run out of memory storing that much data. "
+        "The size is counted as JSON in UTF-8, with non-ASCII characters escaped. It covers "
+        "every fetch provider, custom ones included, and data sent inline in an update. The "
+        "data is still saved. 0 or less turns the warning off.",
     )
 
     POLICY_STORE_POLICY_PATHS_TO_IGNORE = confi.list(

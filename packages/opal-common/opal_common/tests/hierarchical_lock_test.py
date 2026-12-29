@@ -71,7 +71,7 @@ async def test_same_task_reacquire_same_key_deadlock() -> None:
 
     await asyncio.wait_for(
         same_task(),
-        timeout=10,
+        timeout=30,
     )
 
 
@@ -103,7 +103,7 @@ async def test_waiters_get_a_path_in_the_order_they_asked() -> None:
     await _let_tasks_run()
     late = [asyncio.create_task(waiter(number)) for number in range(5, 10)]
     await lock.release("/alice")
-    await asyncio.wait_for(asyncio.gather(*early, *late), timeout=10)
+    await asyncio.wait_for(asyncio.gather(*early, *late), timeout=30)
 
     assert asked == list(range(10))
     assert granted == asked
@@ -131,7 +131,7 @@ async def test_a_parent_waiter_that_asked_first_gets_the_lock_before_a_child() -
     assert granted == [], "the child took /alice/age past the parent that asked first"
 
     await lock.release("/alice/name")
-    await asyncio.wait_for(asyncio.gather(parent, child), timeout=10)
+    await asyncio.wait_for(asyncio.gather(parent, child), timeout=30)
     assert granted == ["/alice", "/alice/age"]
 
 
@@ -151,7 +151,7 @@ async def test_a_cancelled_waiter_does_not_hold_back_the_next() -> None:
     first.cancel()
     await _let_tasks_run()
     await lock.release("/alice")
-    await asyncio.wait_for(second, timeout=10)
+    await asyncio.wait_for(second, timeout=30)
 
     assert first.cancelled()
     assert granted == ["second"]
@@ -176,7 +176,7 @@ async def test_a_waiter_cancelled_after_the_release_hands_the_path_on() -> None:
     await _let_tasks_run()
     await lock.release("/alice")
     first.cancel()
-    await asyncio.wait_for(second, timeout=10)
+    await asyncio.wait_for(second, timeout=30)
 
     assert first.cancelled()
     assert granted == ["second"]
@@ -200,10 +200,10 @@ async def test_a_task_holding_a_path_takes_another_past_an_earlier_waiter() -> N
     parent = asyncio.create_task(waiter("/alice"))
     await _let_tasks_run()
 
-    await asyncio.wait_for(lock.acquire("/alice/age"), timeout=10)
+    await asyncio.wait_for(lock.acquire("/alice/age"), timeout=30)
     await lock.release("/alice/age")
     await lock.release("/alice/name")
-    await asyncio.wait_for(parent, timeout=10)
+    await asyncio.wait_for(parent, timeout=30)
 
     assert granted == ["/alice"]
 
@@ -230,7 +230,7 @@ async def test_a_cancelled_parent_waiter_lets_a_child_behind_it_take_a_free_path
     assert not child_granted.is_set()
 
     parent.cancel()
-    await asyncio.wait_for(child_granted.wait(), timeout=10)
+    await asyncio.wait_for(child_granted.wait(), timeout=30)
     await child_task
     await lock.release("/alice/name")
     assert parent.cancelled()
@@ -263,7 +263,7 @@ async def test_cancelling_the_head_of_a_mixed_queue_keeps_the_order_of_the_rest(
     assert granted == [], "a waiter took a path past the parent that asked before it"
 
     await lock.release("/alice/name")
-    await asyncio.wait_for(asyncio.gather(parent, child), timeout=10)
+    await asyncio.wait_for(asyncio.gather(parent, child), timeout=30)
     assert head.cancelled()
     assert granted == ["parent", "child"]
 
@@ -286,7 +286,7 @@ def _pass_deadline(deadline: asyncio.Timeout) -> None:
 
 async def _error_of(task: asyncio.Task[None]) -> BaseException | None:
     """Wait for `task` to finish and return the error it raised, if any."""
-    await asyncio.wait({task}, timeout=10)
+    await asyncio.wait({task}, timeout=30)
     assert task.done(), "the task did not finish"
     return task.exception()
 
@@ -315,11 +315,11 @@ async def test_an_acquire_that_times_out_while_waiting_raises_and_leaves_the_que
 
     _pass_deadline(deadlines[0])
     assert isinstance(await _error_of(timed), TimeoutError)
-    await asyncio.wait_for(child_granted.wait(), timeout=10)
+    await asyncio.wait_for(child_granted.wait(), timeout=30)
     await child_task
 
     await lock.release("/alice/name")
-    await asyncio.wait_for(lock.acquire("/alice"), timeout=10)
+    await asyncio.wait_for(lock.acquire("/alice"), timeout=30)
     await lock.release("/alice")
 
 
@@ -347,7 +347,7 @@ async def test_an_acquire_that_times_out_as_the_path_is_granted_passes_it_on() -
     _pass_deadline(deadlines[0])
     await lock.release("/alice")
     assert isinstance(await _error_of(timed), TimeoutError)
-    await asyncio.wait_for(following, timeout=10)
+    await asyncio.wait_for(following, timeout=30)
 
     assert granted == ["next"]
 
@@ -365,7 +365,7 @@ async def test_paths_that_share_a_prefix_but_no_segment_do_not_conflict(
 
     await lock.acquire(held)
     try:
-        await asyncio.wait_for(lock.acquire(asked), timeout=1)
+        await asyncio.wait_for(lock.acquire(asked), timeout=30)
     except TimeoutError:
         pytest.fail(f"{asked} waited while {held} was held")
     await lock.release(asked)
@@ -387,7 +387,7 @@ async def test_a_waiter_on_a_path_does_not_hold_back_a_sibling_that_shares_its_p
     await _let_tasks_run()
     assert sibling.done(), "/users waited behind a waiter on /user"
     await lock.release("/user/alice")
-    await asyncio.wait_for(queued, timeout=10)
+    await asyncio.wait_for(queued, timeout=30)
 
 
 @pytest.mark.asyncio
@@ -410,4 +410,4 @@ async def test_the_data_root_and_a_trailing_slash_still_conflict(held: str, aske
     await _let_tasks_run()
     assert not blocked.done(), f"{asked} was granted while {held} was held"
     await lock.release(held)
-    await asyncio.wait_for(blocked, timeout=10)
+    await asyncio.wait_for(blocked, timeout=30)

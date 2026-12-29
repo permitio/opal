@@ -133,3 +133,55 @@ For these config vars, in most cases you are good with the default values:
     </tr>
   </tbody>
 </table>
+
+#### Check the policy before you push it {#check-the-policy-before-you-push-it}
+
+OPAL does not check policy files. The server sends each commit to the clients as it is, and the
+policy engine of each client finds a file it refuses only when it loads it: see
+[When the engine refuses a policy file](#when-the-engine-refuses-a-policy-file). Run the engine's
+own check in the policy repository's CI, with the engine version your clients run, so that such a
+commit does not reach the branch OPAL tracks:
+
+```bash
+# OPA: the client images of OPAL 0.10.0 and later ship OPA 1.23.3
+docker run --rm -v "$PWD:/policy" openpolicyagent/opa:1.23.3-static check /policy
+# if your clients run with OPAL_OPA_V0_COMPAT=true:
+docker run --rm -v "$PWD:/policy" openpolicyagent/opa:1.23.3-static check --v0-compatible /policy
+```
+
+`opa check` does not catch every module OPA refuses: OPA 1.23.3 also refuses a module in a
+`system` package on the API that OPAL client writes to, so search the repository for
+`package system` in the same step
+(see [Policy modules in a `system` package](/getting-started/running-opal/run-opal-client/opa-runner-parameters#policy-modules-in-a-system-package)).
+For Cedar, check each policy file with the Cedar CLI, `cedar check-parse --policies <file>`, of
+the Cedar version your agent runs: cedar-agent 0.3.0, in the Cedar client image of OPAL 0.10.1,
+runs Cedar 4.16.
+
+#### When the engine refuses a policy file {#when-the-engine-refuses-a-policy-file}
+
+OPAL client writes the files of a policy update to the engine one by one. A file that the engine
+refuses, such as Rego that does not compile with the client's OPA or a Cedar policy that does not
+parse, does not stop the others:
+
+- **The engine keeps the files it took, and its old version of each file it refused** (none, for
+  a new file). Until the next policy update, the policy in force mixes the new commit and the one
+  before it.
+- **The client logs an ERROR for each refused file, with the engine's reply.** With OPA, the
+  client first tries the refused files again after the others, and logs
+  `Failed policy operation. status: <status>, body: <OPA's reply>` for each one OPA still refuses.
+  With cedar-agent, it logs `cedar-agent refused policy <file>. status: <status>, body: <reply>`.
+  Then one WARNING names the commit:
+  `The policy store did not take the whole policy of commit <commit>, and would refuse it again`.
+- **The client reports the policy update as failed**, and does not fetch that commit again. The
+  next policy update, such as a commit that fixes the file, brings the whole policy, the files of
+  the refused commit included.
+- **A client that starts on such a commit does not become ready.** `/ready` and `/healthy` answer
+  503 until a commit that the engine takes whole, though the engine already answers with the files
+  it took. With `/healthy` as the liveness probe, Kubernetes also keeps restarting the client. A
+  client that starts in [offline mode](/getting-started/configuration#opal_offline_mode_enabled)
+  with a saved backup answers `/ready` with 200 once it loads the backup, and only the ERROR says
+  that the commit was refused.
+- **A client that is already running stays ready.** With cedar-agent, `/healthy` answers 503 until
+  a policy update succeeds; with OPA, only with
+  [`OPAL_HEALTH_REFLECTS_LAST_UPDATE`](/getting-started/configuration#opal_health_reflects_last_update)
+  on.

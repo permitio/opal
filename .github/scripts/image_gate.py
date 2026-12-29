@@ -16,11 +16,11 @@ A scan counts only when the scanner found the image's OS: trivy.sh checks Trivy'
 gate checks that Grype's report names a distro. Without one, neither would match any OS
 package, and an empty report would pass.
 
-The cedar-agent binary in permitio/opal-client-cedar has no crate list inside it, so neither
-scanner sees its Rust crates. For each image named opal-client-cedar, on any registry, the gate
-also scans the Cargo.lock the binary was built from. ``docker/cedar-agent/source.toml`` names the
-cedar-agent tag that docker/Dockerfile copies the binary from (``tag``) and that tag's full
-commit (``commit``). Once per run, the gate checks with ``git ls-remote``, without a token or a
+The cedar-agent binary in permitio/opal-client-cedar had no crate list inside it before 0.3.0, so
+neither scanner saw its Rust crates. For each image named opal-client-cedar, on any registry, the
+gate also scans the Cargo.lock the binary was built from. ``docker/cedar-agent/source.toml``
+names the cedar-agent tag that docker/Dockerfile copies the binary from (``tag``) and that tag's
+full commit (``commit``). Once per run, the gate checks with ``git ls-remote``, without a token or a
 git configuration, that the tag points to that commit (for an annotated tag, the commit it peels
 to), fetches Cargo.lock at that commit from raw.githubusercontent.com with curl, without a token
 or a curlrc, and scans it with ``trivy.sh report cargo-lock:<file>``. Its findings count as the

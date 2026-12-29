@@ -18,7 +18,7 @@ import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal
+from typing import Any, Literal, override
 
 import aiofiles
 import pytest
@@ -36,7 +36,7 @@ from tenacity import wait_none
 
 type _Files = dict[str, str]
 
-STUCK = 10
+STUCK = 30
 BROKEN = "package app\n\ndefault allow :=\n"
 #: The engine is sent the files in this order, so rbac.rego is in it when app.rego fails.
 BASE: _Files = {
@@ -557,6 +557,20 @@ async def test_the_next_update_covers_the_directories_of_the_one_that_was_refuse
     assert asked[1:] == [["service-a"], ["service-a", "service-b"], ["service-b"]]
 
 
+class _ContendedLock(asyncio.Lock):
+    """A lock that tells when a task has to wait for it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waited_for = asyncio.Event()
+
+    @override
+    async def acquire(self) -> Literal[True]:
+        if self.locked():
+            self.waited_for.set()
+        return await super().acquire()
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_retry_comes_due")
 async def test_a_commit_that_comes_during_an_export_is_stored_after_it(
@@ -564,6 +578,8 @@ async def test_a_commit_that_comes_during_an_export_is_stored_after_it(
 ) -> None:
     """The export would have the policies of one commit and the data of the other."""
     client = _Client(opa, offline_copy=True)
+    lock = _ContendedLock()
+    client.store._lock = lock
     backup = tmp_path / "opa.json"
     async with client.handling_updates(), aiofiles.open(backup, "w") as writer:
         await client.update()
@@ -574,7 +590,11 @@ async def test_a_commit_that_comes_during_an_export_is_stored_after_it(
             await opa.listed.wait()
         policy_server.commits["next"] = NEXT
         update = asyncio.create_task(client.update())
-        await asyncio.wait({update}, timeout=0.5)  # it ends only if it does not wait
+        waits = asyncio.ensure_future(lock.waited_for.wait())
+        async with asyncio.timeout(STUCK):
+            await asyncio.wait({update, waits}, return_when=asyncio.FIRST_COMPLETED)
+        waits.cancel()
+        assert not update.done(), "the commit was stored during the export"
 
         opa.send_list.set()
         await export

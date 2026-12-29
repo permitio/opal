@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from typing import Literal, override
 
 import aiofiles
 import pytest
@@ -117,10 +118,26 @@ async def test_a_health_policy_written_again_after_a_restart_has_the_state_of_th
     assert opa.policies[HEALTH_POLICY] == "false"
 
 
+class _Lock(asyncio.Lock):
+    """A lock that tells when a task has to wait for it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.has_a_waiter = asyncio.Event()
+
+    @override
+    async def acquire(self) -> Literal[True]:
+        if self.locked():
+            self.has_a_waiter.set()
+        return await super().acquire()
+
+
 @pytest.mark.asyncio
 async def test_a_slow_write_of_the_health_policy_does_not_replace_a_newer_one(
-    opa: _Opa, store: OpaClient
+    opa: _Opa, store: OpaClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    lock = _Lock()
+    monkeypatch.setattr(store, "_transaction_state_lock", lock)
     await store.log_transaction(_stored(TransactionType.policy))
     await store.log_transaction(_stored(TransactionType.data))
     opa.goes_on.clear()
@@ -129,8 +146,11 @@ async def test_a_slow_write_of_the_health_policy_does_not_replace_a_newer_one(
 
     store.forget_ready()
     newer = asyncio.create_task(store.init_healthcheck_policy(HEALTH_POLICY, TEMPLATE))
-    # a write that does not wait for the older one is done by then
-    await asyncio.wait({newer}, timeout=0.3)
+    # The newer write either waits for the older one or, when nothing makes it wait, is done.
+    waits = asyncio.ensure_future(lock.has_a_waiter.wait())
+    async with asyncio.timeout(30):
+        await asyncio.wait({newer, waits}, return_when=asyncio.FIRST_COMPLETED)
+    waits.cancel()
     opa.goes_on.set()
     await asyncio.gather(older, newer)
 

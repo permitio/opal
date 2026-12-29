@@ -23,6 +23,7 @@ from typing import Any, Never, Self, cast
 
 import httpx2
 import pytest
+from fastapi_websocket_pubsub import EventBroadcaster
 from opal_common.config import opal_common_config
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import (
@@ -31,10 +32,11 @@ from opal_common.schemas.policy_source import (
     NoAuthData,
 )
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import health
 from opal_server import server as server_module
-from opal_server.config import opal_server_config
+from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_fetcher import (
     SOURCE_ID_RE,
     GitPolicyFetcher,
@@ -46,14 +48,17 @@ from opal_server.health import (
     LeaderHeartbeat,
     read_heartbeat_at,
 )
-from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.scopes import loader as loader_module
 from opal_server.scopes.readiness import required_clones
 from opal_server.server import OpalServer
 from opal_server.tests.conftest import GitHttpServer, GitOrigin
+from opal_server.tests.git_clone import TimeWith
+from opal_server.tests.scope_policy_clone_wait_test import until
+from opal_server.tests.shared_backbone import CHANNEL, SharedBackbone
 from redis.exceptions import ConnectionError as RedisConnectionError
 from starlette.routing import Match
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocket
 
 _REQUIRED = "https://git.example.com/org/policy.git"
 _STORE_FAILURE = "the default scope cannot be stored"
@@ -128,7 +133,7 @@ def scopes(
     monkeypatch.setattr(required_clones, "_on_disk", {})
     monkeypatch.setattr(required_clones, "_scanned", {})
     monkeypatch.setattr(scopes_server, "health", scopes_server.health)
-    monkeypatch.setattr(scopes_server.pubsub, "broadcaster", _broadcaster(scopes_server))
+    monkeypatch.setattr(scopes_server.pubsub, "broadcaster", _Broadcaster(is_healthy=True))
     _fresh_health(scopes_server)
     return scopes_server
 
@@ -142,33 +147,22 @@ def plain(plain_server: OpalServer, monkeypatch: pytest.MonkeyPatch, tmp_path: P
     return plain_server
 
 
-def _broadcaster(
-    server: OpalServer, listeners: int = 0, reader: _Reader | None = None
-) -> ReconnectingBroadcaster:
-    broadcaster = ReconnectingBroadcaster(
-        "memory://", notifier=server.pubsub.notifier, channel="test"
-    )
-    broadcaster._listen_count = listeners
-    broadcaster._subscription_task = cast(asyncio.Task[None] | None, reader)
-    return broadcaster
+@dataclasses.dataclass
+class _Broadcaster:
+    """Stands in for the broadcaster, of which the health routes read ``is_healthy``.
 
+    A reader that reconnects is healthy; one that gave up is not.
+    """
 
-class _Reader:
-    """Stands in for the reader task: pending (mid-reconnect included) or done (gave up or died)."""
-
-    def __init__(self, *, done: bool) -> None:
-        self._done = done
-
-    def done(self) -> bool:
-        return self._done
+    is_healthy: bool
 
 
 def _gave_up(server: OpalServer) -> None:
-    server.pubsub.broadcaster = _broadcaster(server, listeners=1, reader=_Reader(done=True))
+    server.pubsub.broadcaster = cast("Any", _Broadcaster(is_healthy=False))
 
 
 def _reconnecting(server: OpalServer) -> None:
-    server.pubsub.broadcaster = _broadcaster(server, listeners=1, reader=_Reader(done=False))
+    server.pubsub.broadcaster = cast("Any", _Broadcaster(is_healthy=True))
 
 
 def _heartbeat(base: Path, at: float) -> Path:
@@ -292,19 +286,237 @@ def test_live_leaves_the_reader_to_the_kill_switch(
     assert _get(scopes, "/healthz/live").status_code == 200
 
 
+def _swap_broadcaster(
+    server: OpalServer, broadcaster: EventBroadcaster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Give the module's shared ``server`` ``broadcaster`` for this test only.
+
+    Wiring the give-up hook also moves the time the server began reading the backbone, so that
+    is put back after the test as well.
+    """
+    monkeypatch.setattr(server.pubsub, "broadcaster", broadcaster)
+    monkeypatch.setattr(server, "_backbone_reading_since", server._backbone_reading_since)
+
+
+def _restarting_broadcaster(
+    server: OpalServer,
+    backbone: SharedBackbone,
+    monkeypatch: pytest.MonkeyPatch,
+    max_retries: int,
+) -> EventBroadcaster:
+    """A broadcaster on ``backbone`` that gives up after ``max_retries`` failures in a row.
+
+    It is wired to restart ``server`` then.
+    """
+    broadcaster = EventBroadcaster(
+        "memory://",
+        server.pubsub.notifier,
+        channel=CHANNEL,
+        broadcast_type=backbone.factory,
+        max_retries=max_retries,
+        backoff_min=0.01,
+        backoff_max=0.02,
+        # Only ends an operation that hangs: with one retry, a slow first connect would count.
+        operation_timeout=30.0,
+    )
+    _swap_broadcaster(server, broadcaster, monkeypatch)
+    server._wire_broadcaster_give_up()
+    return broadcaster
+
+
+def _giving_up_broadcaster(server: OpalServer, monkeypatch: pytest.MonkeyPatch) -> EventBroadcaster:
+    """A broadcaster that gives up on its second attempt, wired to restart ``server`` at once."""
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", 0.0)
+    monkeypatch.setattr(server_module, "_GIVE_UP_RESTART_INTERVAL_SECONDS", 0.0)
+    backbone = SharedBackbone()
+    backbone.fault()
+    return _restarting_broadcaster(server, backbone, monkeypatch, max_retries=2)
+
+
+def _reader_ended(broadcaster: EventBroadcaster) -> bool:
+    reader = broadcaster.get_reader_task()
+    return reader is not None and reader.done()
+
+
 @pytest.mark.asyncio
-async def test_broadcaster_give_up_hook_triggers_graceful_shutdown(
+async def test_a_worker_restarts_only_after_the_reader_that_gave_up_ended(
     scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The worker restarts itself without waiting for the probe.
+    """The worker restarts itself, without waiting for the probe, once the reader ended.
 
-    Patched so the test process is not sent SIGTERM.
+    The reader's end closes the clients with 1013. A SIGTERM from inside the give-up hook, while
+    the reader still ran, had uvicorn close them with 1012 whenever it looked at the signal
+    before the reader ended. The shutdown is patched so the test process is not sent SIGTERM.
     """
+    reader_ended_at_shutdown: list[bool] = []
+    monkeypatch.setattr(
+        scopes_server,
+        "_graceful_shutdown",
+        lambda: reader_ended_at_shutdown.append(_reader_ended(broadcaster)),
+    )
+    broadcaster = _giving_up_broadcaster(scopes_server, monkeypatch)
+    async with broadcaster.get_listening_context():
+        await until(lambda: reader_ended_at_shutdown)
+    assert reader_ended_at_shutdown == [True]
+
+
+class _Clients(list[WebSocket]):
+    """The server's clients, which count how often the restart looked whether any are left."""
+
+    looks = 0
+
+    def __bool__(self) -> bool:
+        self.looks += 1
+        return len(self) > 0
+
+
+@pytest.mark.asyncio
+async def test_a_worker_restarts_only_once_its_clients_were_closed(
+    scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
     shutdowns: list[int] = []
     monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1))
-    broadcaster = scopes_server.pubsub.broadcaster
-    assert isinstance(broadcaster, ReconnectingBroadcaster)
-    await broadcaster._fire_give_up()
+    monkeypatch.setattr(server_module, "_GIVE_UP_CLOSE_WAIT_SECONDS", 3600)
+    clients = _Clients([cast("WebSocket", object())])
+    monkeypatch.setattr(scopes_server.pubsub.connection_manager, "active_connections", clients)
+    broadcaster = _giving_up_broadcaster(scopes_server, monkeypatch)
+    async with broadcaster.get_listening_context():
+        await until(lambda: _reader_ended(broadcaster))
+        looks = clients.looks
+        await until(lambda: clients.looks >= looks + 2)
+        assert shutdowns == []
+        clients.clear()
+        await until(lambda: shutdowns)
+    assert shutdowns == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_is_never_closed_holds_the_restart_only_so_long(
+    scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wait = 3600.0
+    clock = LoopClock()
+    monkeypatch.setattr(server_module, "time", TimeWith(clock.time))
+    shutdowns: list[float] = []
+    monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(clock.time()))
+    monkeypatch.setattr(server_module, "_GIVE_UP_CLOSE_WAIT_SECONDS", wait)
+    stuck = _Clients([cast("WebSocket", object())])
+    monkeypatch.setattr(scopes_server.pubsub.connection_manager, "active_connections", stuck)
+    broadcaster = _giving_up_broadcaster(scopes_server, monkeypatch)
+    started = clock.time()
+    async with broadcaster.get_listening_context():
+        await until(lambda: _reader_ended(broadcaster))
+        looks = stuck.looks
+        await until(lambda: stuck.looks >= looks + 2)
+        assert shutdowns == []
+        clock.advance(wait)
+        await until(lambda: shutdowns)
+    assert len(shutdowns) == 1
+    assert shutdowns[0] - started >= wait
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("shortest", "backoff_max"),
+    [(3600.0, 5.0), (30.0, 3600.0)],
+    ids=["the shortest time between two restarts", "a longer maximum backoff"],
+)
+async def test_a_worker_that_gives_up_soon_after_it_started_waits_out_the_longer_of_the_two(
+    scopes_server: OpalServer,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    shortest: float,
+    backoff_max: float,
+) -> None:
+    """A worker that gives up at once restarts only an hour after it began reading.
+
+    With the backbone down and one retry, a new worker gives up at once. It restarts once the
+    shortest time between two restarts has passed since it began reading the backbone, or
+    BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS when that is longer, and stays alive meanwhile, so
+    gunicorn does not restart it several times a second.
+    """
+    interval = 3600.0
+    clock = LoopClock()
+    monkeypatch.setattr(server_module, "time", TimeWith(clock.time))
+    shutdowns: list[float] = []
+    monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(clock.time()))
+    monkeypatch.setattr(server_module, "_GIVE_UP_RESTART_INTERVAL_SECONDS", shortest)
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", backoff_max)
+    backbone = SharedBackbone()
+    backbone.fault()
+    started = clock.time()
+    broadcaster = _restarting_broadcaster(scopes_server, backbone, monkeypatch, max_retries=1)
+    with capture_records() as logs:
+        async with broadcaster.get_listening_context():
+            await until(lambda: starting_with(logs.emitted, "Restarting the worker in"))
+            # A restart that did not wait for the clock would come within these turns.
+            await loop_turns()
+            assert shutdowns == []
+            assert broadcaster.is_healthy
+            clock.advance(interval / 2)
+            # So would one that waited the shorter of the two.
+            await loop_turns()
+            assert shutdowns == []
+            clock.advance(interval / 2)
+            await until(lambda: shutdowns)
+    assert len(shutdowns) == 1
+    assert shutdowns[0] - started >= interval
+    [waiting] = starting_with(logs.emitted, "Restarting the worker in")
+    assert "at most once every 3600s" in waiting["message"]
+    [gave_up] = starting_with(logs.emitted, "Broadcaster gave up reconnecting to the backbone")
+    assert gave_up["message"].endswith("restarting this worker")
+
+
+@pytest.mark.asyncio
+async def test_with_the_default_settings_a_worker_that_gives_up_at_once_restarts_after_30_seconds(
+    scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not after 5, the default maximum backoff: a restart costs more than an attempt."""
+    clock = LoopClock()
+    monkeypatch.setattr(server_module, "time", TimeWith(clock.time))
+    shutdowns: list[int] = []
+    monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1))
+    monkeypatch.delenv("OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", raising=False)
+    monkeypatch.setattr(
+        opal_server_config,
+        "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS",
+        OpalServerConfig(prefix="OPAL_").BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS,
+    )
+    backbone = SharedBackbone()
+    backbone.fault()
+    broadcaster = _restarting_broadcaster(scopes_server, backbone, monkeypatch, max_retries=1)
+    with capture_records() as logs:
+        async with broadcaster.get_listening_context():
+            await until(lambda: starting_with(logs.emitted, "Restarting the worker in"))
+            [waiting] = starting_with(logs.emitted, "Restarting the worker in")
+            assert "at most once every 30s" in waiting["message"]
+            clock.advance(30.0)
+            await until(lambda: shutdowns)
+    assert shutdowns == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_worker_up_longer_than_the_backoff_restarts_as_soon_as_it_gives_up(
+    scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The time it has read the backbone counts: it has waited out that time already."""
+    interval = 3600.0
+    clock = LoopClock()
+    monkeypatch.setattr(server_module, "time", TimeWith(clock.time))
+    shutdowns: list[int] = []
+    monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1))
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", interval)
+    backbone = SharedBackbone()
+    broadcaster = _restarting_broadcaster(scopes_server, backbone, monkeypatch, max_retries=1)
+    with capture_records() as logs:
+        async with broadcaster.get_listening_context():
+            await until(lambda: broadcaster.is_connected)
+            clock.advance(interval)
+            backbone.fault()
+            await until(
+                lambda: shutdowns or starting_with(logs.emitted, "Restarting the worker in")
+            )
+    assert starting_with(logs.emitted, "Restarting the worker in") == []
     assert shutdowns == [1]
 
 
@@ -540,20 +752,13 @@ class _Publisher:
 
 
 class _Context:
-    """The worker's global listening context; raises on enter when told to.
+    """The worker's global listening context, which counts its listeners."""
 
-    It raises after counting the listener as the library does.
-    """
-
-    def __init__(self, *, fail: bool) -> None:
-        self._fail = fail
+    def __init__(self) -> None:
         self.listen_count = 0
 
     async def __aenter__(self) -> Self:
         self.listen_count += 1
-        if self._fail:
-            msg = "backbone refused"
-            raise ConnectionRefusedError(msg)
         return self
 
     async def __aexit__(self, *exc: object) -> None:
@@ -601,20 +806,10 @@ async def test_a_worker_that_entered_its_listening_context_is_ready(
     scopes: OpalServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     before = time.time()
-    await _start_worker(scopes, monkeypatch, _Context(fail=False))
+    await _start_worker(scopes, monkeypatch, _Context())
     assert scopes.health.backbone_subscribed is True
     assert before <= _started_at(scopes) <= time.time()
     assert _get(scopes, "/healthcheck").status_code == 200
-
-
-@pytest.mark.asyncio
-async def test_a_worker_whose_listening_context_failed_is_not_ready(
-    scopes: OpalServer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await _start_worker(scopes, monkeypatch, _Context(fail=True))
-    assert scopes.health.backbone_subscribed is False
-    assert scopes.health.started_at is not None
-    assert _get(scopes, "/healthcheck").json()["pubsub"] == "no backbone subscription"
 
 
 @pytest.mark.asyncio
@@ -911,7 +1106,7 @@ def leader(scopes: OpalServer, monkeypatch: pytest.MonkeyPatch, quick_heartbeat:
     monkeypatch.setattr(scopes, "publisher", _Publisher())
     monkeypatch.setattr(scopes, "opal_statistics", None)
     monkeypatch.setattr(scopes, "broadcast_keepalive", None)
-    monkeypatch.setattr(scopes, "broadcast_listening_context", _Context(fail=False))
+    monkeypatch.setattr(scopes, "broadcast_listening_context", _Context())
     monkeypatch.setattr(scopes, "_graceful_shutdown", lambda: None)
     return _Leader(scopes, watcher)
 

@@ -10,9 +10,11 @@ publisher (``POST /data/config`` and the broadcaster keepalive share one).
 
 A peer that does not acknowledge within ``OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT``
 seconds, or that has ``OPAL_PUBSUB_CLIENT_MAX_PENDING`` messages it has not
-acknowledged, gets a WARNING and its connection closed
-(``pubsub_close_once_test``); a client connects again and fetches its
-policy and data. 0 disables either limit; the count limit is 0 by default.
+acknowledged, gets its connection closed with code 1013 by the pub/sub
+library, which logs it; a client connects again and fetches its policy and
+data. 0 disables either limit; the count limit is 0 by default. A negative
+value of any of the ``OPAL_PUBSUB_CLIENT_*`` limits stops the start with a
+message that names the setting.
 """
 
 import asyncio
@@ -133,11 +135,17 @@ async def _scoped_peer(
         if topics:
             answer = await client.other.subscribe(topics=list(topics))
             assert answer.result is True
-        yield cast(WebSocketRpcClient, client)
+        yield client
 
 
 async def _publish(pubsub: PubSub, topic: str) -> None:
     await pubsub.endpoint.publish([topic], {"topic": topic})
+
+
+def _subscribers(pubsub: PubSub, topic: str) -> int:
+    """How many connected clients the server holds a subscription to ``topic`` for."""
+    clients = pubsub.client_tracker.clients().values()
+    return sum(1 for client in clients if topic in client.subscribed_topics)
 
 
 # --- nothing waits for a peer that does not acknowledge -------------------------------
@@ -224,17 +232,15 @@ async def test_a_peer_that_acknowledges_stays_connected_and_gets_its_messages() 
         for _ in range(20):
             await _publish(pubsub, A_DATA)
             assert await peer.topics_up_to(A_DATA) == [A_DATA]
-        # Each delivery acknowledged: none is left to its reply timeout.
-        await _wait_for(lambda: not pubsub.notifier._pending, STUCK_AFTER)
         assert peer.connections == 1
+        assert A_DATA in _subscribed(pubsub)
 
 
 @pytest.mark.asyncio
 async def test_with_no_limits_a_silent_peer_stays_connected() -> None:
-    """Ten deliveries still wait for the peer after ``REPLY_TIMEOUT``, and an eleventh joins them.
+    """The peer keeps its subscription after ``REPLY_TIMEOUT`` with ten deliveries waiting.
 
-    ``REPLY_TIMEOUT`` is longer than the default limit; a peer the server is
-    closing gets none.
+    ``REPLY_TIMEOUT`` is longer than the default limit.
     """
     clock = LoopClock()
     pubsub = _pubsub(0, max_pending=0)
@@ -245,7 +251,7 @@ async def test_with_no_limits_a_silent_peer_stays_connected() -> None:
         clock.advance(REPLY_TIMEOUT)
         await loop_turns()
         await _publish(pubsub, A_DATA)
-        assert list(pubsub.notifier._pending.values()) == [11]
+        await loop_turns()
         assert A_DATA in _subscribed(pubsub)
 
 
@@ -258,6 +264,32 @@ def test_the_limits_come_from_the_config(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(opal_server_config, "PUBSUB_CLIENT_MAX_PENDING", 0)
     pubsub = PubSub(signer=_signer())
     assert (pubsub.client_reply_timeout, pubsub.client_max_pending) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("PUBSUB_CLIENT_REPLY_TIMEOUT", -1.0),
+        ("PUBSUB_CLIENT_MAX_PENDING", -1),
+        ("PUBSUB_CLIENT_MAX_PENDING_BYTES", -1),
+        ("PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE", -1),
+        ("PUBSUB_CLIENT_MAX_TOPICS", -1),
+        ("PUBSUB_CLIENT_MAX_TOPIC_LENGTH", -1),
+    ],
+)
+def test_a_negative_limit_stops_the_start_naming_its_setting(
+    monkeypatch: pytest.MonkeyPatch, setting: str, value: float
+) -> None:
+    """The pub/sub library's own message names no setting, or nothing refuses the value at start.
+
+    A negative limit on the topics of one call would refuse every call of every peer.
+    """
+    monkeypatch.setattr(opal_server_config, setting, value)
+
+    with pytest.raises(
+        ValueError, match=rf"^OPAL_{setting} must be 0 \(no limit\) or more, got -1"
+    ):
+        PubSub(signer=_signer())
 
 
 def test_the_default_limits() -> None:
@@ -279,9 +311,9 @@ async def test_by_default_a_peer_that_acknowledges_a_burst_late_stays_and_gets_i
     async with _serving(_app(pubsub)) as host, _scoped_peer(host, peer):
         for n in range(burst):
             await pubsub.endpoint.publish([A_DATA], {"n": n})
-        assert list(pubsub.notifier._pending.values()) == [burst]
+        assert peer.received == []
         peer.release.set()
-        await _wait_for(lambda: not pubsub.notifier._pending, STUCK_AFTER)
+        await _wait_for(lambda: len(peer.received) == burst, STUCK_AFTER)
         assert sorted(peer.received) == list(range(burst))
         assert A_DATA in _subscribed(pubsub)
 
@@ -364,17 +396,13 @@ async def test_a_silent_subscriber_does_not_hold_up_data_updates(
         async with _peer(host, token, [A_DATA]) as a_peer:
             assert await _post(host, _update(A_DATA, 1)) == 200
             assert await a_peer.topics_up_to(A_DATA) == [A_DATA]
-            # Only the silent peer's delivery is left to run out of time.
-            await _wait_for(lambda: len(pubsub.notifier._pending) == 1, STUCK_AFTER)
+            await loop_turns()
             clock.advance(REPLY_TIMEOUT)
-            await _wait_for(
-                lambda: len(pubsub.notifier._topics[A_DATA]) == subscribers,
-                STUCK_AFTER,
-            )
+            await _wait_for(lambda: _subscribers(pubsub, A_DATA) == subscribers, STUCK_AFTER)
             while not keepalives.empty():
                 keepalives.get_nowait()
             for _ in range(2):
                 await asyncio.wait_for(keepalives.get(), STUCK_AFTER)
-            assert len(pubsub.notifier._topics[A_DATA]) == subscribers
+            assert _subscribers(pubsub, A_DATA) == subscribers
             assert await _post(host, _update(B_DATA, 2)) == 200
             assert await b_listener.topics_up_to(B_DATA) == [B_DATA]

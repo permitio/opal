@@ -65,6 +65,8 @@ _HOST = "stuck.example.test"
 _OTHER = "fine.example.test"
 # A timeout that runs out only when the test moves the loop's clock (LoopClock).
 _AN_HOUR = 3600.0
+# The timeout of an op whose stand-in moves the loop's clock past it itself (_run_past).
+_SHORT = 0.05
 # What an op tells its on_gone: whether its git succeeded.
 _SUCCEEDED = True
 _FAILED = False
@@ -120,12 +122,31 @@ class _Release:
             on_gone(_FAILED)
 
 
+def _loop_clock() -> LoopClock:
+    """The LoopClock the running loop's time is read from; a new one if it has none yet."""
+    clock = getattr(asyncio.get_running_loop().time, "__self__", None)
+    return clock if isinstance(clock, LoopClock) else LoopClock()
+
+
+async def _run_past(limit: float, *, moved_on_here: bool) -> None:
+    """Sleep until just past ``limit`` seconds on the loop's clock.
+
+    With ``moved_on_here`` the clock moves on by as much at once, after the
+    sleep is armed, so no real time goes by; else the test moves it.
+    """
+    seconds = limit + 0.02
+    if moved_on_here:
+        asyncio.get_running_loop().call_soon(_loop_clock().advance, seconds)
+    await asyncio.sleep(seconds)
+
+
 async def _hang(
-    releases: list[_Release], host: str = _HOST, op_timeout: float = 0.05
+    releases: list[_Release], host: str = _HOST, op_timeout: float | None = None
 ) -> tuple[_Release, str]:
     """Run an op of ``host`` past its timeout, kept in flight by its git until released.
 
-    One git command-line op of ``host`` that runs past its timeout (``op_timeout``) and
+    One git command-line op of ``host`` that runs past its timeout (``op_timeout``, which
+    the test runs out; by default _SHORT, which the op runs out itself) and
     raises it, as cli_fetch does once it has stopped git, while its git, which
     outlived the stop, keeps it in flight until released (at the latest when
     the test ends); what releases it, and its busy key.
@@ -133,16 +154,17 @@ async def _hang(
     release = _Release()
     releases.append(release)
     key = f"hung-{next(_keys)}"
+    timeout = _SHORT if op_timeout is None else op_timeout
 
     async def _op(*, on_gone: OnGone, on_started: Callable[[], None]) -> Never:
         on_started()
-        await asyncio.sleep(op_timeout + 0.02)
+        await _run_past(timeout, moved_on_here=op_timeout is None)
         release.on_gone = on_gone
-        msg = f"git ran past its timeout of {op_timeout}s"
+        msg = f"git ran past its timeout of {timeout}s"
         raise git_cli.GitCliTimeoutError(msg)
 
     with pytest.raises(TimeoutError):
-        await run_git_cli_op(_op, timeout=op_timeout, busy_key=key, hosts=(host,))
+        await run_git_cli_op(_op, timeout=timeout, busy_key=key, hosts=(host,))
     return release, key
 
 
@@ -343,16 +365,17 @@ async def test_the_share_rounds_up(
         await _answer()
 
 
-def _cli_op(*, hang: bool, timeout: float) -> Callable[..., Awaitable[None]]:
+def _cli_op(*, hang: bool, timeout: float, moved_on_here: bool) -> Callable[..., Awaitable[None]]:
     """A git command-line op that, like cli_fetch, stops itself at its timeout.
 
-    Or, when it does not hang, one that answers at once.
+    Or, when it does not hang, one that answers at once. With ``moved_on_here``
+    it runs out its timeout itself (_run_past).
     """
 
     async def _op(*, on_gone: OnGone, on_started: Callable[[], None]) -> None:
         on_started()
         if hang:
-            await asyncio.sleep(timeout + 0.02)
+            await _run_past(timeout, moved_on_here=moved_on_here)
             on_gone(_FAILED)
             msg = f"git ran past its timeout of {timeout}s"
             raise git_cli.GitCliTimeoutError(msg)
@@ -361,10 +384,12 @@ def _cli_op(*, hang: bool, timeout: float) -> Callable[..., Awaitable[None]]:
     return _op
 
 
-async def _cli(key: str, *, hang: bool, op_timeout: float = 0.05) -> None:
+async def _cli(key: str, *, hang: bool, op_timeout: float | None = None) -> None:
+    """A git command-line op of the host: by default with a timeout of _SHORT it runs out itself."""
+    timeout = _SHORT if op_timeout is None else op_timeout
     await run_git_cli_op(
-        _cli_op(hang=hang, timeout=op_timeout),
-        timeout=op_timeout,
+        _cli_op(hang=hang, timeout=timeout, moved_on_here=op_timeout is None),
+        timeout=timeout,
         busy_key=key,
         hosts=(_HOST,),
     )
@@ -502,9 +527,18 @@ async def test_a_clone_past_its_timeout_before_its_slot_timeout_counts_once() ->
     Mutation: counting it again at its slot timeout leaves it counted once
     gone, and two such clones limit the host for good.
     """
+    clock = LoopClock()
     for n in range(2):
+        clone = _clone(
+            f"clone-stopped-{n}",
+            timeout=_AN_HOUR,
+            slot_timeout=2 * _AN_HOUR,
+            gone_after=3 * _AN_HOUR,
+        )
+        for _ in range(3):  # past its timeout, past its slot timeout, then its git gone
+            await _let_pass(clock, _AN_HOUR)
         with pytest.raises(TimeoutError):
-            await _clone(f"clone-stopped-{n}", timeout=0.05, slot_timeout=0.1, gone_after=0.15)
+            await clone
         await _cli(f"cli-answer-{n}", hang=False)
 
     await _together(3)
@@ -535,6 +569,38 @@ async def test_a_local_failure_does_not_lift_the_limit() -> None:
     await _settle()
     with pytest.raises(GitHostShareExceededError):
         await _cli("local-refused", hang=False)
+    clock.advance(2 * _AN_HOUR)
+    with pytest.raises(TimeoutError):
+        await probe
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_told_once_the_op_is_gone_counts_for_its_host() -> None:
+    """A git op that ends after its first try raises its timeout early, with nothing of it left.
+
+    The host's only op then is gone before its timeout is told, and with it the host's record.
+    """
+
+    async def _over_before_its_timeout(*, on_gone: OnGone, on_started: Callable[[], None]) -> Never:
+        on_started()
+        on_gone(_FAILED)
+        msg = "git was stopped after its first try"
+        raise git_cli.GitCliTimeoutError(msg)
+
+    for n in range(2):
+        with pytest.raises(TimeoutError):
+            await run_git_cli_op(
+                _over_before_its_timeout,
+                timeout=_AN_HOUR,
+                busy_key=f"early-{n}",
+                hosts=(_HOST,),
+            )
+
+    clock = LoopClock()
+    probe = asyncio.ensure_future(_cli("early-probe", hang=True, op_timeout=_AN_HOUR))
+    await _settle()
+    with pytest.raises(GitHostShareExceededError):
+        await _cli("early-refused", hang=False)
     clock.advance(2 * _AN_HOUR)
     with pytest.raises(TimeoutError):
         await probe

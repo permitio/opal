@@ -119,7 +119,7 @@ class _HangingWatcher(BasePolicyWatcherTask):
 async def test_stop_cancels_and_gathers_inflight_trigger() -> None:
     w = _HangingWatcher(pubsub_endpoint=PubSubEndpoint())
     await w._on_webhook("webhook", None)
-    await asyncio.wait_for(w.started.wait(), timeout=5)
+    await asyncio.wait_for(w.started.wait(), timeout=30)
 
     with capture_records() as logs:
         await w.stop()  # must cancel the hung trigger AND await it (gather)

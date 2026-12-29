@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from aiohttp import web
+from aiohttp import encode_basic_auth, web
 from aiohttp.test_utils import TestServer
 from opal_common.config import opal_common_config
 from opal_common.fetcher.tests.conftest import fetch_once
@@ -31,6 +31,7 @@ class Recorder:
             {
                 "target": str(request.url),
                 "authorization": request.headers.get("Authorization"),
+                "proxy-authorization": request.headers.get("Proxy-Authorization"),
             }
         )
         return web.json_response({"ok": True})
@@ -72,6 +73,32 @@ async def test_an_environment_proxy_is_still_used(
 
     assert await fetch_once("http://data.example.invalid/data") == {"ok": True}
     assert recorder.requests[0]["target"].endswith("/data")
+
+
+@pytest.mark.parametrize("proxy_credentials", ["url", "netrc"])
+@pytest.mark.asyncio
+async def test_an_environment_proxy_gets_its_own_credentials(
+    recorder: Recorder,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    proxy_credentials: str,
+) -> None:
+    """From the proxy's URL, else from the netrc file's entry for the proxy's host."""
+    proxy = recorder.server.make_url("")
+    if proxy_credentials == "url":
+        proxy = proxy.with_user("proxy-user").with_password("proxy-password")
+    else:
+        netrc = tmp_path / "netrc"
+        netrc.write_text("machine 127.0.0.1 login proxy-user password proxy-password\n")
+        netrc.chmod(0o600)
+        monkeypatch.setenv("NETRC", str(netrc))
+    monkeypatch.setenv("HTTP_PROXY", str(proxy))
+
+    assert await fetch_once("http://data.example.invalid/data") == {"ok": True}
+    [sent] = recorder.requests
+    assert sent["proxy-authorization"] == encode_basic_auth("proxy-user", "proxy-password")
+    assert sent["authorization"] is None
 
 
 @pytest.mark.asyncio

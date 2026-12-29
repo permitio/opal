@@ -19,6 +19,7 @@ from fastapi_websocket_rpc.schemas import RpcMessage, RpcRequest
 from opal_common.authentication.types import JWTClaims
 from opal_common.config import opal_common_config
 from opal_common.utils import get_authorization_header
+from opal_server import pubsub as pubsub_module
 from opal_server.config import opal_server_config
 from opal_server.pubsub import PubSub
 from opal_server.tests.scoped_topic_subscriptions_test import (
@@ -208,14 +209,10 @@ REFUSED_SUBSCRIBES = {
 }
 
 
-def _library_logs_without_raising(monkeypatch: pytest.MonkeyPatch, how: str) -> None:
-    """Have the pub/sub library log as it does where its log line for a refusal does not raise.
+def _library_logs(monkeypatch: pytest.MonkeyPatch, how: str) -> None:
+    """Have the pub/sub library log through loguru (``WS_RPC_LOGGING=LOGURU``), or not at all.
 
-    Its line for a refused subscribe passes an argument its message has no
-    place for. With ``WS_RPC_LOGGING=LOGURU`` loguru ignores the argument,
-    and with the library's server logger off nothing formats the line, so
-    the line raises nothing. Set before the server is made: the library
-    picks its logger then.
+    Set before the server is made: the library picks its logger then.
     """
     if how == "loguru":
         monkeypatch.setattr(rpc_logger.logging_config, "_mode", rpc_logger.LoggingModes.LOGURU)
@@ -249,7 +246,7 @@ async def test_a_refused_subscribe_closes_the_connection_however_the_library_log
     An opal-client 0.9 takes no heed of that answer, and would wait on a
     connection that gets none of the topics.
     """
-    _library_logs_without_raising(monkeypatch, how)
+    _library_logs(monkeypatch, how)
     token = _token(**refused.claims)
 
     async with (
@@ -266,19 +263,44 @@ async def test_a_refused_subscribe_closes_the_connection_however_the_library_log
     assert refused.told in peer.close_reason
 
 
-@pytest.mark.asyncio
-async def test_a_call_that_fails_for_another_cause_gives_no_reason() -> None:
-    """Such as one of a method the server does not have: there is nothing to tell the operator."""
-    call = RpcRequest(method="no_such_method", arguments={}, call_id="1")
+async def _close_after(call: RpcRequest, pubsub: PubSub) -> tuple[int | None, str | None]:
+    """The code and reason the server closes a client peer's connection with after ``call``."""
     token = _token(**CLIENT)
-
     async with (
-        _serving(_app(_pubsub())) as host,
+        _serving(_app(pubsub)) as host,
         websockets.connect(
             f"ws://{host}/ws", additional_headers=[get_authorization_header(token)]
         ) as peer,
     ):
         await peer.send(RpcMessage(request=call).model_dump_json())
         await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
+    return peer.close_code, peer.close_reason
 
-    assert (peer.close_code, peer.close_reason) == (1000, "")
+
+@pytest.mark.asyncio
+async def test_a_call_of_a_method_the_server_does_not_have_gets_a_fixed_reason() -> None:
+    """The pub/sub library refuses it, and the reason names nothing the peer sent."""
+    call = RpcRequest(method="no_such_method", arguments={}, call_id="1")
+
+    closed = await _close_after(call, _pubsub())
+
+    assert closed == (1008, "The requested RPC method is not available.")
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_fails_on_the_server_tells_the_peer_nothing_of_the_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The connection closes with 1011 and a fixed reason; the error stays in the server's log."""
+
+    def fail(*_args: object) -> None:
+        msg = "the server's own detail"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(pubsub_module, "refuse_too_big_for_the_backbone", fail)
+    arguments = {"topics": [opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL], "data": {}}
+    call = RpcRequest(method="publish", arguments=arguments, call_id="1")
+
+    closed = await _close_after(call, _pubsub())
+
+    assert closed == (1011, "internal error")

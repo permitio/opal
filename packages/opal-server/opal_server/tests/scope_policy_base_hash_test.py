@@ -733,9 +733,11 @@ async def test_a_client_ahead_of_the_clone_that_hangs_up_gets_no_bundle(
     events: list[str] = []
     make_bundle = GitPolicyFetcher.make_bundle
 
-    def recorded(self: GitPolicyFetcher, base_hash: str | None = None) -> PolicyBundle:
+    def recorded(
+        self: GitPolicyFetcher, base_hash: str | None = None, *, head: str | None = None
+    ) -> PolicyBundle:
         built.append(base_hash)
-        return make_bundle(self, base_hash)
+        return make_bundle(self, base_hash, head=head)
 
     async def hung_up(_self: Request) -> bool:
         return True

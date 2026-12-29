@@ -22,6 +22,7 @@ from opal_common.http_utils import (
     FetchedResponseTooLargeError,
     UnexpectedStatusError,
 )
+from tenacity import RetryError
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine, Iterator
@@ -89,6 +90,15 @@ def store_may_have_it(error: BaseException) -> bool:
     return any(isinstance(cause, (aiohttp.ClientError, OSError)) for cause in causes) and not any(
         _http_status(cause) is not None or isinstance(cause, _NOT_CONNECTED) for cause in causes
     )
+
+
+def is_patch_before_its_data(error: BaseException) -> bool:
+    """Whether the policy store answered a patch of data that it lacks what the patch changes.
+
+    ``error`` is the one of that answer, or of several attempts whose last one got it.
+    """
+    answer = error.last_attempt.exception() if isinstance(error, RetryError) else error
+    return isinstance(answer, UnexpectedStatusError) and answer.status == HTTPStatus.NOT_FOUND
 
 
 def _causes(error: BaseException) -> Iterator[BaseException]:

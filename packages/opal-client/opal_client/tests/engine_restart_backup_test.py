@@ -4,17 +4,18 @@ The engine comes back empty. The client loads its backup, which can be older tha
 has, and fetches policy and data from the server. The backup replaces all data in the engine, so the
 fetch has to come after it. Until the engine is refilled, the client does not replace the backup.
 
-The engine here is a small HTTP server that answers as OPA does, and that a request can crash. The
-OPAL server answers the policy and data requests, and refuses the pub/sub connections: the client
-fetches from it only after a restart.
+The engine here is a small HTTP server that answers as OPA does, that a request can crash, and
+whose policy writes a test can hold. The OPAL server answers the policy and data requests, and
+refuses the pub/sub connections: the client fetches from it only after a restart.
 """
 
 import asyncio
 import contextlib
+import fcntl
 import json
 import re
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -34,9 +35,10 @@ from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import wait_none
 
 FAKE_OPA = """#!{python}
-import json, os, sys, time
+import fcntl, json, os, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+HOLD = {hold!r}
 [addr] = [arg for arg in sys.argv if arg.startswith("--addr=")]
 policies, data, written, imports = {{}}, {{}}, [], []
 
@@ -72,7 +74,8 @@ class Handler(BaseHTTPRequestHandler):
         content = self.body()
         name = self.path.removeprefix("/v1/policies/")
         if name != self.path:
-            time.sleep(0.2)
+            with open(HOLD, "a") as hold:
+                fcntl.flock(hold, fcntl.LOCK_SH)  # waits while the test holds the policy writes
             if name in os.environ.get("REFUSED_POLICY", "").split():
                 self.answer(500)
                 return
@@ -119,6 +122,14 @@ class _Engine:
     """The fake OPA, as anyone who queries it sees it."""
 
     url: str
+    hold: Path
+
+    @contextlib.contextmanager
+    def policy_writes_held(self) -> Generator[None]:
+        """Each policy write that the engine gets waits until the block ends."""
+        with self.hold.open("a") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)
+            yield
 
     async def _get(self, path: str) -> dict[str, Any]:
         async with aiohttp.ClientSession() as session, session.get(f"{self.url}{path}") as answer:
@@ -153,7 +164,7 @@ class _Engine:
 
 async def _until(condition: Callable[[], Awaitable[bool]]) -> None:
     """Waits until ``condition`` holds; an engine that does not answer does not hold it."""
-    async with asyncio.timeout(20):
+    async with asyncio.timeout(30):
         while True:
             with contextlib.suppress(aiohttp.ClientConnectionError):
                 if await condition():
@@ -214,12 +225,13 @@ def backup(tmp_path: Path) -> Path:
 @pytest.fixture
 def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Engine:
     script = tmp_path / "opa"
-    script.write_text(FAKE_OPA.format(python=sys.executable))
+    hold = tmp_path / "hold"
+    script.write_text(FAKE_OPA.format(python=sys.executable, hold=str(hold)))
     script.chmod(0o700)
     url = f"http://127.0.0.1:{free_port()}"
     monkeypatch.setattr(opal_client_config, "INLINE_OPA_EXEC_PATH", str(script))
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", url)
-    return _Engine(url)
+    return _Engine(url, hold)
 
 
 def _offline_client(engine: _Engine, backup: Path) -> OpalClient:
@@ -280,18 +292,30 @@ async def test_after_a_restart_the_servers_policy_and_data_replace_the_backups(
 
 @pytest.mark.asyncio
 async def test_a_stop_during_a_commit_backs_up_the_whole_commit(
-    client: OpalClient, backup: Path
+    client: OpalClient, engine: _Engine, backup: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The engine is stopped last, so that it takes the commit and is exported with it."""
+    # The stop waits for the commit for as long as the test holds it.
+    monkeypatch.setattr("opal_client.client._LONGEST_LAST_WRITES_SECONDS", 3600)
     policy_updater = client.policy_updater or None
     assert policy_updater is not None
-    await policy_updater.trigger_update_policy(force_full_update=True)
 
     async def is_written() -> bool:
         return policy_updater.has_half_stored_bundle
 
-    await _until(is_written)
-    await client.stop_client_background_tasks()
+    with engine.policy_writes_held():
+        await policy_updater.trigger_update_policy(force_full_update=True)
+        await _until(is_written)
+        updates = policy_updater._policy_update_task
+        assert updates is not None
+        stopping = asyncio.create_task(client.stop_client_background_tasks())
+
+        async def the_stop_waits_for_it() -> bool:
+            return updates.cancelling() > 0
+
+        await _until(the_stop_waits_for_it)
+    async with asyncio.timeout(30):
+        await stopping
 
     assert json.loads(backup.read_text()) == {"policies": NEW_POLICIES, "data": OLD["data"]}  # noqa: ASYNC240  # a small local file
 
@@ -314,10 +338,11 @@ async def test_a_backup_taken_before_the_engine_is_refilled_keeps_the_last_one(
     async def up_and_empty() -> bool:
         return await engine.policies() == {}
 
-    await engine.crash()
-    await _until(up_and_empty)
-    await client.backup_store()
-    kept = json.loads(backup.read_text())  # noqa: ASYNC240  # a small local file
+    with engine.policy_writes_held():
+        await engine.crash()
+        await _until(up_and_empty)
+        await client.backup_store()
+        kept = json.loads(backup.read_text())  # noqa: ASYNC240  # a small local file
     await _wait_for_the_servers_state(engine)
     await client.backup_store()
 
@@ -335,11 +360,9 @@ async def test_a_client_stopped_while_it_loads_the_backup_keeps_it(
 ) -> None:
     client = _offline_client(engine, backup)
 
-    async def has_a_policy() -> bool:
-        return await engine.policies() != {}
-
-    async with client.app.router.lifespan_context(client.app):
-        await _until(has_a_policy)
+    with engine.policy_writes_held():
+        async with client.app.router.lifespan_context(client.app):
+            await _until(engine.got_a_backup)  # its data is in, and its policies wait
 
     assert json.loads(backup.read_text()) == OLD  # noqa: ASYNC240  # a small local file
 

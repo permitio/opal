@@ -8,6 +8,7 @@ from opal_common.http_utils import (
     FetchCertificateError,
     FetchedResponseTooLargeError,
     certificate_failure,
+    get_through_env_proxy,
     read_limited_json,
 )
 from opal_common.logger import logger
@@ -149,24 +150,25 @@ class PolicyFetcher:
         """Fetches the bundle.
 
         May throw, in which case we retry again.
+
+        The session has no ``trust_env``, which would also read ``~/.netrc`` for the server's host
+        and refuse the request when it has credentials there beside the Authorization header. Each
+        URL requested takes the proxy that the environment gives it, as ``trust_env`` takes it
+        (see ``get_through_env_proxy``).
         """
         params = {"path": directories}
         if base_hash is not None:
             params["base_hash"] = base_hash
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with aiohttp.ClientSession() as session:
             logger.info(
                 "Fetching policy bundle from {url}",
                 url=self._policy_endpoint_url,
             )
             try:
-                async with session.get(
+                async with await get_through_env_proxy(
+                    session,
                     self._policy_endpoint_url,
-                    headers={
-                        "content-type": "text/plain",
-                        **self._auth_headers,
-                    },
+                    {"content-type": "text/plain", **self._auth_headers},
                     params=params,
                     **self._ssl_context_kwargs,
                 ) as response:

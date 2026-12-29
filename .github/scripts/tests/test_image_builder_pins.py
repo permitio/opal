@@ -8,7 +8,8 @@ image and writes its SLSA provenance; and the syft scanner BuildKit runs for
 the SBOM. Each is named by a version tag and its index digest, as the
 workflows' service images are: a tag alone can be pushed again. Dependabot
 does not read these, so their digests move by hand, in both workflows at
-once.
+once. Every other job that builds an image, in tests.yml and e2e-github.yml,
+runs the same BuildKit.
 
 The provenance asks for SLSA v1, which verify_release.py reads, rather than
 relying on BuildKit's default.
@@ -92,6 +93,30 @@ def test_asks_for_the_slsa_provenance_version_verify_reads(file_name: str) -> No
 
 def test_the_release_and_the_rebuild_pin_the_same_images() -> None:
     assert pins("on_release.yml") == pins("rebuild_images.yml")
+
+
+def buildx_steps() -> list[tuple[str, str, dict[str, Any]]]:
+    """Each setup-buildx-action step of every workflow, as (workflow, job, its with:)."""
+    return [
+        (path.name, job_id, step.get("with") or {})
+        for path in sorted(WORKFLOWS.glob("*.y*ml"))
+        for job_id, job in yaml.safe_load(path.read_text())["jobs"].items()
+        for step in job.get("steps") or []
+        if step.get("uses", "").startswith("docker/setup-buildx-action@")
+    ]
+
+
+def test_every_build_of_ci_runs_the_buildkit_the_release_runs() -> None:
+    """The images the pull request tests are built by the BuildKit that builds the release's."""
+    _, release, _ = pins("on_release.yml")
+    steps = buildx_steps()
+
+    assert {workflow for workflow, _, _ in steps} >= {"tests.yml", "e2e-github.yml"}
+    assert [
+        (workflow, job_id)
+        for workflow, job_id, options in steps
+        if options.get("driver-opts") != release
+    ] == []
 
 
 @pytest.mark.parametrize(

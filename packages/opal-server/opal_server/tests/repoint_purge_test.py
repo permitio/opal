@@ -220,13 +220,17 @@ def test_delete_route_publishes_purge_request(tmp_path: Path) -> None:
     repo = FakeScopeRepository([scope])
     pubsub = FakePubSubEndpoint()
     sid = GitPolicyFetcher.source_id(scope.policy)
+    clone_path = str(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
     resp = _client(repo, pubsub, tmp_path).delete("/scopes/only")
     assert resp.status_code == 204
     assert "only" not in repo._scopes
     assert len(pubsub.published) == 1
     topics, payload = pubsub.published[0]
     assert topics == [opal_server_config.SCOPES_PURGE_CHANNEL]
-    assert payload["source_id"] == sid
-    assert payload["scope_id"] == "only"
-    assert payload["reason"] == "delete"
-    assert payload["confirmed"] is False
+    assert payload == {
+        "source_id": sid,
+        "clone_path": clone_path,
+        "scope_id": "only",
+        "reason": "delete",
+        "confirmed": False,
+    }

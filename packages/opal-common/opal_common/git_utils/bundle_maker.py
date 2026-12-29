@@ -96,7 +96,7 @@ class BundleMaker:
         viewer: CommitViewer,
         directory: VersionedDirectory,
         path_entry: Path,
-        visited_paths: list[Path],
+        visited_paths: set[Path],
     ) -> bool:
         """Whether a manifest leaves ``path_entry`` out, which it logs.
 
@@ -148,7 +148,7 @@ class BundleMaker:
         containing a ".manifest" file, those would be recursively
         expanded to compile the final manifest list.
         """
-        visited_paths: list[Path] = []
+        visited_paths: set[Path] = set()
 
         def _compile_manifest_file(
             directory: VersionedDirectory,
@@ -181,7 +181,7 @@ class BundleMaker:
                         if self._skip_manifest_entry(viewer, directory, path_entry, visited_paths):
                             continue
 
-                        visited_paths.append(path_entry)
+                        visited_paths.add(path_entry)
 
                         dir_entry = viewer.get_directory(path_entry)
                         if dir_entry is not None:

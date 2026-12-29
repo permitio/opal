@@ -6,6 +6,11 @@ answers or the process ends. Each op runs in a process group of its own; at
 its timeout the group gets SIGTERM, then SIGKILL, and the op is over only once
 the group is gone and what it left in the clone has been cleaned up.
 
+An op's first git gets a share of the timeout (SCOPES_GIT_FIRST_TRY_SHARE).
+Past it, git is stopped as at the timeout, and the op, which keeps its clone's
+lock, runs git once more, with the whole timeout: a connection that crawls
+stays slow until it ends, and a new one is almost always fast.
+
 Each op holds an flock on its clone (a lock file beside it), which git and the
 git processes it starts inherit: while any of them is alive, in this process
 or in one whose worker died, no other op, repack or cleanup touches that
@@ -179,7 +184,9 @@ class GitCliRefusedSourceError(GitCliLocalError):
     parse, a password in an scp-like URL, a credential in the query string,
     the fragment or the path, a newline or a NUL in a user or password), or
     cannot be used at all (a user and password for a URL that is not
-    http(s), an SSH username ssh would read as something else).
+    http(s), an SSH username ssh would read as something else, an SSH URL
+    whose host cannot be told). PUT /scopes refuses such a source first
+    (source_refusal).
 
     Nothing ran; only a change of the source makes it work.
     """
@@ -662,6 +669,11 @@ def git_dir_bytes(git_dir: Path) -> int:
     the directory's own left out), as SCOPES_GIT_MAX_CLONE_BYTES counts it; 0
     for one that is gone or cannot be read (_warn_size_unread).
 
+    Not the reflogs a repack set aside for removal (REFLOGS_SET_ASIDE): OPAL's
+    own leftovers, on their way out, and a file per ref, which every fetch
+    would walk twice (250,000 of them added 3 s to a preload's fetch) and
+    which could put a clone past the limit.
+
     Off the event loop: it walks the clone.
     """
     try:
@@ -672,7 +684,11 @@ def git_dir_bytes(git_dir: Path) -> int:
     except OSError as e:
         _warn_size_unread(git_dir, e)
         return 0
-    return sum(_disk_bytes(Path(git_dir) / name) for name in names)
+    return sum(
+        _disk_bytes(Path(git_dir) / name)
+        for name in names
+        if not name.startswith(REFLOGS_SET_ASIDE)
+    )
 
 
 def _read_clones(clones_dir: Path) -> _ClonesSize:
@@ -976,6 +992,19 @@ def clone_timeout() -> float:
     return float(timeout)
 
 
+def first_try_seconds(timeout: float) -> float | None:
+    """Return how long the first git of an op with ``timeout`` gets before a second one runs.
+
+    SCOPES_GIT_FIRST_TRY_SHARE of ``timeout``. None when the op runs git once: the share is
+    0, or ``timeout`` is no limit (0 or less, or not finite).
+    """
+    limit = _timeout_or_none(timeout)
+    share = opal_server_config.SCOPES_GIT_FIRST_TRY_SHARE
+    if limit is None or not 0 < share < 1:
+        return None
+    return limit * share
+
+
 def validate_git_cli_settings() -> None:
     """Check, at startup, the settings of the scope clones and what the scope git ops need.
 
@@ -993,7 +1022,8 @@ def validate_git_cli_settings() -> None:
             SCOPES_GIT_SSH_KNOWN_HOSTS names no readable file, or its path
             holds whitespace (which ssh would read as a list of files), % or
             $, a quote or a backslash; SCOPES_GIT_CLI_KILL_GRACE is not a
-            finite number >= 0; SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES is
+            finite number >= 0; SCOPES_GIT_FIRST_TRY_SHARE is not a number
+            >= 0 and below 1; SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES is
             negative; SCOPES_GIT_CLONE_TIMEOUT is below
             SCOPES_GIT_FETCH_TIMEOUT, no limit counting as the highest (a
             clone timeout while fetches have none is refused too); BASE_DIR's
@@ -1015,6 +1045,7 @@ def validate_git_cli_settings() -> None:
             "directories by the hash of their URL alone"
         )
     _check_kill_grace()
+    _check_first_try_share()
     narrow_max = opal_server_config.SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES
     if narrow_max < 0:
         msg = (
@@ -1036,6 +1067,22 @@ def validate_git_cli_settings() -> None:
     _check_clone_timeout(fetch_limit, _timeout_or_none(clone_timeout()))
     _check_ssh_paths()
     _check_user_entry()
+
+
+def _check_first_try_share() -> None:
+    """Refuse a SCOPES_GIT_FIRST_TRY_SHARE that is not a number, 0 or more and below 1.
+
+    Raises:
+        ValueError: it is not.
+    """
+    share = opal_server_config.SCOPES_GIT_FIRST_TRY_SHARE
+    try:
+        valid = 0 <= float(share) < 1
+    except TypeError, ValueError:
+        valid = False
+    if not valid:
+        msg = f"SCOPES_GIT_FIRST_TRY_SHARE={share!r}: must be a number from 0 up to, not with, 1"
+        raise ValueError(msg)
 
 
 def _check_kill_grace() -> None:
@@ -1917,6 +1964,8 @@ async def _fetch_past_a_clash(
     )
     # What the first git left goes even when the second never starts.
     op.on_unstarted = functools.partial(op.clean_up, failed.returncode)
+    # This fetch is the op's last, within what is left of its timeout.
+    op.clean_to_start_over = None
     # A tip must name a ref the clone has, and a first fetch that pruned can
     # have removed one.
     tips = [tip for tip in tips if tip in clash.before]
@@ -1980,8 +2029,10 @@ async def cli_fetch(
         timeout: Seconds before git is stopped, counted from git's start
             (what the op does before git starts, the read of the clone's
             size included, is not counted; following the source's redirects
-            is, see _run_op), a second fetch included; 0 or less, or not
-            finite, means no limit.
+            is, see _run_op), a second fetch past a clash included; 0 or
+            less, or not finite, means no limit. A git not done within its
+            first try (first_try_seconds) is stopped and started once more,
+            and ``timeout`` counts from there again.
         on_gone: Called exactly once, however the op ends (see OnGone),
             once nothing of the op is left: its process group gone, what it
             left in the clone removed and the clone's lock released. That
@@ -1999,10 +2050,11 @@ async def cli_fetch(
             the remote it has (``--negotiation-tip``); none: every ref. Each
             must name a ref the clone has: git 2.39 fails the fetch on one
             that does not, where later versions ignore it.
-        on_started: Called once, on the event loop, as git first starts, which
-            ``timeout`` counts from; never for an op that ends before git
-            starts (a busy clone, a refused source, a cancel). What runs the
-            op counts its own view of ``timeout`` from there.
+        on_started: Called on the event loop as git starts, which ``timeout``
+            counts from, and again as it starts over after its first try;
+            never for an op that ends before git starts (a busy clone, a
+            refused source, a cancel). What runs the op counts its own view
+            of ``timeout`` from the last call.
 
     Raises:
         GitCliTimeoutError: git ran past ``timeout`` and was stopped (SIGTERM
@@ -2046,6 +2098,7 @@ async def cli_fetch(
         on_gone,
         clean_up=_clean_up,
         objects_dir=repo_path / ".git" / "objects",
+        clean_to_start_over=functools.partial(_clean_up, None),
     )
     try:
         _check_remote(remote)
@@ -2165,13 +2218,14 @@ async def cli_clone(
         clean_up=lambda _status: remove_tree(new_dir),
         on_unstarted=lambda: remove_tree(new_dir),
         objects_dir=new_dir / ".git" / "objects",
+        clean_to_start_over=functools.partial(_empty_dir, new_dir),
     )
     try:
         _check_remote(remote)
         remote_for_git = _remote_for_git(url, source)
         await _run_local(_make_parent, repo_path)
         await op.start()
-        await _run_local(_make_clone_dir, repo_path, new_dir)
+        await op.make_ready(functools.partial(_make_clone_dir, repo_path, new_dir))
     except BaseException:
         await op.not_started()
         raise
@@ -2775,10 +2829,21 @@ class _Op:
     # An exit status of git's that leaves the op, and so its clone's lock, with
     # its caller (_OpHeldError), which runs git again or finishes it.
     held_at: int | None = None
+    # What removes what a first git that ran past its first try left, for a second
+    # one to start in its place; whether all of it is gone. None: git runs once.
+    clean_to_start_over: Callable[[], bool] | None = None
+    # That removal, on its thread: the lock is held until it is over (abandon).
+    removal: asyncio.Future[bool] | None = None
+    # Set while a git is stopped for another to start (_stop_to_start_over): the
+    # stop then leaves the op, and so its clone's lock, with its caller.
+    starting_over: bool = False
+    # How long the first git got, once another runs after it.
+    first_try: float | None = None
     lock_fd: int | None = None
     _done: bool = False
-    _starting: asyncio.Future[bool] | None = None
-    _left_behind: bool = False
+    # The work before git starts, on its thread, which not_started waits for.
+    _starting: asyncio.Future[Any] | None = None
+    left_behind: bool = False
 
     async def start(self) -> None:
         """Take the clone's lock, and record the op in it.
@@ -2798,6 +2863,18 @@ class _Op:
                 "process, or one whose process died and whose git has not exited",
             )
 
+    async def make_ready(self, ready: Callable[[], None]) -> None:
+        """Run ``ready`` off the event loop, under the lock, which is held until it is over.
+
+        Raises:
+            GitCliLocalError: it failed with an OSError, or as it says itself.
+        """
+        self._starting = _off_loop(ready)
+        try:
+            await asyncio.shield(self._starting)
+        except OSError as e:
+            raise GitCliLocalError(128, f"fatal: {e}") from None
+
     def _take_lock(self) -> bool:
         fd, unfinished = _take_and_record(self.repo_path)
         if fd is None:
@@ -2810,13 +2887,13 @@ class _Op:
                 path=self.repo_path,
             )
             if not remove_dead_op_leftovers(self.repo_path):
-                self._left_behind = True
+                self.left_behind = True
         return True
 
     def remove_left(self, status: int | None) -> None:
         """``clean_up``, noting what it could not remove."""
         if not self.clean_up(status):
-            self._left_behind = True
+            self.left_behind = True
 
     def _end_hold(self, fd: int) -> None:
         """Drop the lock fd.
@@ -2824,7 +2901,7 @@ class _Op:
         Drop the lock fd; the op's record in the lock file goes with it
         unless something left in the clone could not be removed.
         """
-        if not self._left_behind:
+        if not self.left_behind:
             _unrecord_and_drop(fd)
             return
         logger.warning(
@@ -2838,7 +2915,7 @@ class _Op:
     async def not_started(self) -> None:
         """Clean up after an op whose git did not run.
 
-        Git did not run: once ``start``'s work is over, remove what
+        Git did not run: once the work of ``start`` or ``make_ready`` is over, remove what
         ``on_unstarted`` names and release the lock if it is held, then tell
         the caller. Seen through even when the caller is cancelled
         meanwhile.
@@ -2852,7 +2929,8 @@ class _Op:
 
     async def _release_unstarted(self) -> None:
         if self._starting is not None:
-            # Done or not, start's work sets lock_fd (or not) before it ends.
+            # Done or not, start's work sets lock_fd (or not) before it ends, and
+            # make_ready's has made what on_unstarted removes.
             await asyncio.wait({self._starting})
         fd, self.lock_fd = self.lock_fd, None
         if fd is not None:
@@ -2861,7 +2939,7 @@ class _Op:
     def _unstarted_clean_up(self, fd: int) -> None:
         try:
             if not self.on_unstarted():
-                self._left_behind = True
+                self.left_behind = True
         finally:
             self._end_hold(fd)
 
@@ -2918,14 +2996,18 @@ class _Op:
 
         The event loop is ending: close the lock fd (git, if still alive,
         holds its own copy), and leave the op recorded in the lock file, so
-        that the next op on the clone removes what this one left. on_gone is
-        told None: nothing says the group is gone.
+        that the next op on the clone removes what this one left. A removal still
+        on its thread keeps the lock until it is over, so that it touches nothing of
+        the next op's. on_gone is told None: nothing says the group is gone.
         """
         if self._done:
             return
-        if self.lock_fd is not None:
-            drop_clone_lock(self.lock_fd)
-            self.lock_fd = None
+        fd, self.lock_fd = self.lock_fd, None
+        if fd is not None:
+            if self.removal is None or self.removal.done():
+                drop_clone_lock(fd)
+            else:
+                self.removal.add_done_callback(lambda _removal: drop_clone_lock(fd))
         self._call_on_gone(how=None)
 
     async def finish_once_unlocked(self) -> None:
@@ -2979,7 +3061,7 @@ class _Op:
     def _remove_dead_op_leftovers(self) -> None:
         """remove_dead_op_leftovers, noting what it could not remove."""
         if not remove_dead_op_leftovers(self.repo_path):
-            self._left_behind = True
+            self.left_behind = True
 
     def _call_on_gone(self, *, how: bool | None) -> None:
         self._done = True
@@ -3157,6 +3239,25 @@ def remove_tree(path: Path) -> bool:
         pass
     except OSError as e:
         logger.warning("Could not remove {path}: {err!r}", path=path, err=e)
+        return False
+    return True
+
+
+def _empty_dir(path: Path) -> bool:
+    """Remove what is in the directory ``path``, and keep it; whether it is there and empty.
+
+    Logged, never raised.
+    """
+    try:
+        with os.scandir(path) as entries:
+            left = [(Path(e.path), e.is_dir(follow_symlinks=False)) for e in entries]
+        for entry, is_dir in left:
+            if not is_dir:
+                entry.unlink()
+            elif not remove_tree(entry):
+                return False
+    except OSError as e:
+        logger.warning("Could not empty {path}: {err!r}", path=path, err=e)
         return False
     return True
 
@@ -3413,6 +3514,36 @@ def ssh_key_unused(url: str, auth: object) -> bool:
     return isinstance(auth, SSHAuthData) and not _is_ssh_url(url)
 
 
+def source_refusal(source: GitPolicyScopeSource) -> str | None:
+    """Why no clone or fetch of ``source`` can ever run; None when one can.
+
+    The checks every clone and fetch makes of the source alone before git
+    runs, which no setting and nothing on the network changes: the auth
+    suits the URL (source_auth_problem), git can be given the URL without a
+    credential on its command line (_remote_for_git: no password in an
+    scp-like URL, no credential in the query string, the fragment or a path
+    parameter, and a password of a URL that is not http(s) that can be taken
+    out of it), no user, password or token holds a newline or a NUL
+    (_check_credential), and an SSH URL names a host ssh's host key can be
+    recorded under (_check_ssh_host). Each op then refuses the source with
+    GitCliRefusedSourceError and the same reason.
+
+    Args:
+        source: A scope's policy source.
+
+    Returns:
+        Why, as the op's error says it without ``fatal:``; it names no part
+        of the URL. None when the source passes these checks.
+    """
+    try:
+        remote = _remote_for_git(source.url, source)
+        _check_credential(remote)
+        _check_ssh_host(remote)
+    except GitCliRefusedSourceError as e:
+        return e.stderr_tail.removeprefix("fatal: ")
+    return None
+
+
 def _with_ssh_user(url: str, user: str) -> str:
     """Return ``url``, an SSH one, with ``user`` in it when it names no user.
 
@@ -3555,7 +3686,9 @@ def _take_url_credential(
         if any(p in u for p in passwords for u in users):
             raise GitCliRefusedSourceError(
                 128,
-                "fatal: the password cannot be taken out of the source's URL",
+                "fatal: the password cannot be taken out of the source's URL, as its user "
+                "holds it: remove the password, which git does not use for a URL that is "
+                "not http(s)",
             )
     return None
 
@@ -3630,14 +3763,28 @@ def _record_for(remote: _Remote, repo_path: Path) -> Path:
         GitCliRefusedSourceError: git would reach the remote through ssh,
             but its URL names no host this can tell.
     """
+    _check_ssh_host(remote)
     host_port = ssh_host_port(remote.url)
-    if host_port is not None:
-        return host_key_record(Path(repo_path).parent, *host_port)
-    if remote.is_ssh:
+    if host_port is None:
+        return Path(os.devnull)
+    return host_key_record(Path(repo_path).parent, *host_port)
+
+
+def _check_ssh_host(remote: _Remote) -> None:
+    """Refuse a remote git reaches through ssh whose host ssh_host_port cannot tell.
+
+    Its host key could be recorded under no host (host_key_record).
+
+    Raises:
+        GitCliRefusedSourceError: git would reach the remote through ssh,
+            but its URL names no host this can tell.
+    """
+    if remote.is_ssh and ssh_host_port(remote.url) is None:
         raise GitCliRefusedSourceError(
-            128, "fatal: the SSH host of the source's URL cannot be told"
+            128,
+            "fatal: the SSH host of the source's URL cannot be told: write it as "
+            "ssh://[user@]host[:port]/path or [user@]host:path",
         )
-    return Path(os.devnull)
 
 
 def _safe_directories() -> list[str]:
@@ -3809,13 +3956,29 @@ def _git_config(
         written = ",".join(f"[{a}]" if ":" in a else a for a in addresses)
         config.append(("http.curloptResolve", f"{host}:{port}:{written}"))
     if remote.credential is not None:
-        if any("\n" in part or "\0" in part for part in remote.credential):
-            raise GitCliRefusedSourceError(
-                128,
-                "fatal: a user or password with a newline or a NUL cannot be given to git",
-            )
+        _check_credential(remote)
         config.append(("credential.helper", CREDENTIAL_HELPER))
     return config
+
+
+def _check_credential(remote: _Remote) -> None:
+    """Refuse a credential of ``remote`` that git's credential helper cannot be given.
+
+    git's credential protocol cannot carry a newline, and no environment
+    variable can hold a NUL.
+
+    Raises:
+        GitCliRefusedSourceError: a user or password holds a newline or a
+            NUL.
+    """
+    if remote.credential is None:
+        return
+    if any("\n" in part or "\0" in part for part in remote.credential):
+        raise GitCliRefusedSourceError(
+            128,
+            "fatal: a user, password or token with a newline or a NUL cannot be given "
+            "to git: take it out of the source's URL or auth",
+        )
 
 
 def _ssh_command(
@@ -4232,7 +4395,10 @@ async def _run_git(
     Run ``git <args>`` in a process group of its own that holds the op's
     clone lock; return once git exited 0 and the group is gone, with the op
     still to finish. ``on_started`` is called as git's group starts, which
-    ``timeout`` counts from; one that raises stops it.
+    ``timeout`` counts from; one that raises stops it. A git that can start
+    over (_Op.clean_to_start_over) and is not done within its first try
+    (first_try_seconds) is stopped, and git runs once more, with the whole
+    ``timeout``.
 
     Every other outcome, but the status the op is held at (_Op.held_at),
     finishes the op (removes what git left, releases the lock, calls
@@ -4256,10 +4422,38 @@ async def _run_git(
     except BaseException:
         await op.not_started()
         raise
-    group = await _start_group([git, *args], env=env, redact=redact, op=op, lock_fd=op.lock_fd)
-    await _wait_for_group(
-        group, op, limit=_timeout_or_none(timeout), watch=watch, on_started=on_started
+    start = functools.partial(
+        _start_group, [git, *args], env=env, redact=redact, op=op, lock_fd=op.lock_fd
     )
+    wait = functools.partial(_wait_for_group, op=op, watch=watch, on_started=on_started)
+    group = await start()
+    first_try = None if op.clean_to_start_over is None else first_try_seconds(timeout)
+    if first_try is not None:
+        if await wait(group, limit=first_try, start_over=True):
+            await _end_git_op(group, op, redact)
+            return
+        logger.info(
+            "git {what} was not done after {first_try:g}s, its first try: stopped, and starting "
+            "over on a new connection, with {timeout:g}s",
+            what=op.what,
+            first_try=first_try,
+            timeout=timeout,
+        )
+        metrics.increment(
+            "opal_server.scopes.git_ops_started_over", tags={"op": op.what.partition(" ")[0]}
+        )
+        op.first_try = first_try
+        started = time.monotonic()
+        group = await start()
+        await wait(group, limit=_timeout_or_none(timeout))
+        await _end_git_op(group, op, redact)
+        logger.info(
+            "git {what} was done {seconds:.1f}s after it started over",
+            what=op.what,
+            seconds=time.monotonic() - started,
+        )
+        return
+    await wait(group, limit=_timeout_or_none(timeout))
     await _end_git_op(group, op, redact)
 
 
@@ -4364,11 +4558,16 @@ async def _wait_for_group(
     limit: float | None,
     watch: _DiskWatch | None,
     on_started: Callable[[], None] | None,
-) -> None:
+    start_over: bool = False,
+) -> bool:
     """Wait for git's group to finish within ``limit`` seconds and the disk limits (_run_git).
 
     ``on_started`` is called first. Any other end than a finish stops the
     group on a task of its own (_background_stop).
+
+    Returns:
+        True once the group finished. False, with ``start_over`` alone, when it ran past
+        ``limit`` and the op is ready for another git (_stop_to_start_over).
 
     Raises:
         GitCliTimeoutError: the group ran past ``limit``.
@@ -4385,10 +4584,37 @@ async def _wait_for_group(
     if past_a_limit is not None:
         await asyncio.shield(_background_stop(group, op))
         raise past_a_limit
-    if not finished:
+    if finished:
+        return True
+    if not start_over:
         await asyncio.shield(_background_stop(group, op))
-        msg = f"git {op.what} exceeded {limit}s"
-        raise GitCliTimeoutError(msg)
+    elif await _stop_to_start_over(group, op):
+        return False
+    earlier = "" if op.first_try is None else f", after a first try of {op.first_try:g}s"
+    msg = f"git {op.what} exceeded {limit}s{earlier}"
+    raise GitCliTimeoutError(msg)
+
+
+async def _stop_to_start_over(group: _Group, op: _Op) -> bool:
+    """Stop the group and remove what it left; whether another git of the same op may start.
+
+    The op keeps its clone's lock. False when
+    the group outlived SIGKILL (it holds the op's lock as another git would, so
+    the lock keeps neither from the other), its stop failed, or some of what git
+    left could not be removed: the op then ends as at its timeout. Cancelled, the
+    stop goes on, and finishes the op.
+    """
+    op.starting_over = True
+    stopped = _background_stop(group, op)
+    try:
+        return await asyncio.shield(stopped)
+    except BaseException:
+        # The stop was over, and had left the op here, as the cancel came.
+        if stopped.done() and not stopped.cancelled() and stopped.result():
+            await op.finish(succeeded=False, status=None)
+        raise
+    finally:
+        op.starting_over = False
 
 
 async def _end_git_op(group: _Group, op: _Op, redact: Callable[[str], str]) -> None:
@@ -4663,12 +4889,28 @@ def _background_stop(group: _Group, op: _Op) -> asyncio.Future[bool]:
     """Stop the group on a task of its own.
 
     Stop the group on a task of its own, referenced until it is done; a
-    future of whether the group was gone within the stop, done once the op is
-    finished (True), or once the stop is over with a member that outlived
-    SIGKILL (False), when the task finishes the op after it exits.
+    future done once the op is finished (False), or left to start over
+    (_Op.starting_over) with what git left removed (True), or once the stop
+    is over with a member that outlived SIGKILL (False), when the task
+    finishes the op after it exits. Cancelled when the event loop ends first.
     """
     stopped = cast("asyncio.Future[bool]", asyncio.get_running_loop().create_future())
-    _keep(_stop_then_finish(group, op, stopped))
+
+    def _over(stop: asyncio.Task[None]) -> None:
+        # Here and not in the task, which the end of the loop can cancel before its
+        # first step.
+        if not stop.cancelled():
+            return
+        # The event loop is ending, and will not run the stop to its end: no
+        # waiting, then. SIGKILL now, and leave the op recorded in its lock
+        # file for the next op on the clone to clean up after.
+        group.signal(signal.SIGKILL)
+        group.abandon()
+        op.abandon()
+        if not stopped.done():
+            stopped.cancel()
+
+    _keep(_stop_then_finish(group, op, stopped)).add_done_callback(_over)
     return stopped
 
 
@@ -4679,9 +4921,26 @@ def _keep(coro: Coroutine[object, object, None]) -> asyncio.Task[None]:
     return task
 
 
+async def _left_to_start_over(op: _Op) -> bool:
+    """Remove what a stopped git left when another is to start; whether one still may.
+
+    None may once the op was cancelled meanwhile, or when some of what git left could
+    not be removed: the op then ends.
+    """
+    if op.clean_to_start_over is None or not op.starting_over:
+        return False
+    op.removal = _off_loop(op.clean_to_start_over)
+    if not await asyncio.shield(op.removal):
+        op.left_behind = True
+    return op.starting_over and not op.left_behind
+
+
 async def _stop_then_finish(group: _Group, op: _Op, stopped: asyncio.Future[bool]) -> None:
     try:
         gone = await _stop(group, op.what, kill_grace_seconds())
+        if gone and await _left_to_start_over(op):
+            stopped.set_result(True)
+            return
         if not gone:
             stopped.set_result(False)
             await group.wait(None)
@@ -4690,19 +4949,9 @@ async def _stop_then_finish(group: _Group, op: _Op, stopped: asyncio.Future[bool
             await op.finish(succeeded=False, status=None)
         finally:
             if not stopped.done():
-                stopped.set_result(True)
-    except asyncio.CancelledError:
-        # The event loop is ending, and will not run this to its end: no
-        # waiting, then. SIGKILL now, and leave the op recorded in its lock
-        # file for the next op on the clone to clean up after.
-        group.signal(signal.SIGKILL)
-        group.abandon()
-        op.abandon()
-        if not stopped.done():
-            stopped.cancel()
-        raise
+                stopped.set_result(False)
     except Exception as e:
-        # Anything else that broke the stop would leave the op, its clone's
+        # Anything that broke the stop would leave the op, its clone's
         # lock and its caller waiting for good: SIGKILL the group (and close
         # sh's stdin, which nothing else closes now) and finish the op
         # without waiting for the group.
@@ -4719,7 +4968,7 @@ async def _stop_then_finish(group: _Group, op: _Op, stopped: asyncio.Future[bool
             await op.finish(succeeded=False, status=None)
         finally:
             if not stopped.done():
-                stopped.set_result(True)
+                stopped.set_result(False)
 
 
 async def _stop(group: _Group, what: str, grace: float) -> bool:

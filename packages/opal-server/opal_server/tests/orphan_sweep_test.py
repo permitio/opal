@@ -858,10 +858,9 @@ async def test_the_look_s_own_read_is_bounded_by_the_store_read_timeout(
 ) -> None:
     """The look's own read of the store is bounded by SCOPES_STORE_READ_TIMEOUT.
 
-    A read that never answers (a connection left half-open after a
-    failover: the Redis client has no socket timeout) ends the look as a
-    store_error once SCOPES_STORE_READ_TIMEOUT runs out, and the next look
-    reads again.
+    A read that does not end (a slow store: the Redis client's own timeouts
+    bound only each connect and each reply) ends the look as a store_error
+    once SCOPES_STORE_READ_TIMEOUT runs out, and the next look reads again.
     """
     read_timeout = _ReadTimeout(monkeypatch)
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
@@ -2058,9 +2057,8 @@ async def test_the_sweep_looks_once_an_interval(
 
 @pytest.mark.asyncio
 async def test_run_survives_a_sweep_that_raises(
-    tmp_path: Path, logs: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, logs: list[tuple[str, str]]
 ) -> None:
-    monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", 0.01)
     loop = asyncio.get_running_loop()
     calls: list[int] = []
 
@@ -2073,7 +2071,8 @@ async def test_run_survives_a_sweep_that_raises(
                 raise RuntimeError(msg)
             raise asyncio.CancelledError
 
-    with pytest.raises(asyncio.CancelledError):
+    # Each interval goes by once nothing else is left to run (the idle clock).
+    with idle_clock.driving(), pytest.raises(asyncio.CancelledError):
         await Raising(tmp_path, cast(ScopeRepository, FakeStore()), clock=loop.time).run()
 
     assert len(calls) == 2

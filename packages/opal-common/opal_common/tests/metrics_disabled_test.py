@@ -91,3 +91,12 @@ def test_metrics_on_sends_each_metric_with_the_namespace(agent: socket.socket) -
     for name in ("increment", "decrement", "gauge", "distribution"):
         assert f"permit.opal.opal_test.{name}:" in payload, payload
     assert "opal_test.event" in payload, payload
+
+
+def test_metrics_on_sends_the_value_an_increment_is_given(agent: socket.socket) -> None:
+    _configure(agent, enabled=True)
+
+    metrics.increment("opal_test.count", value=3)
+
+    payload = b"\n".join(_received(agent)).decode()
+    assert "permit.opal.opal_test.count:3|c" in payload, payload

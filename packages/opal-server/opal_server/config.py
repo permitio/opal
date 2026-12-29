@@ -58,7 +58,10 @@ class OpalServerConfig(Confi):
     )
     # The URL for the backbone pub/sub server (e.g. Postgres, Kfaka, Redis) @see
     BROADCAST_URI: str | None = confi.str(
-        "BROADCAST_URI", None, description="The URL for the backbone pub/sub server"
+        "BROADCAST_URI",
+        None,
+        description="The URL for the backbone pub/sub server. Unset or empty, the server has "
+        "no broadcaster, which suits one server with one worker.",
     )
     # The name to be used for segmentation in the backbone pub/sub (e.g. the Kafka topic)
     BROADCAST_CHANNEL_NAME = confi.str(
@@ -69,43 +72,51 @@ class OpalServerConfig(Confi):
     BROADCAST_RECONNECT_ENABLED = confi.bool(
         "BROADCAST_RECONNECT_ENABLED",
         True,
-        description="Reconnect the broadcaster reader on a backbone disconnect instead "
-        "of dropping all client connections. Set to False to revert to the legacy "
-        "(non-reconnecting) broadcaster.",
+        description="No effect since 0.10.1: the broadcaster always reconnects to the "
+        "backbone, and keeps the clients connected meanwhile. The server still accepts the "
+        "setting, and logs a warning at start when it is False.",
     )
     BROADCAST_RECONNECT_MAX_RETRIES = confi.int(
         "BROADCAST_RECONNECT_MAX_RETRIES",
         0,
-        description="Maximum consecutive broadcaster reconnect attempts before giving "
-        "up and letting the worker restart (0 = retry forever). A worker gives up no "
-        "sooner than BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS after its broadcaster "
-        "reader started, so while the backbone is down it restarts at most once in "
-        "that time.",
+        description="Failed attempts in a row to reach the backbone before the broadcaster "
+        "gives up: the worker then closes its clients with code 1013 and restarts (0 = "
+        "retry forever). A worker restarts no sooner than 30 seconds after it began reading "
+        "the backbone, or BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS when that is longer, so "
+        "while the backbone is down it restarts at most once in that time.",
     )
     BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS = confi.float(
         "BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS",
         0.5,
-        description="Minimum backoff in seconds between broadcaster reconnect attempts.",
+        description="Longest wait in seconds after the broadcaster's first failed attempt to "
+        "reach the backbone. It doubles with each further failure, up to "
+        "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS, and half of each wait is random.",
     )
     BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS = confi.float(
         "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS",
-        30.0,
-        description="Maximum backoff in seconds between broadcaster reconnect attempts.",
+        5.0,
+        description="Longest wait in seconds between two of the broadcaster's attempts to "
+        "reach the backbone. It is also the longest a worker that is subscribed again waits, "
+        "after an outage, before it sends the broadcasts it held, unless "
+        "BROADCAST_RESYNC_SETTLE_SECONDS is longer. A lower value sends updates to the other "
+        "workers' clients sooner after an outage, and makes more attempts and log lines "
+        "during one.",
     )
     BROADCAST_REPLAY_BUFFER_SIZE = confi.int(
         "BROADCAST_REPLAY_BUFFER_SIZE",
         10000,
-        description="Max number of outbound broadcasts buffered while the backbone is "
-        "down and replayed on reconnect (0 disables buffering). On overflow the oldest "
-        "buffered broadcasts are dropped; the resync on reconnect still reconciles clients.",
+        description="Max number of outbound broadcasts held while the backbone is down, or "
+        "slower than 10 seconds, and sent in order once it is back (0 disables holding). On "
+        "overflow the oldest held broadcasts are dropped, with one warning; the resync on "
+        "reconnect still reconciles clients.",
     )
     BROADCAST_REPLAY_BUFFER_MAX_BYTES = confi.int(
         "BROADCAST_REPLAY_BUFFER_MAX_BYTES",
         64 * 1024 * 1024,
-        description="Max total size, in bytes, of the outbound broadcasts buffered for "
+        description="Max total size, in bytes, of the outbound broadcasts held for "
         "replay, each counted as the message it sends to the backbone. On overflow the "
-        "oldest buffered broadcasts are dropped, and a broadcast bigger than this on its "
-        "own is not buffered. 0 bounds the buffer by BROADCAST_REPLAY_BUFFER_SIZE only.",
+        "oldest held broadcasts are dropped. 0 bounds the buffer by "
+        "BROADCAST_REPLAY_BUFFER_SIZE only.",
     )
     BROADCAST_RESYNC_ON_RECONNECT = confi.bool(
         "BROADCAST_RESYNC_ON_RECONNECT",
@@ -114,18 +125,22 @@ class OpalServerConfig(Confi):
         "worker's connected clients to reconnect so they re-fetch full policy + data "
         "state (guarantees cross-instance consistency). With scopes on, the "
         "leader also runs one sync pass of every scope, so a refresh published "
-        "during the gap is not lost (a source in backoff waits for its delay).",
+        "during the gap is not lost (a source in backoff waits for its delay). "
+        "Without scopes, the leader pulls the policy repository once after each gap "
+        "whatever this setting is.",
     )
     BROADCAST_RESYNC_SETTLE_SECONDS = confi.float(
         "BROADCAST_RESYNC_SETTLE_SECONDS",
         2.0,
-        description="How long a worker waits, after a broadcaster reconnect or after "
-        "a first subscription when broadcasts that failed before it are buffered, "
-        "before it replays the buffered broadcasts and, after a reconnect, resyncs "
-        "its clients: time for peer servers to subscribe again. After a reconnect, "
-        "the worker then waits a random time up to this before it resyncs its "
-        "clients, so that the workers do not resync theirs at once. 0 or less: no "
-        "wait. inf, -inf or nan stops the server at start.",
+        description="How long a worker waits, at least, after the broadcaster subscribed "
+        "again, before it sends the broadcasts it held: time for peer servers to subscribe "
+        "again. After an outage with longer waits between the attempts it waits up to "
+        "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS. The worker then waits a random time up to "
+        "this before it resyncs its clients, so that the workers do not resync theirs at "
+        "once. 0 or less removes this setting's part of both waits: the wait before the held "
+        "broadcasts are sent is then still as long as the longest wait between the attempts in "
+        "that outage, BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS at least. inf, -inf or nan stops "
+        "the server at start.",
         finite=True,
     )
     BROADCAST_HEALTHCHECK_ENABLED = confi.bool(
@@ -133,7 +148,7 @@ class OpalServerConfig(Confi):
         True,
         description="Make /healthcheck (readiness) and /healthz/live (liveness) "
         "reflect the broadcaster reader's health, so a k8s probe can route away "
-        "from or restart a worker whose reader is wedged or gave up while clients "
+        "from or restart a worker whose reader gave up while clients "
         "depend on it; in scopes mode /healthcheck also waits for the worker's own "
         "backbone subscription. Set to False to drop these broadcaster checks "
         "from both routes.",
@@ -150,14 +165,15 @@ class OpalServerConfig(Confi):
         "(inline data payloads, ad-hoc fetch URLs) published during the gap are dropped, "
         "not deferred. POST /data/config and POST /scopes/{scope_id}/data/update still "
         "answer a data update frozen this way with 200, and add delivered: false to the "
-        "answer; each frozen publish counts opal_server.broadcast.frozen_publishes. A "
-        "worker freezes only after it lost a backbone connection it had: one that has not "
-        "connected since it started, as when it starts while the backbone is down, "
-        "delivers to its own clients and buffers the publish for replay. Internal "
+        "answer; each frozen publish counts opal_server.broadcast.frozen_publishes. Since "
+        "0.10.1 a worker that has not been able to reach the backbone since it started, as "
+        "when it starts while the backbone is down, freezes too, and resyncs its clients "
+        "once the backbone is back. A worker that lost the backbone alone freezes too: "
+        "what it froze reaches no client of any worker, and only its own clients resync, "
+        "so send a data update answered with delivered: false again. Internal "
         "coordination topics (statistics, keepalive, the git webhook trigger, the scopes' "
         "cache purge) are not frozen, and keep being delivered locally and buffered for "
-        "replay. It takes effect only with BROADCAST_RECONNECT_ENABLED on (without the "
-        "reconnecting broadcaster there is no gap to detect), and only with "
+        "replay. It takes effect only with "
         "BROADCAST_RESYNC_ON_RECONNECT on: with the resync off, the server does not freeze "
         "and logs a warning. Set to False for the earlier behavior, where the receiving "
         "worker's own clients get an update at once and the other workers' only after the "
@@ -254,7 +270,9 @@ class OpalServerConfig(Confi):
     POLICY_BUNDLE_URL: str | None = confi.str(
         "POLICY_BUNDLE_URL",
         None,
-        description="Set your API bundle URL, relevant only on API source type",
+        description="Set your API bundle URL, relevant only on API source type. The bundle is "
+        "requested from this URL followed by /bundle.tar.gz; a URL with a query string whose "
+        "path ends in /bundle.tar.gz already (a signed URL) is requested as written",
     )
     POLICY_REPO_CLONE_PATH = confi.str(
         "POLICY_REPO_CLONE_PATH",
@@ -313,7 +331,9 @@ class OpalServerConfig(Confi):
         "SCOPES_GIT_CLONE_TIMEOUT): git is stopped at the timeout (see "
         "SCOPES_GIT_CLI_KILL_GRACE), and the op is logged and skipped, retried next "
         "cycle, so one unreachable repo never blocks boot or other scopes (0 = no "
-        "timeout). It covers the check of the source's URL before the op too, the "
+        "timeout). A fetch that is not done early in it starts over once, on a new "
+        "connection, and the timeout counts from there (see SCOPES_GIT_FIRST_TRY_SHARE). "
+        "It covers the check of the source's URL before the op too, the "
         "lookup of its host name included (see SCOPES_GIT_ALLOW_LOCAL_ADDRESSES): a "
         "check that runs past it fails the op as a timeout, with an error that names "
         "the lookup, before git starts, and the op gets what the check left of it (a "
@@ -323,7 +343,9 @@ class OpalServerConfig(Confi):
         "clone (until git has been stopped) waits for it to end as long as that op may "
         "live: its own timeout (this one for a fetch, SCOPES_GIT_CLONE_TIMEOUT for a "
         "clone) plus SCOPES_GIT_CLI_KILL_GRACE plus 40 seconds, by when git has been "
-        "stopped. It then syncs once more (with 0, it does not wait); a pass's sync "
+        "stopped, and before that as long for its first try, when it has one (its share "
+        "of the timeout, plus the same grace and 40 seconds). It then syncs once more "
+        "(with 0, it does not wait); a pass's sync "
         "skips that clone, and the next pass syncs it. No git op, and no sync waiting "
         "for one, delays the scopes leader's heartbeat (/healthz/live), which runs on "
         "a task of its own: a git op holds it only while it is still awaited past that "
@@ -339,13 +361,32 @@ class OpalServerConfig(Confi):
         "default), 5 times SCOPES_GIT_FETCH_TIMEOUT; 0 or less means no limit. Size it "
         "from a measured clone of the largest repository, with room to spare. The "
         "pre-fork scope preload runs a sync pass, which waits for each clone, so a "
-        "start can take this long, plus SCOPES_GIT_CLI_KILL_GRACE, for each round "
+        "start can take this long, and a clone's first try before it (see "
+        "SCOPES_GIT_FIRST_TRY_SHARE; 1.25 times this by default), plus "
+        "SCOPES_GIT_CLI_KILL_GRACE for each of the two, for each round "
         "of clones that remotes stall, a round being as many as the pass has slots "
         "for (see SCOPES_GIT_MAX_WORKERS): size a startup probe for it. The server "
         "does not start when it is below "
         "SCOPES_GIT_FETCH_TIMEOUT (no limit counting as the highest). "
         "A clone that runs up to this timeout never fails /healthz/live: see "
         "SCOPES_GIT_FETCH_TIMEOUT.",
+    )
+    SCOPES_GIT_FIRST_TRY_SHARE = confi.float(
+        "SCOPES_GIT_FIRST_TRY_SHARE",
+        0.25,
+        description="The share of its timeout that the first try of a scope fetch or clone "
+        "gets: a quarter by default, so 30 seconds of a fetch and 150 of a clone with the "
+        "default timeouts. A connection to a git host that crawls stays slow until it ends, "
+        "and a new one is almost always fast. So a git that is not done by then is stopped as "
+        "at its timeout (see SCOPES_GIT_CLI_KILL_GRACE), and starts over on a new connection, "
+        "with the whole timeout (SCOPES_GIT_FETCH_TIMEOUT, SCOPES_GIT_CLONE_TIMEOUT). It is "
+        "one op all the same: only its last try counts as a timeout and backs the source off. "
+        "Each time git starts over is logged at INFO, as is the end of a second try that "
+        "succeeds, and counts in opal_server.scopes.git_ops_started_over. An op can therefore "
+        "take that much longer than its timeout, plus one more stop. 0 gives git one try: set "
+        "it where a repository always takes longer than the first try, over a link that is "
+        "always slow. In scopes mode the server does not start when this is negative, 1 or "
+        "more, or nan.",
     )
     SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES = confi.int(
         "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES",
@@ -567,11 +608,13 @@ class OpalServerConfig(Confi):
         "SCOPES_GIT_CLI_KILL_GRACE",
         5.0,
         description="Seconds a git fetch or clone that ran past its timeout "
-        "(SCOPES_GIT_FETCH_TIMEOUT, or SCOPES_GIT_CLONE_TIMEOUT for a clone) gets to "
+        "(SCOPES_GIT_FETCH_TIMEOUT, or SCOPES_GIT_CLONE_TIMEOUT for a clone), or past "
+        "its first try (see SCOPES_GIT_FIRST_TRY_SHARE), gets to "
         "exit on SIGTERM, which lets git remove its own lock files and temporary pack, "
         "before its process group gets SIGKILL. OPAL then waits up to 10 seconds more "
         "for the group to exit, and once it has, removes what git left in the clone "
-        "(for a clone, its partial directory) before the op ends. The timeout counts "
+        "(for a clone, its partial directory) before the op ends, or git starts over. "
+        "The timeout counts "
         "from git's start, after the op has taken the clone's lock and removed what an "
         "earlier op left, so an op ends at most this plus 10 seconds, plus that "
         "removal, past its timeout. A git stuck in uninterruptible I/O even after "
@@ -683,7 +726,9 @@ class OpalServerConfig(Confi):
         "connection pool, which therefore grows to about 8 times this many "
         "connections at a pass's peak, and does not shrink. A timed-out fetch holds "
         "its slot until git is stopped: up to SCOPES_GIT_CLI_KILL_GRACE plus 10 "
-        "seconds, plus the removal of what git left, past the timeout. A clone gives "
+        "seconds, plus the removal of what git left, past the timeout, which counts "
+        "from git's second start when it started over (see SCOPES_GIT_FIRST_TRY_SHARE). "
+        "A clone gives "
         "its slot back once it has run SCOPES_GIT_FETCH_TIMEOUT and runs on outside "
         "this limit, up to SCOPES_GIT_CLONE_TIMEOUT, still counted against "
         "SCOPES_GIT_MAX_ZOMBIES (a GLOBAL ceiling: read its description, because at "
@@ -705,7 +750,8 @@ class OpalServerConfig(Confi):
         "one host. It holds such a slot until the scope's sync returns: a clone "
         "that a remote stalls gives the op's slot back at SCOPES_GIT_FETCH_TIMEOUT "
         "but holds the pass's up to SCOPES_GIT_CLONE_TIMEOUT, plus the time git "
-        "takes to stop, so with more such clones than slots a pass, the pre-fork "
+        "takes to stop, and a first try before it, so with more such clones than "
+        "slots a pass, the pre-fork "
         "scope preload's included, moves on in rounds of that timeout.",
     )
     SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT = confi.float(
@@ -1419,27 +1465,29 @@ class OpalServerConfig(Confi):
     PUBSUB_CLIENT_REPLY_TIMEOUT = confi.float(
         "PUBSUB_CLIENT_REPLY_TIMEOUT",
         60.0,
-        description="Seconds the server waits for a /ws peer to acknowledge a message it "
-        "delivers. A peer that does not acknowledge in time is disconnected (a client "
-        "connects again and fetches its policy and data). 0 waits without a limit.",
+        description="Seconds a /ws peer with messages to acknowledge may go without "
+        "acknowledging any; since 0.10.1 each acknowledgement starts the time again. A peer "
+        "that does not acknowledge in time is closed with code 1013 (a client connects again "
+        "and fetches its policy and data). 0 waits without a limit.",
     )
     PUBSUB_CLIENT_MAX_PENDING = confi.int(
         "PUBSUB_CLIENT_MAX_PENDING",
         0,
         description="How many delivered messages a /ws peer may leave unacknowledged before "
-        "its connection is closed. 0, the default, for no limit: a client that acknowledges "
-        "slower than a burst of updates arrives (opal-client before 0.10 acknowledges one "
-        "message at a time) is not closed for it. PUBSUB_CLIENT_REPLY_TIMEOUT and "
+        "its connection is closed with code 1013. 0, the default, for no limit: a client "
+        "that acknowledges slower than a burst of updates arrives (opal-client before 0.10 "
+        "acknowledges one message at a time) is not closed for it. PUBSUB_CLIENT_REPLY_TIMEOUT and "
         "PUBSUB_CLIENT_MAX_PENDING_BYTES still close a peer that stops acknowledging or "
         "holds too much data.",
     )
     PUBSUB_CLIENT_MAX_PENDING_BYTES = confi.int(
         "PUBSUB_CLIENT_MAX_PENDING_BYTES",
         64 * 1024 * 1024,
-        description="How many bytes of delivered data (as JSON) a /ws peer may leave "
-        "unacknowledged: a peer with messages unacknowledged whose next message would "
-        "take it past this gets a warning and its connection closed. A peer with "
-        "nothing unacknowledged always gets one message. 0 for no limit.",
+        description="How many bytes of delivered messages a /ws peer may leave "
+        "unacknowledged. Since OPAL 0.10.1 a message counts its data as JSON, its topic and "
+        "1 KiB of overhead. A peer with messages unacknowledged whose next message would "
+        "take it past this gets a warning and its connection closed with code 1013. A peer "
+        "with nothing unacknowledged always gets one message. 0 for no limit.",
     )
     PUBSUB_CLIENT_MAX_PUBLISH_BYTES = confi.int(
         "PUBSUB_CLIENT_MAX_PUBLISH_BYTES",
@@ -1560,14 +1608,15 @@ class OpalServerConfig(Confi):
     STATISTICS_WAKEUP_CHANNEL = confi.str(
         "STATISTICS_WAKEUP_CHANNEL",
         "__opal_stats_wakeup",
-        description="The topic a waking-up OPAL server uses to notify others he needs their "
-        "statistics data",
+        description="The topic on which a server asks the other servers for the records of "
+        "their clients: when it starts, and after a gap in its subscription to the backbone",
     )
     STATISTICS_STATE_SYNC_CHANNEL = confi.str(
         "STATISTICS_STATE_SYNC_CHANNEL",
         "__opal_stats_state_sync",
-        description="The topic other servers with statistics provide their state to a waking-up "
-        "server",
+        description="The topic on which a server of 0.10.0 or earlier answers a waking-up "
+        "server, with its whole list of clients. Since 0.10.1 a server only listens on it, "
+        "and answers with the records of its own clients on STATISTICS_ADD_CLIENT_CHANNEL",
     )
     STATISTICS_SERVER_KEEPALIVE_CHANNEL = confi.str(
         "STATISTICS_SERVER_KEEPALIVE_CHANNEL",
@@ -1577,10 +1626,12 @@ class OpalServerConfig(Confi):
     STATISTICS_SERVER_KEEPALIVE_TIMEOUT = confi.float(
         "STATISTICS_SERVER_KEEPALIVE_TIMEOUT",
         20.0,
-        description="With STATISTICS_ENABLED, how many seconds the statistics keep "
-        "counting a server worker after its last keepalive. Each worker sends one "
-        "every half of this, and after a keepalive that fails it waits as long "
-        "before the next. With statistics on or off, a value that is not a number, "
+        description="With STATISTICS_ENABLED, after how many seconds without a "
+        "keepalive the statistics drop a server worker and its clients. Each worker "
+        "sends a keepalive and checks the others every half of this, and after a "
+        "keepalive that fails it waits as long before the next. A worker that was "
+        "killed goes, with its clients, between 1.25 and 1.75 times this long after "
+        "its last keepalive. With statistics on or off, a value that is not a number, "
         "0 or less, inf or nan stops the server, and every opal-server command, at "
         "start with a one-line error.",
         finite=True,
@@ -1994,10 +2045,14 @@ class OpalServerConfig(Confi):
         10.0,
         description="Timeout for a scope-store read taken while holding a source's "
         "lock — the sibling check a delete/repoint purge runs before authorizing "
-        "the fleet-wide cache purge. The Redis client is built without a socket timeout, so "
-        "without "
-        "this an unreachable store would pin that lock for the life of the process "
-        "and block every later sync, purge and delete for the source. On expiry "
+        "the fleet-wide cache purge, and a sync's check that its scope is still "
+        "stored on the source, made before a clone, and at the start of a "
+        "source's first sync in a process and of its first sync after a purge "
+        "(on expiry that check fails open: the sync goes on). The Redis client's "
+        "own timeouts bound only each connect and each reply, of which a read of "
+        "every scope makes many, so without this a slow store would hold that "
+        "lock, and every later sync, purge and delete for the source, for as long "
+        "as the read goes on. On expiry "
         "the sibling check fails open, and what that decides is the fleet-wide "
         "MEMORY purge only — the leader no longer touches the clone tree: a "
         "DELETE confirms it defensively (its record is already gone, so "

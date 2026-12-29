@@ -7,6 +7,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from opal_common.fetcher.conditional import CacheValidators
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
 from opal_common.fetcher.providers.http_fetch_provider import (
     HttpFetcherConfig,
@@ -47,6 +48,7 @@ INVALID_PAYLOADS = [
     (HttpFetcherConfig, {"headers": f"Bearer {FAKE_KEY}"}),
     (FetchEvent, {"url": f"http://h/?token={FAKE_KEY}"}),
     (HttpFetchEvent, {"url": "http://h", "config": {"headers": FAKE_KEY}}),
+    (CacheValidators, {"etag": [FAKE_KEY]}),
     (PolicyBundle, {"manifest": [], "hash": "h", "data_modules": FAKE_KEY}),
 ]
 

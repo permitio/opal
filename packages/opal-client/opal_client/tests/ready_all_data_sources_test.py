@@ -40,6 +40,7 @@ from opal_client.policy_store.base_policy_store_client import BasePolicyStoreCli
 from opal_client.policy_store.cedar_client import CedarClient
 from opal_client.policy_store.opa_client import OpaClient
 from opal_common.config import opal_common_config
+from opal_common.fetcher.conditional import CacheValidators
 from opal_common.fetcher.events import FetcherConfig
 from opal_common.schemas.data import (
     DataSourceConfig,
@@ -118,6 +119,8 @@ class DataSources(DataFetcher):
         url: str | None,
         config: FetcherConfig | dict[str, Any] | None = None,
         data: JsonableValue | None = None,
+        *,
+        validators: CacheValidators | None = None,
     ) -> JsonableValue:
         if data is not None:
             return data

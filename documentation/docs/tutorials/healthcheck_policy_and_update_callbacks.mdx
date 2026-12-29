@@ -214,7 +214,6 @@ After triggering an update via the API, your OPAL server log will look something
 
 ```
 uvicorn.protocols.http.httptools_impl   | INFO  | 172.27.0.1:63456 - "POST /data/config HTTP/1.1" 200
-fastapi_websocket_pubsub.event_broadc...| INFO  | Broadcasting incoming event
 ```
 
 With `OPAL_LOG_LEVEL=DEBUG` the server also logs each update's topics, reason and entries (`Publishing data update to topics: ...`).
@@ -241,6 +240,10 @@ The called-back server will then receive the update:
 opal_server.data.api                    | INFO  | Received update report: {'update_id': 'c83b6862aa354d338d1a9e23794e3efc', 'reports': [{'entry': {'url': 'https://api.country.is/23.54.6.78', 'topics': ['policy_data'], 'dst_path': '/users/bob/location', 'save_method': 'PUT'}, 'fetched': True, 'saved': True, 'hash': '3eb2f338beb6691bbeeeca60dc3f4afad74ec8c5881f8abe3aa23d57ffa48424'}], 'policy_hash': None, 'user_data_keys': []}
 uvicorn.protocols.http.httptools_impl   | INFO  | 172.27.0.4:49720 - "POST /data/callback_report HTTP/1.1" 200
 ```
+
+An entry fetched with [conditional requests](/getting-started/running-opal/run-opal-server/data-sources#skipping-unchanged-data-conditional-requests), whose source answered `304 Not Modified`, is reported with `fetched: true`, `saved: true`, `not_modified: true`, and the hash of the data the policy store already had. Nothing was written, but the store has the source's current data, so it counts as saved. Reports of other entries have no `not_modified` key.
+
+The client saves the entries of data updates in the order the updates came. An entry whose data a later update replaced whole before the entry's turn, because the later update's entry was saved first, is neither fetched nor written: it is reported with `fetched: false`, `saved: true` and no `hash`, as the store already has newer data at its path.
 
 #### Setting up a one-time callback in the update message
 

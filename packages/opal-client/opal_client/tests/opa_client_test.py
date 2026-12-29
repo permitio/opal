@@ -1,4 +1,3 @@
-import asyncio
 import functools
 import json
 import random
@@ -19,8 +18,8 @@ from opal_client.policy_store.opa_client import (
     should_ignore_path,
 )
 from opal_client.policy_store.schemas import PolicyStoreAuth
+from opal_common.http_utils import UnexpectedStatusError
 from opal_common.tests.redaction_fixtures import capture_logs
-from tenacity import RetryError
 
 TEST_CA_CERT = """-----BEGIN CERTIFICATE-----
 MIIBdjCCAR2gAwIBAgIUaQ/M1qL0GzsTMChEAJsLLFgz7a4wCgYIKoZIzj0EAwIw
@@ -348,23 +347,16 @@ async def test_error_reply_excerpt_masks_an_echoed_credential(store: PolicyStore
 
 @pytest.mark.asyncio
 async def test_cedar_data_update_error_reply_is_not_logged_as_connection_error(
-    store: PolicyStoreStandIn, monkeypatch: pytest.MonkeyPatch
+    store: PolicyStoreStandIn,
 ) -> None:
-    real_sleep = asyncio.sleep
-
-    async def no_wait(_delay: float, *_args: object, **_kwargs: object) -> None:
-        await real_sleep(0)
-
-    # the client retries with a module-level config fixed at import; skip its waits
-    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    """The HTML 422 of cedar-agent 0.2: a refusal, raised at once with the start of the page."""
     store.reply = {"status": 422, "text": CEDAR_AGENT_422_PAGE, "content_type": "text/html"}
     client = CedarClient(store.url)
 
-    with capture_logs() as logs, pytest.raises(RetryError) as raised:
+    with capture_logs() as logs, pytest.raises(UnexpectedStatusError) as raised:
         await client.set_policy_data([{"uid": {"type": "User", "id": "a"}}])
 
-    error = raised.value.last_attempt.exception()
-    assert isinstance(error, ValueError)
-    assert str(error).startswith("Policy store: unexpected status code: 422,")
-    assert "<title>422 Unprocessable Entity</title>" in str(error)
+    message = str(raised.value)
+    assert message.startswith("cedar-agent refused the data with status 422,")
+    assert "<title>422 Unprocessable Entity</title>" in message
     assert "Cedar Agent connection error" not in logs.combined

@@ -2,8 +2,8 @@
 
 With ``"authentication": "token"`` the client gives cedar-agent its token in
 CEDAR_AGENT_AUTHENTICATION. An agent that does not apply it (older than
-0.1.4, or one that dropped its CEDAR_AGENT_* variables because one did not
-parse) would serve anyone. Once the agent reports healthy, the client sends
+0.1.4, or up to 0.2.2 when another CEDAR_AGENT_* variable does not parse)
+would serve anyone. Once the agent reports healthy, the client sends
 one request without the token; unless it is refused (401 or 403), the client
 logs an ERROR that names the cause, stops the agent and does not start
 anything that depends on it. An agent that refuses the request starts as
@@ -86,7 +86,6 @@ def fake_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[...,
         port = free_port()
         monkeypatch.setattr(opal_client_config, "INLINE_CEDAR_EXEC_PATH", str(script))
         monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", f"http://127.0.0.1:{port}")
-        monkeypatch.setenv("CEDAR_AGENT_LOG_LEVEL", "not-a-level")
         options = CedarServerOptions(
             authentication="token",
             authentication_token=token,
@@ -98,7 +97,11 @@ def fake_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[...,
 
 
 async def _run(runner: CedarRunner) -> bool:
-    """Runs the agent as the client does; returns whether its dependents started."""
+    """Runs the agent as the client does until its dependents start or the runner ends.
+
+    Returns:
+        Whether the dependents started.
+    """
     started = asyncio.Event()
 
     async def dependent_tasks() -> None:
@@ -109,21 +112,19 @@ async def _run(runner: CedarRunner) -> bool:
         # shielded: cancelling a wait on the run task would cancel the run task
         done = asyncio.ensure_future(asyncio.shield(runner.wait_until_done()))
         dependents = asyncio.ensure_future(started.wait())
-        await asyncio.wait({done, dependents}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait({done, dependents}, return_when=asyncio.FIRST_COMPLETED)
         for task in (done, dependents):
             task.cancel()
     return started.is_set()
 
 
-async def _stops_answering(url: str) -> bool:
-    """Whether the agent's port refuses connections within two seconds."""
-    for _ in range(20):
-        try:
-            async with aiohttp.ClientSession() as session, session.get(f"{url}/v1/"):
-                pass
-        except aiohttp.ClientConnectionError:
-            return True
-        await asyncio.sleep(0.1)
+async def _refuses_connections(url: str) -> bool:
+    """Whether the agent's port refuses connections: the runner ends once its agent has."""
+    try:
+        async with aiohttp.ClientSession() as session, session.get(f"{url}/v1/"):
+            pass
+    except aiohttp.ClientConnectionError:
+        return True
     return False
 
 
@@ -135,14 +136,17 @@ async def test_an_agent_that_ignores_its_token_is_stopped(
     runner = fake_agent(ignores_token=True, unanswered=unanswered)
 
     with capture_logs() as logs:
-        started = await asyncio.wait_for(_run(runner), timeout=20)
+        started = await asyncio.wait_for(_run(runner), timeout=30)
 
     assert started is False
-    assert await _stops_answering(opal_client_config.POLICY_STORE_URL)
+    assert await _refuses_connections(opal_client_config.POLICY_STORE_URL)
     errors = [line for line in logs.text if "ERROR" in line and "token" in line]
     assert len(errors) == 1
     assert "CEDAR_AGENT_AUTHENTICATION" in errors[0]
-    assert "CEDAR_AGENT_LOG_LEVEL" in errors[0]
+    # both causes: an agent too old to read the variable, and one that drops it
+    assert "from 0.1.4 on" in errors[0]
+    assert "up to 0.2.2" in errors[0]
+    assert "CEDAR_AGENT_* variable when one of them does not parse" in errors[0]
     assert TOKEN not in logs.combined
 
 
@@ -154,7 +158,7 @@ async def test_an_agent_that_enforces_its_token_starts(
     runner = fake_agent(ignores_token=False, unanswered=unanswered)
 
     with capture_logs() as logs:
-        started = await asyncio.wait_for(_run(runner), timeout=20)
+        started = await asyncio.wait_for(_run(runner), timeout=30)
 
     assert started is True
     assert not [line for line in logs.text if "ERROR" in line]

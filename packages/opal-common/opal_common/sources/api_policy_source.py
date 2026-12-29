@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import gzip
+import re
 import tarfile
 import zlib
 from collections.abc import Callable  # noqa: TC003  # module_annotations_test evaluates annotations
@@ -8,7 +9,7 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import IO, Literal, override
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 import aiohttp
 from fastapi import status
@@ -19,7 +20,7 @@ from opal_common.git_utils.tar_file_to_local_git_extractor import (
     EmptyBundleError,
     TarFileToLocalGitExtractor,
 )
-from opal_common.http_utils import redact_url
+from opal_common.http_utils import get_through_env_proxy, redact_url
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
 from opal_common.security.bundle_limits import (
@@ -30,6 +31,7 @@ from opal_common.security.bundle_limits import (
 from opal_common.security.tarsafe import TarSafeError
 from opal_common.sources.base_policy_source import BasePolicySource
 from opal_common.utils import (
+    aws_canonical_path,
     build_aws_rest_auth_headers,
     get_authorization_header,
     hash_file,
@@ -37,6 +39,7 @@ from opal_common.utils import (
     tuple_to_dict,
 )
 from opal_server.config import PolicyBundleServerType
+from yarl import URL
 
 BundleHash = str
 #: The bundle a fetch downloaded (False when there is no new one), the hash or
@@ -45,6 +48,11 @@ FetchResult = tuple[Path | Literal[False], BundleHash | None, BundleHash | None]
 
 #: The largest bundle the source downloads unless told otherwise: 1 GiB.
 DEFAULT_MAX_BUNDLE_BYTES = 1024**3
+#: The name of the bundle's file on the bundle server.
+_BUNDLE_FILE_NAME = "bundle.tar.gz"
+#: A URL with nothing left to percent-encode: only the characters RFC 3986 allows in one, and
+#: two hexadecimal digits after each ``%``.
+_ENCODED_URL = re.compile(r"(?:[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=]|%[0-9A-Fa-f]{2})+")
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
 #: Seconds the initial load waits after a failure, and after the first refusal
 #: of a bundle over a limit.
@@ -92,8 +100,9 @@ class ApiPolicySource(BasePolicySource):
     https://www.openpolicyagent.org/docs/latest/management-bundles/
 
     Args:
-        remote_source_url(str | None): the base address to request the policy from; with
-            None, each fetch fails and is retried
+        remote_source_url(str | None): the base address to request the policy from, or the
+            bundle's own address with a query string, such as a signed URL (see
+            ``fetch_policy_bundle_from_api_source``); with None, each fetch fails and is retried
         local_clone_path(str):  path for the local git to manage policies
         polling_interval(int):  how many seconds need to wait between polling
         token (str, optional):  auth token to include in connections to bundle server.
@@ -279,8 +288,10 @@ class ApiPolicySource(BasePolicySource):
 
         Args:
             token (str, optional): the token of the bundle server.
-            path (str, optional): the path of the bundle on the server, which an
-                AWS S3 server's signature covers.
+            path (str, optional): the bundle's file name, which follows the server's address
+                in the URL requested, unless that address names it already (see
+                ``fetch_policy_bundle_from_api_source``). An AWS S3 server's signature covers
+                the path and the query string of that URL.
 
         Raises:
             TypeError: an AWS S3 server's signature lacks the path, the region or the
@@ -304,17 +315,21 @@ class ApiPolicySource(BasePolicySource):
                     "address: set POLICY_BUNDLE_URL"
                 )
                 raise TypeError(msg)
-            split_url = urlparse(self.remote_source_url)
-            host = split_url.netloc
-            path = split_url.path + "/" + path
             if self.region is None:
                 msg = (
                     "An AWS S3 bundle server's signature needs its region: "
                     "set POLICY_BUNDLE_SERVER_AWS_REGION"
                 )
                 raise TypeError(msg)
-
-            return build_aws_rest_auth_headers(self.token_id, token, host, path, self.region)
+            requested = urlsplit(_bundle_url(self.remote_source_url, path))
+            return build_aws_rest_auth_headers(
+                self.token_id,
+                token,
+                requested.netloc,
+                requested.path,
+                self.region,
+                query=requested.query,
+            )
         return {}
 
     async def fetch_policy_bundle_from_api_source(
@@ -326,11 +341,18 @@ class ApiPolicySource(BasePolicySource):
         have Etag it checks it with hash on the bundle file. A bundle with the
         Etag of the one that was refused last is refused again, not downloaded.
 
+        The bundle is requested from ``url/bundle.tar.gz``. A ``url`` with a query string
+        whose path ends in ``/bundle.tar.gz`` already, such as a signed URL of a storage
+        service, is requested as written, its query string kept at its end. An AWS S3 server
+        gets the path in the form that OPAL's signature covers. The request has no
+        Content-Type, which a signature may cover.
+
         Read more on Etag here:
         https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/ETag
 
         Args:
-            url(str | None): the base address to request the bundle.tar.gz file from
+            url(str | None): the base address to request the bundle.tar.gz file from, or
+                the bundle's own address with a query string
             token (str, optional): Auth token to include in connections to OPAL server.
                 Defaults to POLICY_BUNDLE_SERVER_TOKEN.
 
@@ -339,8 +361,14 @@ class ApiPolicySource(BasePolicySource):
                 (False when there is no new bundle)
             BundleHash: previous bundle hash on None if this is the initial bundle file
             BundleHash: current bundle hash
+
+        With a token, the session has no ``trust_env``, which would also read ``~/.netrc`` for the
+        bundle server's host and refuse the request when it has credentials there beside the
+        Authorization header. Each URL requested, a redirect's too, takes the proxy that the
+        environment gives it, as ``trust_env`` takes it (see ``get_through_env_proxy``). Without
+        a token, ``trust_env`` sends the netrc file's credentials for the server's host, as before.
         """
-        path = "bundle.tar.gz"
+        path = _BUNDLE_FILE_NAME
 
         auth_headers = self.build_auth_headers(token=token, path=path)
         etag_headers = (
@@ -349,18 +377,15 @@ class ApiPolicySource(BasePolicySource):
             else {}
         )
 
-        full_url = f"{url}/{path}"
+        full_url = _bundle_url(url, path)
+        requested_url = _as_written(full_url) if full_url == url else full_url
+        if self.server_type == PolicyBundleServerType.AWS_S3 and auth_headers:
+            requested_url = _with_signed_path(requested_url)
+        headers = {**auth_headers, **etag_headers}
 
         async with (
-            aiohttp.ClientSession(trust_env=True) as session,
-            session.get(
-                f"{full_url}",
-                headers={
-                    "content-type": "application/gzip",
-                    **auth_headers,
-                    **etag_headers,
-                },
-            ) as response,
+            aiohttp.ClientSession(trust_env="Authorization" not in auth_headers) as session,
+            await get_through_env_proxy(session, requested_url, headers) as response,
         ):
             _raise_if_not_found(response, full_url)
             if response.status == status.HTTP_304_NOT_MODIFIED:
@@ -470,6 +495,57 @@ class ApiPolicySource(BasePolicySource):
                 new_head=latest,
             )
         await self._tell_of_new_policy()
+
+
+def _bundle_url(url: str | None, file_name: str) -> str:
+    """The URL that requests the bundle ``file_name`` from the bundle server at ``url``.
+
+    It is ``url/file_name``. A ``url`` with a query string whose path ends in ``/file_name``
+    already, as a signed URL of a storage service does, is returned as written: its query
+    string, which can hold the signature, stays at its end. Every other ``url`` keeps the
+    form it has always had, a query string included (``?path=policies`` becomes
+    ``?path=policies/bundle.tar.gz``), and so does one ``urlsplit`` cannot read, which the
+    HTTP client then refuses.
+    """
+    if url is not None:
+        try:
+            parts = urlsplit(url)
+        except ValueError:  # the HTTP client refuses such a URL, as it always has
+            return f"{url}/{file_name}"
+        if parts.query and parts.path.endswith(f"/{file_name}"):
+            return url
+    return f"{url}/{file_name}"
+
+
+def _as_written(url: str) -> URL | str:
+    """``url`` in the form that the HTTP client requests without changing its percent-encoding.
+
+    In a string, the client changes some of it, such as ``%2F`` in a query to ``/``, and a
+    service that signs a URL's text then refuses the request. A ``url`` that holds a character
+    to encode, or that the client cannot read, stays a string: the client encodes the first, and
+    refuses the second with its own error.
+    """
+    if _ENCODED_URL.fullmatch(url) is None:
+        return url
+    try:
+        URL(url)
+    except ValueError:
+        return url
+    return URL(url, encoded=True)
+
+
+def _with_signed_path(url: URL | str) -> URL | str:
+    """``url`` with its path in the form that OPAL's AWS S3 signature covers.
+
+    S3 brings the path of a request to that form before it checks the signature. A server with
+    S3's API that checks the path as it came needs it in the request too. A ``url`` that the
+    HTTP client cannot read is returned as it is, for the client to refuse with its own error.
+    """
+    path = aws_canonical_path(urlsplit(str(url)).path)
+    try:
+        return URL(url).with_path(path, encoded=True, keep_query=True)
+    except ValueError:
+        return url
 
 
 def _raise_if_not_found(response: aiohttp.ClientResponse, full_url: str) -> None:

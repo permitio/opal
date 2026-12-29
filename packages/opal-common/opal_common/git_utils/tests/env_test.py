@@ -130,13 +130,15 @@ def test_a_known_hosts_setting_replaces_trust_on_first_use(
     assert _option(argv, "GlobalKnownHostsFile") == "/dev/null"
 
 
+@pytest.mark.parametrize("ssh_key", ["KEY", None], ids=["key", "no-key"])
 def test_a_known_hosts_setting_naming_no_readable_file_fails_with_its_name(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ssh_key: str | None
 ) -> None:
     monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing"))
 
-    with pytest.raises(ValueError, match="GIT_SSH_KNOWN_HOSTS"):
-        env.provide_git_ssh_environment(_SSH_URL, "KEY")
+    for check in (env.provide_git_ssh_environment, env.validate_git_ssh_settings):
+        with pytest.raises(ValueError, match="GIT_SSH_KNOWN_HOSTS"):
+            check(_SSH_URL, ssh_key)
 
 
 def test_a_key_path_with_a_space_reaches_ssh_whole(
@@ -187,17 +189,6 @@ def test_without_a_key_a_known_hosts_setting_still_applies(
     assert "-i" not in argv
     assert not any(arg.startswith("IdentitiesOnly") for arg in argv), argv
     assert not Path(opal_common_config.GIT_SSH_KEY_FILE).exists()
-
-
-def test_without_a_key_a_known_hosts_setting_naming_no_readable_file_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing"))
-
-    with pytest.raises(ValueError, match="GIT_SSH_KNOWN_HOSTS"):
-        env.provide_git_ssh_environment(_SSH_URL, None)
-    with pytest.raises(ValueError, match="GIT_SSH_KNOWN_HOSTS"):
-        env.validate_git_ssh_settings(_SSH_URL, None)
 
 
 def test_without_a_key_or_a_known_hosts_setting_ssh_s_own_configuration_decides(

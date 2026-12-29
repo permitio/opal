@@ -10,7 +10,7 @@ services:
       retries: 30
 
   postgres:
-    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     environment:
       POSTGRES_USER: opal
       POSTGRES_PASSWORD: opal
@@ -142,13 +142,16 @@ services:
       # real. A gate that waits for a hung clone itself to end must allow the
       # 50 s.
       OPAL_SCOPES_GIT_FETCH_TIMEOUT: "10"
+      # One git per op: a first try of a quarter of 10 s is too short for a busy
+      # bed, and the gates count on a hung op's end at the timeouts above.
+      OPAL_SCOPES_GIT_FIRST_TRY_SHARE: "0"
       # gitea and the blackhole are on this compose network, whose addresses are
       # private: a scope's source may be on one only with this.
       OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES: "true"
       OPAL_REDIS_URL: "redis://redis:6379"
       OPAL_BROADCAST_URI: "postgres://opal:opal@postgres:5432/opal"
       # Make the broadcaster reconnect fast + deterministic for the postgres-
-      # bounce test (defaults are 30s max backoff / 2s settle). Harmless to the
+      # bounce test (defaults are 5s max backoff / 2s settle). Harmless to the
       # single-worker tests, which don't exercise cross-worker fan-out.
       OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS: "2"
       OPAL_BROADCAST_RESYNC_SETTLE_SECONDS: "2"

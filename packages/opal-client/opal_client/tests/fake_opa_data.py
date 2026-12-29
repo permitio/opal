@@ -134,6 +134,7 @@ class FakeOpaPolicies:
 
     def add_routes(self, app: web.Application) -> None:
         app.router.add_get("/v1/policies", self._list)
+        app.router.add_get("/v1/policies/{id:.+}", self._get)
         app.router.add_put("/v1/policies/{id:.+}", self._put)
         app.router.add_delete("/v1/policies/{id:.+}", self._delete)
 
@@ -142,11 +143,17 @@ class FakeOpaPolicies:
             {"result": [{"id": name, "raw": raw} for name, raw in self.modules.items()]}
         )
 
+    async def _get(self, request: web.Request) -> web.Response:
+        name = _module_id(request)
+        if name not in self.modules:
+            return web.json_response({"code": "resource_not_found"}, status=404)
+        return web.json_response({"result": {"id": name, "raw": self.modules[name]}})
+
     async def _put(self, request: web.Request) -> web.Response:
-        return self._compile({**self.modules, request.match_info["id"]: await request.text()})
+        return self._compile({**self.modules, _module_id(request): await request.text()})
 
     async def _delete(self, request: web.Request) -> web.Response:
-        gone = request.match_info["id"]
+        gone = _module_id(request)
         if gone not in self.modules:
             return web.json_response({"code": "resource_not_found"}, status=404)
         return self._compile({name: raw for name, raw in self.modules.items() if name != gone})
@@ -173,6 +180,11 @@ class FakeOpaPolicies:
         self.modules = modules
         self._data.rules = set(rules)
         return web.json_response({})
+
+
+def _module_id(request: web.Request) -> str:
+    """The module's id as OPA reads it: the rest of the path as it was sent, percent-decoded."""
+    return unquote(request.rel_url.raw_path.removeprefix("/v1/policies/"))
 
 
 def _package(raw: str) -> _Path:

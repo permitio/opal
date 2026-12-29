@@ -107,6 +107,17 @@ vs `Z`) whose entry records the measurement showing a v1 peer parses both to the
 same instant. Every other JSON-form assertion passes, so the wire is otherwise
 unchanged.
 
+## Fields added since
+
+`ACCEPTED_DELTAS` cannot express a key that a dump adds, and a golden captured
+under v1 cannot hold one. A field added to a model on the wire is left out of
+its dumps while it holds its default, with `Field(exclude_if=...)`, so the
+goldens keep passing and a peer of any version sees the same message until the
+field is set. `coerce_config_model_to_dict` honours `exclude_if` too, as
+`dict(model)` would not. `conditional_wire_test.py` asserts this for the fields
+of conditional fetches (`HttpFetcherConfig.conditional_requests`,
+`FetchEvent.validators`, `DataEntryReport.not_modified`).
+
 ## Scope persistence (`run_redis_roundtrip.sh`)
 
 `Scope` is the only OPAL model that is **persisted** rather than sent — it lives

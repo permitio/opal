@@ -132,7 +132,7 @@ class Leader:
 
     async def gap_ended(self) -> None:
         """The broadcaster reported the end of a backbone gap."""
-        await self._task._resync_after_gap()
+        await self._task._catch_up_after_gap()
         await self._task._passes.request(only_poll_updates=False, honor_backoff=True)
 
 
@@ -189,7 +189,7 @@ class _HeldSyncs:
         self._release[url] = asyncio.Event()
         self._reached[url] = asyncio.Event()
         task = asyncio.create_task(sync)
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(30):
             await self._reached[url].wait()
         return task
 

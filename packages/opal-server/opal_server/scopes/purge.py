@@ -60,14 +60,15 @@ all five clone sites and these marker removals.
 What that leaves on disk, for the orphan sweep to reclaim when it is on (nothing
 else does):
 
-- a DELETE's dir on every pod EXCEPT the serving one, when the broadcast is
-  lost. Since 0.9.9-rc.3 every worker keeps a backbone reader for the whole
-  process when SCOPES is on and the broadcaster is the reconnecting one
-  (server.py holds the global listening context; the default), so a
-  client-less non-leader is no longer deaf to the purge; the residual is
-  BROADCAST_RECONNECT_ENABLED=false (legacy broadcaster, reader only while a
-  client is connected) and a backbone outage, which still loses the message
-  for everyone;
+- a DELETE's dir on every pod EXCEPT the serving one, delivered or not: the
+  purge broadcast drains memory and touches no disk. Every worker keeps a
+  backbone reader for the whole process when SCOPES is on (server.py holds
+  the global listening context), so a client-less non-leader is not deaf to
+  that memory purge. One published during a backbone outage is held and sent
+  once the publishing worker is subscribed again: it misses a worker not
+  subscribed again by then, and is lost when the publishing worker stops
+  first or its replay buffer is off or full (BROADCAST_REPLAY_BUFFER_SIZE,
+  BROADCAST_REPLAY_BUFFER_MAX_BYTES);
 - a REPOINT's old dir on EVERY pod, always — there is no floor on that path;
 - a dir whose source_id is unknowable because the prior record would not parse
   (see ``scopes/api.py``).
@@ -374,8 +375,9 @@ class LeaderScopePurger:
         This CAN block for a long time and the caller must bound it: a purge's
         first act is to take ``lock_source``, held by a sync across a whole
         clone/fetch (unbounded when ``SCOPES_GIT_FETCH_TIMEOUT`` is 0), and it
-        then does a ``scopes.all()`` and a confirmation ``publish()`` against a
-        Redis/broadcaster client with no socket timeout. The watcher calls this
+        then does a ``scopes.all()``, which only SCOPES_STORE_READ_TIMEOUT
+        bounds as a whole (the Redis client's own timeouts bound each connect
+        and each reply), and a confirmation ``publish()``. The watcher calls this
         after cancelling its tasks (so the lock holders are gone) and under an
         ``asyncio.wait_for``.
         """
@@ -433,10 +435,11 @@ class LeaderScopePurger:
                         asyncio.wait_for(check, timeout=timeout) if timeout > 0 else check
                     )
                 except TimeoutError:
-                    # Bounded because this read is held under lock_source and the
-                    # Redis client has no socket timeout — an unreachable store
-                    # would otherwise wedge this source's lock for the life of
-                    # the process.
+                    # Bounded as a whole because this read is held under
+                    # lock_source, and the Redis client's own timeouts bound
+                    # only each connect and each reply, of which a read of
+                    # every scope makes many: a slow store would otherwise
+                    # hold this source's lock for as long as the read goes on.
                     #
                     # Direction follows master's rule: over-purging self-heals,
                     # under-purging is a permanent leak. A repoint's old source

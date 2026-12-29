@@ -397,17 +397,6 @@ async def test_the_known_hosts_file_is_read_as_it_is_on_each_op(
     ]
 
 
-def test_a_known_hosts_file_that_cannot_be_read_stops_the_server(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing"))
-    with pytest.raises(ValueError, match="no readable file"):
-        validate_git_cli_settings()
-
-    (tmp_path / "missing").write_text("")
-    validate_git_cli_settings()
-
-
 @pytest.mark.parametrize(
     ("name", "refused"),
     [
@@ -776,38 +765,34 @@ def _line(sshd: Sshd, key_name: str, name: str = "") -> str:
     return f"{name or _name(sshd)} {sshd.public_key(key_name)}\n"
 
 
+@pytest.mark.parametrize(
+    ("recorded", "accepted"),
+    [("host_key", True), ("other_host_key", False)],
+    ids=["the-host-s-key-lets-it-in", "another-key-is-refused"],
+)
 @pytest.mark.asyncio
-async def test_a_host_that_offers_another_key_than_libgit2_recorded_is_refused(
+async def test_the_key_libgit2_recorded_is_the_only_one_taken(
+    *,
+    recorded: str,
+    accepted: bool,
     sshd: Sshd,
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
+    """The key libgit2 recorded for the host lets it in; a host that offers another is refused."""
     source = _source(sshd, make_origin(tmp_path / "served" / "repo.git"))
-    _recorded_by_libgit2(_line(sshd, "other_host_key"))
+    _recorded_by_libgit2(_line(sshd, recorded))
 
     fetcher = await _sync(source)
 
-    assert _failures(emitted) == [{"op": "clone", "reason": "host_key"}]
-    assert updates_of(fetcher) == []
-    assert _record(source).read_text() == _line(sshd, "other_host_key")
-
-
-@pytest.mark.asyncio
-async def test_the_key_libgit2_recorded_lets_the_host_in(
-    sshd: Sshd,
-    make_origin: Callable[[Path], GitOrigin],
-    tmp_path: Path,
-    emitted: list[tuple[str, dict[str, str] | None]],
-) -> None:
-    source = _source(sshd, make_origin(tmp_path / "served" / "repo.git"))
-    _recorded_by_libgit2(_line(sshd, "host_key"))
-
-    fetcher = await _sync(source)
-
-    assert _failures(emitted) == []
-    assert updates_of(fetcher)
-    assert _record(source).read_text() == _line(sshd, "host_key")
+    if accepted:
+        assert _failures(emitted) == []
+        assert updates_of(fetcher)
+    else:
+        assert _failures(emitted) == [{"op": "clone", "reason": "host_key"}]
+        assert updates_of(fetcher) == []
+    assert _record(source).read_text() == _line(sshd, recorded)
 
 
 @pytest.mark.asyncio

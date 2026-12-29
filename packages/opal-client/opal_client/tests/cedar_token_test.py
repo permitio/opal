@@ -9,9 +9,11 @@ which cedar-agent reads, and no ``-a <token>`` argument.
 import asyncio
 import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from opal_client.config import opal_client_config
+from opal_client.engine import runner as engine_runner
 from opal_client.engine.options import CedarServerOptions
 from opal_client.engine.runner import CedarRunner, _EngineExitError
 from tenacity import stop_after_attempt
@@ -31,13 +33,15 @@ def _recording_agent(tmp_path: Path) -> Path:
     return script
 
 
-async def _run_once(runner: CedarRunner) -> None:
+async def _run_once(runner: CedarRunner, monkeypatch: pytest.MonkeyPatch) -> None:
     async def healthy() -> bool:
         return True
 
     async def no_callbacks() -> None:
         return None
 
+    # The runner's clock stands still: the agent ends however slowly the host started it.
+    monkeypatch.setattr(engine_runner, "time", SimpleNamespace(monotonic=lambda: 0.0))
     runner.health_check = healthy
     runner.check_started_engine = no_callbacks
     runner._run_start_callbacks = no_callbacks
@@ -47,7 +51,7 @@ async def _run_once(runner: CedarRunner) -> None:
     with pytest.raises(_EngineExitError) as ended:
         await run_once(runner)
     assert ended.value.args == (0,)
-    await asyncio.wait_for(runner._engine_ready.wait(), timeout=5)
+    await asyncio.wait_for(runner._engine_ready.wait(), timeout=30)
 
 
 @pytest.mark.asyncio
@@ -61,7 +65,7 @@ async def test_the_token_is_passed_in_the_environment(
         authentication="token", authentication_token=TOKEN, addr="127.0.0.1:8180"
     )
 
-    await _run_once(CedarRunner(options=options))
+    await _run_once(CedarRunner(options=options), monkeypatch)
 
     argv = (tmp_path / "argv.txt").read_text().splitlines()
     env = (tmp_path / "env.txt").read_text().splitlines()
@@ -79,7 +83,7 @@ async def test_without_a_token_nothing_is_set(
     )
     monkeypatch.delenv("CEDAR_AGENT_AUTHENTICATION", raising=False)
 
-    await _run_once(CedarRunner(options=CedarServerOptions(addr="127.0.0.1:8180")))
+    await _run_once(CedarRunner(options=CedarServerOptions(addr="127.0.0.1:8180")), monkeypatch)
 
     env = (tmp_path / "env.txt").read_text()
     assert "CEDAR_AGENT_AUTHENTICATION" not in env

@@ -11,9 +11,8 @@ import redis.exceptions
 from fastapi_websocket_pubsub import ALL_TOPICS
 from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
+from fastapi_websocket_rpc import RpcRefusedError
 from fastapi_websocket_rpc.rpc_channel import RpcChannel
-from opal_common.authentication.signer import JWTSigner
-from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource
@@ -48,6 +47,15 @@ def test_purge_channel_config_default() -> None:
 @pytest.fixture(autouse=True)
 def clear_caches() -> Iterator[None]:
     yield from cleared_fetcher_caches()
+
+
+@pytest.fixture(autouse=True)
+def store_read_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read of a test's scope store gets 30 seconds, not the default 10.
+
+    It ends at once; the wait only turns a read that never ends into a failure.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_STORE_READ_TIMEOUT", 30.0)
 
 
 def _cmd(
@@ -159,15 +167,7 @@ async def test_handle_purge_message_tolerates_garbage_payload() -> None:
     await handle_purge_message(None, "not-a-dict")
 
 
-def test_purge_channel_is_freeze_exempt_under_custom_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(opal_server_config, "SCOPES_PURGE_CHANNEL", "scope_purge_custom")
-    # The signer is only stored, not called.
-    ps = PubSub(signer=cast(JWTSigner, object()), broadcaster_uri=None)
-    assert "scope_purge_custom" in ps.endpoint._freeze_exempt_topics
-    assert ps.endpoint._is_exempt(["scope_purge_custom"]) is True
-
-
-# --- F1: SCOPES_PURGE_CHANNEL is server-internal; external RPC peers (clients/
+# --- SCOPES_PURGE_CHANNEL is server-internal; external RPC peers (clients/
 # PDPs) must not be able to publish or subscribe to it (a forged purge would
 # churn the whole fleet's caches). The restriction runs only when a channel is
 # present (external peer); legitimate server/broadcaster traffic is channel=None
@@ -200,7 +200,7 @@ def test_purge_channel_is_freeze_exempt_under_custom_name(monkeypatch: pytest.Mo
 async def test_purge_channel_restriction_for_an_external_peer(
     topics: list[str], *, rejected: bool
 ) -> None:
-    expectation = pytest.raises(Unauthorized) if rejected else contextlib.nullcontext()
+    expectation = pytest.raises(RpcRefusedError) if rejected else contextlib.nullcontext()
     with expectation:
         await PubSub._reject_external_purge_channel(topics, cast(RpcChannel, object()))
 
@@ -687,8 +687,7 @@ async def test_recreate_after_delete_serializes_and_sees_clean_caches(
     assert order == ["purge-done", ("recreate-in", False)]
 
 
-# --- Round-3 review: the guards above ship green when mutated away. Each test
-# below fails under exactly one mutation of the fix it pins. ---
+# --- Each test below fails when one guard of the purge is taken out. ---
 
 
 @pytest.mark.asyncio

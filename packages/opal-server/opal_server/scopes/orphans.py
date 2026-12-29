@@ -307,9 +307,10 @@ def _loose_scope_branches(git_dir: Path) -> set[str]:
 async def _bounded[T](read: Awaitable[T]) -> T:
     """``read`` bounded by SCOPES_STORE_READ_TIMEOUT (0 or less: no bound).
 
-    As every read of the store a look makes is: the Redis client has no
-    socket timeout, so a connection left half-open would otherwise hang the
-    look, and under a source's lock_source, that source too.
+    As every read of the store a look makes is: the Redis client's own
+    timeouts bound only each connect and each reply, of which a read of every
+    scope makes many, so a slow store would otherwise hold the look, and under
+    a source's lock_source that source too, for as long as the read goes on.
 
     Raises:
         _UndecidedError: the read timed out.

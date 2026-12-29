@@ -157,6 +157,7 @@ def _server_with(opal: OpalServerClient, **env: str) -> Generator[None]:
         opal.wait_healthy()
 
 
+# Real time on purpose: the sweep looks on the server's own timer, in its container.
 _SWEEP_ON = {"OPAL_TEST_ORPHAN_SWEEP_INTERVAL": "10"}
 
 
@@ -185,6 +186,7 @@ def test_orphan_clone_dir_is_reclaimed(opal: OpalServerClient) -> None:
         ), "orphan-live never served"
         live = clone_dirs()
         assert source_id(url) in live, f"orphan-live's clone is not on disk: {sorted(live)}"
+        removals = _orphan_sweeps("removed")
         compose(
             "exec",
             "-T",
@@ -193,9 +195,13 @@ def test_orphan_clone_dir_is_reclaimed(opal: OpalServerClient) -> None:
             "-c",
             f"mkdir -p /opal/git_sources/{fake_sid} && touch /opal/git_sources/{fake_sid}/junk",
         )
-        assert fake_sid in clone_dirs(), "the unused clone dir was not made"
         assert wait_until(lambda: fake_sid not in clone_dirs(), timeout=60), (
             "orphan clone dir never reclaimed by the orphan sweep"
+        )
+        # The sweep may remove the dir before a read after the mkdir sees it: its log shows the
+        # dir was there.
+        assert wait_until(lambda: _orphan_sweeps("removed") > removals, timeout=60), (
+            "the orphan sweep logged no removal: the unused clone dir was not made"
         )
         assert clone_dirs() >= live, "the sweep removed a live scope's clone"
         assert opal.get_scope_policy("orphan-live").status_code == 200
@@ -236,19 +242,21 @@ def test_redis_wiped_boot_refuses_to_reclaim_clones(opal: OpalServerClient, tmp_
             # 1.0. The recreate wipes the fs, so the clones go back by hand.
             compose("cp", "opal_server:/opal/git_sources", str(tmp_path / "saved"))
             with _server_with(opal, OPAL_TEST_ORPHAN_SWEEP_MAX_SHARE="1.0"):
+                removals = _orphan_sweeps("removed")
                 compose(
                     "cp",
                     str(tmp_path / "saved") + "/.",
                     "opal_server:/opal/git_sources",
                 )
                 _give_clones_to_the_server()
-                restored = clone_dirs()
-                assert restored == wiped, (
-                    f"the saved clones did not come back: {sorted(restored)}, saved {sorted(wiped)}"
-                )
                 assert wait_until(lambda: clone_dirs() == set(), timeout=60), (
                     "clones of the wiped scope store not reclaimed at a share of "
                     f"1.0: {sorted(clone_dirs())[:5]}"
+                )
+                # The sweep may remove them before a read after the copy sees them: its log
+                # shows they came back.
+                assert wait_until(lambda: _orphan_sweeps("removed") > removals, timeout=60), (
+                    f"the saved clones did not come back: the sweep removed none of {sorted(wiped)}"
                 )
     finally:
         opal.hard_reset()

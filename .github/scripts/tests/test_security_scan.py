@@ -6,8 +6,9 @@ the real releases that .github/binaries.lock pins, fetched once per test session
 TruffleHog for a fake one to reach a failure. The dependency scans are stubbed: vuln.sh prepares
 two small trees, trivy.sh writes the findings the test gives it, and a fake uv resolves the PyPI
 release and keeps the arguments it was given. A fake curl answers raw.githubusercontent.com, where
-it keeps the URL and writes a Cargo.lock for cedar-agent. A fake git answers git ls-remote with
-the commit of cedar-agent's tag, and runs the real git for everything else.
+it keeps the URL and writes a Cargo.lock for cedar-agent, and Docker Hub's tag API, which has
+every tag but those the test lists, or gives the status the test sets. A fake git answers git
+ls-remote with the commit of cedar-agent's tag, and runs the real git for everything else.
 """
 
 import json
@@ -16,6 +17,7 @@ import re
 import secrets
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -56,12 +58,19 @@ echo "anyio==4.4.0" >"$2/floor/requirements.txt"
 echo "anyio==4.14.2" >"$2/ceiling/requirements.txt"
 """
 
+# An image's key is its source's, with -prerelease for a tag other than latest and -arm64 for the
+# arm64 platform, such as image-opal-server-prerelease-arm64.
 TRIVY = """\
 set -euo pipefail
+printf '%s\\n' "$2" >>"$STUB_FINDINGS/trivy-targets"
 case $2 in
-image-arm64:permitio/opal-server:latest) key=image-opal-server-arm64 ;;
-image*:permitio/opal-server:latest) key=image-opal-server ;;
-image*:permitio/opal-client:latest) key=image-opal-client ;;
+image*:permitio/opal-*)
+  ref=${2#*:}
+  repository=${ref%%:*}
+  key=image-${repository#permitio/}
+  [[ ${ref##*:} == latest ]] || key+=-prerelease
+  [[ $2 != image-arm64:* ]] || key+=-arm64
+  ;;
 */floor/requirements.txt) key=floor ;;
 */ceiling/requirements.txt) key=ceiling ;;
 cargo-lock:*)
@@ -96,6 +105,18 @@ done
 
 CURL = """\
 set -euo pipefail
+if [[ " $* " == *" https://hub.docker.com/"* ]]; then
+  url=${*: -1}
+  printf '%s %s\\n' "$*" "${GH_TOKEN-unset}" >>"$STUB_FINDINGS/hub-calls"
+  status=200
+  if [[ -f $STUB_FINDINGS/hub-status ]]; then
+    status=$(cat -- "$STUB_FINDINGS/hub-status")
+  elif grep -sqxF -- "$url" "$STUB_FINDINGS/hub-missing"; then
+    status=404
+  fi
+  printf '%s' "$status"
+  exit 0
+fi
 if [[ " $* " == *" https://raw.githubusercontent.com/"* ]]; then
   printf '%s %s\\n' "$*" "${GH_TOKEN-unset}" >>"$STUB_FINDINGS/curl-fetches"
   if [[ -f $STUB_FINDINGS/cedar-agent-lock.fail ]]; then
@@ -107,6 +128,37 @@ if [[ " $* " == *" https://raw.githubusercontent.com/"* ]]; then
     shift
   done
   exit 0
+fi
+"""
+
+# gh api: the releases come from releases.json through the --jq filter, as gh applies it, unless
+# releases.fail exists; the latest release is the first that is neither a draft nor a pre-release,
+# and without one GitHub answers 404. The Dependabot alerts are an empty list. Each call is kept
+# with its token.
+GH = """\
+set -euo pipefail
+printf '%s %s\\n' "$*" "${GH_TOKEN-unset}" >>"$STUB_FINDINGS/gh-calls"
+filter=. previous='' releases=false latest=false
+for argument in "$@"; do
+  [[ $previous != --jq ]] || filter=$argument
+  [[ $argument != repos/*/releases\\?* ]] || releases=true
+  [[ $argument != repos/*/releases/latest ]] || latest=true
+  previous=$argument
+done
+if [[ $releases == false && $latest == false ]]; then
+  echo '[]'
+elif [[ -f $STUB_FINDINGS/releases.fail ]]; then
+  echo "gh: HTTP 502" >&2
+  exit 1
+elif [[ $latest == true ]]; then
+  if ! jq -e '[.[] | select((.draft or .prerelease) | not)][0] // empty' \\
+    "$STUB_FINDINGS/releases.json" >"$STUB_FINDINGS/latest.json"; then
+    echo "gh: Not Found (HTTP 404)" >&2
+    exit 1
+  fi
+  jq -r "$filter" "$STUB_FINDINGS/latest.json"
+else
+  jq -r "$filter" "$STUB_FINDINGS/releases.json"
 fi
 """
 
@@ -212,7 +264,7 @@ class Scan:
         repo.write(".gitignore", "/bin/\n")
         repo.write("README.md", "a throwaway repository\n")
         repo.stub("curl", CURL)
-        repo.stub("gh", "exit 1\n")
+        repo.stub("gh", GH)
         repo.stub("git", GIT)
         git(repo.root, "init", "--quiet")
         git(repo.root, "add", "-A")
@@ -262,6 +314,27 @@ class Scan:
             trufflehog,
             env={name: value for name, value in env.items() if value is not None},
         )
+
+    def releases(self, *releases: tuple[str, bool]) -> None:
+        """The repository's releases, newest first, as (tag, whether it is a pre-release).
+
+        Each GA release's tag is made on HEAD, as a clone with the release tags has it.
+        """
+        listed = [{"tag_name": tag, "prerelease": pre, "draft": False} for tag, pre in releases]
+        (self.findings / "releases.json").write_text(json.dumps(listed))
+        for tag, pre in releases:
+            if not pre:
+                git(self.repo.root, "tag", tag)
+
+    def scanned(self) -> list[str]:
+        """The targets trivy.sh scanned, in order."""
+        path = self.findings / "trivy-targets"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def gh_calls(self) -> list[str]:
+        """The command lines gh ran with, each followed by its token."""
+        path = self.findings / "gh-calls"
+        return path.read_text().splitlines() if path.exists() else []
 
     def fetched(self) -> list[str]:
         """The command lines curl fetched from raw.githubusercontent.com with."""
@@ -660,6 +733,84 @@ def test_reads_the_cedar_agent_source_of_the_repository(scan: Scan) -> None:
     assert report["incomplete"] == []
 
 
+def test_scans_the_cargo_lock_of_the_cedar_image_that_latest_names(scan: Scan) -> None:
+    """The tag latest names the latest GA release's images: the lock is the one its source names.
+
+    The checkout may already name a newer cedar-agent, which no GA image ships yet.
+    """
+    scan.repo.write(CEDAR_SOURCE, f'tag = "8.8.8"\ncommit = "{OTHER_COMMIT}"\n')
+    git(scan.repo.root, "commit", "--quiet", "-am", "the release's cedar-agent")
+    scan.releases(("0.10.1-rc.1", True), ("0.10.0", False))
+    scan.repo.write(CEDAR_SOURCE, CEDAR_SOURCE_TOML)
+    git(scan.repo.root, "commit", "--quiet", "-am", "a newer cedar-agent")
+    (scan.findings / "cedar-agent-tag").write_text(OTHER_COMMIT)
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    report = scan.report("cedar-agent-crates")
+    assert report["scanned"] == "cedar-agent 8.8.8 crates"
+    assert report["incomplete"] == []
+    assert scan.listed() == [
+        (
+            "ls-remote -- https://github.com/permitio/cedar-agent refs/tags/8.8.8 "
+            "refs/tags/8.8.8^{} unset"
+        )
+    ]
+    (fetched,) = scan.fetched()
+    assert f"/permitio/cedar-agent/{OTHER_COMMIT}/Cargo.lock " in fetched
+    latest = [call for call in scan.gh_calls() if "/releases/latest" in call]
+    assert latest == ["api repos/permitio/opal/releases/latest --jq .tag_name a-token"]
+
+
+UNREAD_LATEST = (
+    "gh api could not read the latest release of permitio/opal, so the cedar-agent lock of its"
+    " Cedar image is not known"
+)
+
+
+def no_tag_in_the_clone(scan: Scan) -> None:
+    scan.releases(("0.10.0", False))
+    git(scan.repo.root, "tag", "--delete", "0.10.0")
+
+
+@pytest.mark.parametrize(
+    ("arrange", "message"),
+    [
+        pytest.param(
+            lambda scan: (scan.findings / "releases.fail").write_text(""),
+            UNREAD_LATEST,
+            id="the releases cannot be read",
+        ),
+        pytest.param(
+            lambda scan: scan.releases(("0.10.1-rc.1", True)), UNREAD_LATEST, id="no GA release"
+        ),
+        pytest.param(
+            no_tag_in_the_clone,
+            "this clone has no docker/cedar-agent/source.toml at 0.10.0; fetch the release tags",
+            id="the clone lacks the tag",
+        ),
+        pytest.param(
+            lambda scan: scan.releases(("v0.10.0", False)),
+            'the latest release\'s tag "v0.10.0" is not a release tag, so the cedar-agent lock of'
+            " its Cedar image is not known",
+            id="not a release tag",
+        ),
+    ],
+)
+def test_a_cedar_image_whose_lock_is_not_known_leaves_the_crates_incomplete(
+    scan: Scan, arrange: Callable[[Scan], object], message: str
+) -> None:
+    """No other lock stands in for it: this checkout's may not be the one latest ships."""
+    arrange(scan)
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "2"
+    assert scan.report("cedar-agent-crates")["incomplete"] == [message]
+    assert scan.listed() == []
+    assert scan.fetched() == []
+
+
 def test_everything_is_printed_with_workflow_commands_stopped(scan: Scan) -> None:
     scan.fail("floor", "::error::a workflow command of a scanner")
     result = scan.run(trufflehog="skip")
@@ -682,3 +833,172 @@ def test_a_platform_that_did_not_scan_keeps_the_findings_of_the_other(scan: Scan
     report = scan.report("image-opal-server")
     assert [finding["ids"] for finding in report["findings"]] == [["CVE-2026-1"]]
     assert report["incomplete"] == ["Trivy listed no package in permitio/opal-server:latest"]
+
+
+def image_targets(repository: str, tag: str) -> list[str]:
+    return [f"image:{repository}:{tag}", f"image-arm64:{repository}:{tag}"]
+
+
+def repository_of(source: str) -> str:
+    return source.replace("image-", "permitio/", 1)
+
+
+def hub_url(repository: str, tag: str) -> str:
+    """Docker Hub's API for a tag of a repository, such as permitio/opal-server."""
+    namespace, name = repository.split("/")
+    return f"https://hub.docker.com/v2/namespaces/{namespace}/repositories/{name}/tags/{tag}"
+
+
+def test_the_images_of_a_newer_pre_release_are_scanned_with_latest(scan: Scan) -> None:
+    """Its images are what someone who tries the pre-release runs; latest does not name them."""
+    scan.releases(("0.10.1-rc.1", True), ("0.10.0", False))
+    scan.give("image-opal-server-prerelease-arm64", [pyjwt()])
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    report = scan.report("image-opal-server")
+    assert report["scanned"] == (
+        "permitio/opal-server:latest and permitio/opal-server:0.10.1-rc.1"
+        " for linux/amd64 and linux/arm64"
+    )
+    assert [finding["ids"] for finding in report["findings"]] == [["CVE-2026-1"]]
+    for source in IMAGES:
+        repository = repository_of(source)
+        assert scan.report(source)["incomplete"] == [], source
+        for tag in ("latest", "0.10.1-rc.1"):
+            for target in image_targets(repository, tag):
+                assert target in scan.scanned(), target
+    releases = [call for call in scan.gh_calls() if "/releases?" in call]
+    assert len(releases) == 1
+    assert releases[0].startswith("api repos/permitio/opal/releases?")
+    assert releases[0].endswith(" a-token")
+    hub_calls = (scan.findings / "hub-calls").read_text().splitlines()
+    assert [call.split()[-2:] for call in hub_calls] == [
+        [hub_url(repository_of(source), "0.10.1-rc.1"), "unset"] for source in IMAGES
+    ], "each repository's tag, asked without a token"
+
+
+def test_a_pre_release_without_images_yet_is_left_out_and_the_scan_completes(scan: Scan) -> None:
+    """Its release run publishes the images only once it is approved and its tests pass.
+
+    Until then Docker Hub has no such tag: the scan says so and scans latest, and does not try to
+    pull an image that is not there. Docker Hub is asked per repository.
+    """
+    scan.releases(("0.10.1-rc.1", True), ("0.10.0", False))
+    missing = IMAGES[1:]
+    (scan.findings / "hub-missing").write_text(
+        "".join(hub_url(repository_of(source), "0.10.1-rc.1") + "\n" for source in missing)
+    )
+    for source in missing:
+        scan.fail(f"{source}-prerelease", "manifest unknown")
+        scan.fail(f"{source}-prerelease-arm64", "manifest unknown")
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "0"
+    assert scan.report("image-opal-server")["scanned"] == (
+        "permitio/opal-server:latest and permitio/opal-server:0.10.1-rc.1"
+        " for linux/amd64 and linux/arm64"
+    )
+    for source in missing:
+        repository = repository_of(source)
+        report = scan.report(source)
+        assert report["incomplete"] == [], source
+        assert report["scanned"] == (
+            f"{repository}:latest for linux/amd64 and linux/arm64"
+            " (the newest release, the pre-release 0.10.1-rc.1, has no image yet)"
+        )
+        for target in image_targets(repository, "0.10.1-rc.1"):
+            assert target not in scan.scanned(), target
+        assert f"Docker Hub has no {repository}:0.10.1-rc.1 yet" in result.stdout
+
+
+def test_a_pre_release_docker_hub_does_not_answer_for_is_scanned_all_the_same(
+    scan: Scan,
+) -> None:
+    """A pull that then fails leaves the source incomplete: the scan cannot tell it is not there."""
+    scan.releases(("0.10.1-rc.1", True))
+    (scan.findings / "hub-status").write_text("503")
+    scan.fail("image-opal-server-prerelease", "manifest unknown")
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "2"
+    assert scan.report("image-opal-server")["incomplete"] == ["manifest unknown"]
+    for source in IMAGES:
+        for target in image_targets(repository_of(source), "0.10.1-rc.1"):
+            assert target in scan.scanned(), target
+    assert (
+        "Docker Hub did not say whether it has permitio/opal-server:0.10.1-rc.1, so it is scanned"
+    ) in result.stdout
+
+
+@pytest.mark.parametrize(
+    "releases",
+    [
+        pytest.param([("0.10.0", False), ("0.10.0-rc.7", True)], id="the newest is GA"),
+        pytest.param([], id="no release"),
+    ],
+)
+def test_without_a_newer_pre_release_only_latest_is_scanned(
+    scan: Scan, releases: list[tuple[str, bool]]
+) -> None:
+    scan.releases(*releases)
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    assert scan.report("image-opal-server")["scanned"] == (
+        "permitio/opal-server:latest for linux/amd64 and linux/arm64"
+    )
+    assert [target for target in scan.scanned() if target.startswith("image")] == [
+        target for source in IMAGES for target in image_targets(repository_of(source), "latest")
+    ]
+    assert not (scan.findings / "hub-calls").exists(), "Docker Hub is asked for a pre-release only"
+
+
+def test_without_a_token_the_releases_are_not_read_and_only_latest_is_scanned(
+    scan: Scan,
+) -> None:
+    scan.releases(("0.10.1-rc.1", True))
+    result = scan.run(trufflehog="skip")
+
+    assert result.returncode == 0, result.output
+    assert scan.gh_calls() == []
+    assert "the releases were not read" in result.stdout
+    assert "the cedar-agent lock is the one this checkout's" in result.stdout
+    for source in IMAGES:
+        assert scan.report(source)["incomplete"] == [], source
+        assert ":latest for" in scan.report(source)["scanned"], source
+
+
+UNREAD_RELEASES = (
+    "gh api could not read the releases of permitio/opal, so the images of a newer pre-release"
+    " were not scanned"
+)
+
+
+def test_releases_that_cannot_be_read_leave_the_images_incomplete(scan: Scan) -> None:
+    """The latest images are still scanned and report what they found; the source is incomplete."""
+    (scan.findings / "releases.fail").write_text("")
+    scan.give("image-opal-server", [pyjwt()])
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "2"
+    report = scan.report("image-opal-server")
+    assert [finding["ids"] for finding in report["findings"]] == [["CVE-2026-1"]]
+    for source in IMAGES:
+        assert scan.report(source)["incomplete"] == [UNREAD_RELEASES], source
+
+
+@pytest.mark.parametrize("tag", ["v0.10.1-rc.1", "0.10.1 rc", "0.10.1/rc"])
+def test_a_newest_tag_that_is_not_an_image_tag_is_not_scanned(scan: Scan, tag: str) -> None:
+    scan.releases((tag, True))
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "2"
+    assert not [target for target in scan.scanned() if target.endswith(f":{tag}")]
+    assert scan.report("image-opal-server")["incomplete"] == [
+        f'the newest release\'s tag "{tag}" is not an image tag, so its images were not scanned'
+    ]

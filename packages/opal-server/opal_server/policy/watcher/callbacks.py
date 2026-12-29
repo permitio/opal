@@ -19,11 +19,11 @@ from opal_common.schemas.policy import (
     PolicyUpdateMessageNotification,
 )
 from opal_common.topics.utils import policy_topics, remove_prefix
-from opal_server.config import opal_server_config
-from opal_server.pubsub_resilience import (
+from opal_server.backbone import (
     POSTGRES_NOTIFY_MAX_BYTES,
     backbone_is_postgres,
 )
+from opal_server.config import opal_server_config
 
 if TYPE_CHECKING:
     import os

@@ -9,7 +9,9 @@ updater starts (or is reset, as when connectivity is enabled again)
 reloads at once, and 0 turns the wait off.
 
 A stop, or the new connection closing, ends the wait at once: no reload
-follows, and after a close the updater connects again.
+follows, and after a close the updater connects again. After a connect
+callback of the code that embeds the client raised, it connects again too, but
+only once it has reloaded.
 
 The tests choose the time drawn: an hour, a wait only an event can end, or
 none. Each then follows the updater from event to event.
@@ -38,10 +40,13 @@ from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.schemas.data import DataSourceConfig
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 
 AN_HOUR = 3600
 #: How long a test waits for an event before it fails. Only a broken wait gets there.
 STUCK = 30
+#: How the RPC library names a line of this file, as the place an error was raised.
+_THIS_FILE = "tests/reconnect_reload_jitter_test.py"
 #: The directory of a fetch queued after the others: once the server is asked
 #: for it, it was asked for everything queued before.
 LAST = "last-fetch"
@@ -128,13 +133,15 @@ def _policy_updater(
     async def requests() -> int:
         policy_server.asked_last.clear()
         await updater.trigger_update_policy([LAST])
-        fetching = asyncio.create_task(updater.handle_policy_updates())
+        started = updater._policy_update_task is not None
+        fetching = None if started else asyncio.create_task(updater.handle_policy_updates())
         try:
             async with asyncio.timeout(STUCK):
                 await policy_server.asked_last.wait()
         finally:
-            fetching.cancel()
-            await fetching
+            if fetching is not None:
+                fetching.cancel()
+                await fetching
         return policy_server.requests
 
     return updater, updater._on_connect, requests
@@ -278,24 +285,6 @@ async def test_stop_ends_the_wait_and_skips_the_reload(
     assert await requests() == 1
 
 
-@pytest.mark.asyncio
-@UPDATERS
-async def test_the_connection_closing_ends_the_wait_and_skips_the_reload(
-    make_updater: _MakeUpdater, policy_server: PolicyServer, draws: Draws
-) -> None:
-    _, on_connect, requests = make_updater(policy_server)
-    await _connect(on_connect)
-    channel = _channel()
-    reconnect = asyncio.create_task(on_connect(MagicMock(), channel))
-    await draws.next()
-
-    await channel.close()
-
-    await _ended(reconnect)
-    assert isinstance(reconnect.exception(), pubsub_connection.ClosedBeforeReloadError)
-    assert await requests() == 1
-
-
 class PubSubServer:
     """A pub/sub server that can close its clients' connections.
 
@@ -368,22 +357,82 @@ async def test_a_connection_closed_during_the_wait_is_made_again(
 
 @pytest.mark.asyncio
 @UPDATERS
+async def test_a_connect_callback_that_always_fails_does_not_keep_the_updater_from_reloading(
+    make_updater: _MakeUpdater, policy_server: PolicyServer, draws: Draws
+) -> None:
+    async def on_connect(_client: PubSubClient, _channel: RpcChannel) -> None:
+        msg = "a fault"
+        raise RuntimeError(msg)
+
+    draws.delay = 5
+    clock = LoopClock()
+    async with PubSubServer() as server:
+        updater, _, requests = make_updater(
+            policy_server, pubsub_url=server.url, on_connect=[on_connect]
+        )
+        await updater.start()
+        try:
+            await draws.next()  # connected for the second time
+            draws.delay = AN_HOUR
+            await loop_turns()  # the callback has failed, and the reload still waits
+            clock.advance(5)
+            await draws.next()  # and for the third
+
+            assert await requests() == 2
+        finally:
+            await updater.stop()
+
+
+@pytest.mark.asyncio
+async def test_after_a_load_that_ended_as_cancelled_the_updater_connects_again(
+    draws: Draws,
+) -> None:
+    """As when something that the load awaits is cancelled: nothing was loaded."""
+    async with PubSubServer() as server:
+        updater, _, _ = _data_updater(pubsub_url=server.url)
+        updater.get_policy_data_config = AsyncMock(side_effect=asyncio.CancelledError)
+        await updater.start()
+        try:
+            await draws.next()  # connected for the second time
+        finally:
+            await updater.stop()
+
+
+@pytest.mark.asyncio
+@UPDATERS
 @pytest.mark.parametrize(
-    ("lost", "tracebacks"),
+    ("error", "line"),
     [
-        pytest.param(aiohttp.ServerDisconnectedError(), 0, id="server-disconnected"),
-        pytest.param(RpcChannelClosedException("closed"), 0, id="channel-closed"),
-        pytest.param(KeyError("a fault"), 1, id="a-fault-keeps-its-traceback"),
+        pytest.param(
+            aiohttp.ServerDisconnectedError(),
+            f"RPC connection failed (ServerDisconnectedError) at {_THIS_FILE}:",
+            id="server-disconnected",
+        ),
+        pytest.param(
+            RpcChannelClosedException("closed"),
+            "RPC connection failed (RpcChannelClosedException)",
+            id="channel-closed",
+        ),
+        pytest.param(
+            KeyError("a fault"),
+            f"RPC connection failed (KeyError) at {_THIS_FILE}:",
+            id="a-fault-names-its-place",
+        ),
     ],
 )
-async def test_a_connect_callback_that_loses_the_server_logs_no_traceback(
+async def test_a_failing_connect_callback_is_one_warning_without_a_traceback(
     make_updater: _MakeUpdater,
     policy_server: PolicyServer,
     caplog: pytest.LogCaptureFixture,
-    lost: Exception,
-    tracebacks: int,
+    error: Exception,
+    line: str,
 ) -> None:
-    """A server that goes away while a client connects is no error, a fault is."""
+    """The pub/sub library logs it, and connects again.
+
+    Its WARNING names the error's type, and the line of the callback that raised it, but not
+    the error's text. A server that went away while the client connected is no ERROR, and
+    neither is a fault in the callback.
+    """
     caplog.set_level(logging.INFO)
     connections: list[str] = []
     connected_again = asyncio.Event()
@@ -391,7 +440,7 @@ async def test_a_connect_callback_that_loses_the_server_logs_no_traceback(
     async def on_connect(_client: PubSubClient, channel: RpcChannel) -> None:
         connections.append(channel.id)
         if len(connections) == 1:
-            raise lost
+            raise error
         connected_again.set()
 
     async with PubSubServer() as server:
@@ -402,5 +451,31 @@ async def test_a_connect_callback_that_loses_the_server_logs_no_traceback(
                 await connected_again.wait()
         finally:
             await updater.stop()
-    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
-    assert [r.getMessage() for r in errors] == ["RPC Error"] * tracebacks
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+    tracebacks = [
+        r for r in caplog.records if isinstance(r.exc_info, tuple) and r.exc_info[1] is not None
+    ]
+    assert tracebacks == []
+    failures = [r for r in caplog.records if r.getMessage().startswith("RPC connection failed")]
+    assert [r.levelno for r in failures] == [logging.WARNING]
+    assert failures[0].getMessage().startswith(line)
+
+
+@pytest.mark.parametrize(
+    ("error", "lost"),
+    [
+        pytest.param(TimeoutError(), True, id="a-request-the-server-did-not-answer-in-time"),
+        pytest.param(ConnectionResetError(), True, id="connection-reset"),
+        pytest.param(RpcChannelClosedException("closed"), True, id="channel-closed"),
+        pytest.param(aiohttp.ServerDisconnectedError(), True, id="server-disconnected"),
+        pytest.param(
+            aiohttp.ClientSSLError(MagicMock(), OSError("bad certificate")),
+            False,
+            id="tls-is-a-fault-of-the-setup",
+        ),
+        pytest.param(KeyError("a fault"), False, id="a-fault"),
+    ],
+)
+def test_what_counts_as_losing_the_server(error: BaseException, *, lost: bool) -> None:
+    """A request the server does not answer in time raises TimeoutError in aiohttp."""
+    assert pubsub_connection.lost_server(error) is lost

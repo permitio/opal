@@ -46,6 +46,7 @@ from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_fetcher
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import GitCliError
@@ -642,6 +643,8 @@ async def test_a_request_for_a_scope_moved_since_the_last_ask_asks_again(
     git_http: GitHttpServer,
     make_origin: Callable[[Path], GitOrigin],
     emitted: Emitted,
+    mark_reads: list[bool | None],
+    *,
     moved: str,
 ) -> None:
     """A request after a PUT moved the scope asks for a fetch of its own.
@@ -680,7 +683,15 @@ async def test_a_request_for_a_scope_moved_since_the_last_ask_asks_again(
     bed.scope.policy = source
     # The fetch lands after the old claim's wait would have ended.
     _age_claims(_WAIT - 1.0)
-    bed.leader.on_publish = bed.sync_after(1.2)
+    clock = LoopClock()
+
+    async def lands_later(data: dict[str, Any]) -> None:
+        read = len(mark_reads)
+        await until(lambda: len(mark_reads) > read)  # the request waits
+        clock.advance(2.0)
+        await bed.sync_after(0.0)(data)
+
+    bed.leader.on_publish = lands_later
 
     r = await _get(bed)
 
@@ -1055,7 +1066,10 @@ async def test_a_clone_wait_is_held_no_longer_than_its_max_wait(
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5.0)
 
-    def populating(_self: GitPolicyFetcher, _base_hash: str | None = None) -> Never:
+    def populating(
+        _self: GitPolicyFetcher, _base_hash: str | None = None, *, head: str | None = None
+    ) -> Never:
+        del head  # the route passes it by keyword; the clone is never populated
         msg = "No refs yet"
         raise git_fetcher.CloneNotPopulatedError(msg)
 
@@ -1085,7 +1099,7 @@ async def test_a_missing_branch_after_an_incomplete_fetch_is_503(
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.3)
     bed, _origin, _ = await _bed(tmp_path, git_http, make_origin, branch="later")
 
-    r = await _get(bed)
+    r, _ = await _get_held(bed)
 
     assert r.status_code == 503, r.text
     assert r.headers["retry-after"] == "5"
@@ -1243,7 +1257,7 @@ async def test_with_no_cap_on_held_requests_none_is_shed(
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin, branch="later")
     origin.branch("later")
     head = origin.commit("later")
-    bed.leader.on_publish = bed.sync_after(0.1)
+    bed.leader.on_publish = bed.sync_after(0.0)
 
     r = await _get(bed)
 

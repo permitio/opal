@@ -33,7 +33,7 @@ import httpx
 import jwt
 import pytest
 import pytest_asyncio
-from aiohttp import web
+from aiohttp import encode_basic_auth, web
 from aiohttp.test_utils import TestServer
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -329,7 +329,8 @@ async def test_the_caller_is_redirected_with_the_token_in_the_url(
 class _Proxy:
     """An HTTP proxy that answers every request itself, with the config.
 
-    It records the host it was asked for and the Authorization header.
+    It records the host it was asked for, the Authorization header and the
+    Proxy-Authorization header.
     """
 
     def __init__(self) -> None:
@@ -344,6 +345,7 @@ class _Proxy:
                 "host": request.headers.get("Host"),
                 "path": request.path,
                 "authorization": request.headers.get("Authorization"),
+                "proxy-authorization": request.headers.get("Proxy-Authorization"),
             }
         )
         return web.json_response(CONFIG)
@@ -362,8 +364,17 @@ def no_env_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest_asyncio.fixture
-async def env_proxy(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Proxy]:
+async def env_proxy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[_Proxy]:
+    """A proxy that HTTP_PROXY names, with no netrc credentials for it.
+
+    The proxy's credentials may come from the netrc file, and the developer's ~/.netrc could
+    have an entry for 127.0.0.1, or a default one.
+    """
     _clear_env_proxy(monkeypatch)
+    no_credentials = tmp_path / "empty-netrc"
+    no_credentials.write_text("")
+    no_credentials.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(no_credentials))
     proxy = _Proxy()
     await proxy.server.start_server()
     monkeypatch.setenv("HTTP_PROXY", str(proxy.server.make_url("")))
@@ -393,8 +404,38 @@ async def test_the_fetch_goes_through_the_environment_s_proxy(env_proxy: _Proxy)
             "host": "data-config.example.invalid",
             "path": "/config",
             "authorization": f"Bearer {token}",
+            "proxy-authorization": None,
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fetch_on")
+@pytest.mark.parametrize("proxy_credentials", ["url", "netrc"])
+async def test_the_environment_s_proxy_gets_its_own_credentials(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, env_proxy: _Proxy, *, proxy_credentials: str
+) -> None:
+    """From the proxy's URL, else from the netrc file's entry for the proxy's host.
+
+    Mutation: the proxy's credentials left out are a request without
+    Proxy-Authorization.
+    """
+    proxy = env_proxy.server.make_url("")
+    if proxy_credentials == "url":
+        proxy = proxy.with_user("proxy-user").with_password("proxy-password")
+    else:
+        netrc = tmp_path / "netrc"
+        netrc.write_text("machine 127.0.0.1 login proxy-user password proxy-password\n")
+        netrc.chmod(0o600)
+        monkeypatch.setenv("NETRC", str(netrc))
+    monkeypatch.setenv("HTTP_PROXY", str(proxy))
+    token = _token()
+    async with _opal("http://data-config.example.invalid/config") as opal:
+        response = await _get(opal, token)
+    assert response.status_code == 200
+    [sent] = env_proxy.requests
+    assert sent["authorization"] == f"Bearer {token}"
+    assert sent["proxy-authorization"] == encode_basic_auth("proxy-user", "proxy-password")
 
 
 @pytest.mark.asyncio

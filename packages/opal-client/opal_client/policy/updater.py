@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Self
 
 import pydantic
+from fastapi_websocket_pubsub import PubSubClient
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.callbacks.reporter import CallbacksReporter
 from opal_client.config import opal_client_config
@@ -14,11 +15,12 @@ from opal_client.policy_store.policy_store_client_factory import (
     DEFAULT_POLICY_STORE_GETTER,
 )
 from opal_client.pubsub_connection import (
-    OpalPubSubClient,
     PubSubConnectCallback,
     PubSubDisconnectCallback,
     pubsub_connect_kwargs,
     wait_before_reconnect_reload,
+    warn_of_a_message_too_big,
+    with_extra_callbacks,
 )
 from opal_client.update_retry import retry_may_help, run_to_end, store_may_recover
 from opal_common.async_utils import TasksPool
@@ -37,7 +39,6 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
     from types import TracebackType
 
-    from fastapi_websocket_pubsub import PubSubClient
     from fastapi_websocket_rpc.rpc_channel import RpcChannel
     from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
     from opal_client.utils import SslContextKwargs
@@ -91,7 +92,8 @@ class PolicyUpdater:
             callbacks_register (CallbacksRegister, optional): The callbacks the policy updates
                 are reported to. Defaults to an empty register.
             opal_client_id (str, optional): The client's id in the statistics the server keeps.
-            on_connect (list, optional): Extra on-connect callbacks.
+            on_connect (list, optional): Extra on-connect callbacks. After one that raises, the
+                updater connects again, once it has asked for the policy.
             on_disconnect (list, optional): Extra on-disconnect callbacks.
         """
         # defaults
@@ -249,7 +251,7 @@ class PolicyUpdater:
         logger.info("Connected to server")
         reconnected = self._has_connected
         self._has_connected = True
-        if reconnected and not await wait_before_reconnect_reload(self._stop_requested, channel):
+        if reconnected and not await wait_before_reconnect_reload(self._stop_requested):
             return
         await self.trigger_update_policy()
         if opal_common_config.STATISTICS_ENABLED:
@@ -266,17 +268,23 @@ class PolicyUpdater:
                 },
             )
 
-    async def _on_disconnect(self, _channel: RpcChannel) -> None:
+    async def _on_disconnect(self, channel: RpcChannel) -> None:
         """Pub/Sub on_disconnect callback."""
         # the client ends the connection itself when it stops
         level = "INFO" if self._stopping else "WARNING"
         logger.log(level, "Disconnected from server")
+        warn_of_a_message_too_big(channel)
 
     def reset(self) -> None:
         """Resets internal state so the updater can be started again after being stopped."""
         self._stopping = False
         self._has_connected = False
-        self._stop_requested.clear()
+        # New ones: they belong to the event loop they were awaited in, and the updater may be
+        # started in another one. An update can be queued while the updater is stopped.
+        self._stop_requested = asyncio.Event()
+        queued, self._policy_update_queue = self._policy_update_queue, asyncio.Queue()
+        while not queued.empty():
+            self._policy_update_queue.put_nowait(queued.get_nowait())
         self._tasks.restart()
 
     async def start(self) -> None:
@@ -344,15 +352,15 @@ class PolicyUpdater:
         from the server and update the policy store).
         """
         logger.info("Subscribing to topics: {topics}", topics=self._topics)
-        self._client = OpalPubSubClient(
+        self._client = PubSubClient(
             topics=self._topics,
             callback=self._update_policy_callback,
-            on_connect=[self._on_connect, *self._on_connect_callbacks],
+            on_connect=[with_extra_callbacks(self._on_connect, self._on_connect_callbacks)],
             on_disconnect=[self._on_disconnect, *self._on_disconnect_callbacks],
             additional_headers=self._extra_headers,
             keep_alive=opal_client_config.KEEP_ALIVE_INTERVAL,
             server_uri=self._server_url,
-            **pubsub_connect_kwargs(self._server_url),
+            **pubsub_connect_kwargs(),
             **self._ssl_context_kwargs,
         )
         async with self._client:

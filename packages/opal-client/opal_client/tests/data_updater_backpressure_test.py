@@ -13,12 +13,14 @@ is removed: peak concurrent writes then equals the burst size.
 
 It also checks that updates waiting for one path's lock are saved in the order
 they arrived, so the newest of them is the value the store keeps, that with
-one update slot, updates over a parent path and its children all finish, and
-that an update gives its slot back when its fetch or save fails or it is
-cancelled.
+one update slot, updates over a parent path and its children all finish, with
+the store as if they were saved in the order they arrived, that an update
+gives its slot back when its fetch or save fails or it is cancelled, and that the
+cap holds back no update for good after the updater starts in another event loop.
 """
 
 import asyncio
+from copy import deepcopy
 from typing import Any, override
 
 import pytest
@@ -28,18 +30,29 @@ from opal_client.policy_store.base_policy_store_client import (
     BasePolicyStoreClient,
     JsonableValue,
 )
+from opal_common.fetcher.conditional import CacheValidators
 from opal_common.fetcher.events import FetcherConfig
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
+from opal_common.tests.loop_clock import loop_turns
 
 DATA_TOPICS = ["policy_data"]
 
 
 class _SlowConcurrencyTrackingStore(BasePolicyStoreClient):
-    """A slow policy store that records the peak number of concurrent writes."""
+    """A slow policy store that records the peak number of concurrent writes.
 
-    def __init__(self, write_delay: float = 0.2) -> None:
+    A write lets every task that is ready run before it ends. With ``hold`` above 0, the writes
+    also wait for ``writes_may_end``, and ``holding`` is set once ``hold`` of them are under way
+    at once.
+    """
+
+    def __init__(self, hold: int = 0) -> None:
         super().__init__()
-        self._write_delay = write_delay
+        self._hold = hold
+        self.writes_may_end = asyncio.Event()
+        if not hold:
+            self.writes_may_end.set()
+        self.holding = asyncio.Event()
         self.writes = 0
         self.active = 0
         self.peak_active = 0
@@ -47,8 +60,11 @@ class _SlowConcurrencyTrackingStore(BasePolicyStoreClient):
     async def _slow_write(self) -> None:
         self.active += 1
         self.peak_active = max(self.peak_active, self.active)
+        if self.active == self._hold:
+            self.holding.set()
         try:
-            await asyncio.sleep(self._write_delay)
+            await self.writes_may_end.wait()
+            await loop_turns()
             self.writes += 1
         finally:
             self.active -= 1
@@ -124,6 +140,8 @@ class _InstantFetcher(DataFetcher):
         url: str | None,
         config: FetcherConfig | dict[str, Any] | None = None,
         data: JsonableValue | None = None,
+        *,
+        validators: CacheValidators | None = None,
     ) -> JsonableValue:
         assert url is not None
         return {"value": url}
@@ -148,7 +166,7 @@ async def test_concurrent_data_updates_are_bounded_by_cap() -> None:
     """
     cap = 3
     burst = 30
-    store = _SlowConcurrencyTrackingStore(write_delay=0.2)
+    store = _SlowConcurrencyTrackingStore(hold=cap)
     updater = _make_updater(store, cap=cap)
 
     for i in range(burst):
@@ -166,6 +184,11 @@ async def test_concurrent_data_updates_are_bounded_by_cap() -> None:
         update.id = f"u{i}"
         await updater.trigger_data_update(update)
 
+    # The first writes hold their slots: an update past the cap would start its write meanwhile.
+    async with asyncio.timeout(30):
+        await store.holding.wait()
+    await loop_turns()
+    store.writes_may_end.set()
     # Wait for the whole backlog to drain.
     await asyncio.wait_for(updater._tasks.shutdown(), timeout=30)
 
@@ -177,6 +200,25 @@ async def test_concurrent_data_updates_are_bounded_by_cap() -> None:
     assert burst > cap
 
 
+def test_updates_past_the_cap_are_applied_after_a_start_in_another_event_loop() -> None:
+    """As when the app of the client starts again, and each time updates wait for a slot."""
+    store = _SlowConcurrencyTrackingStore()
+    updater = _make_updater(store, cap=1)
+
+    async def apply_two() -> None:
+        for name in ("one", "two"):
+            await updater.trigger_data_update(_data_update(name, f"/{name}"))
+        await asyncio.wait_for(updater._tasks.shutdown(), timeout=30)
+
+    asyncio.run(apply_two())
+    assert store.writes == 2
+    updater.reset()
+    asyncio.run(apply_two())
+
+    assert store.writes == 4
+    assert store.peak_active == 1
+
+
 class _PathGatedStore(_SlowConcurrencyTrackingStore):
     """A policy store that holds every write to `held_path` until `release` is set.
 
@@ -184,7 +226,7 @@ class _PathGatedStore(_SlowConcurrencyTrackingStore):
     """
 
     def __init__(self, held_path: str) -> None:
-        super().__init__(write_delay=0)
+        super().__init__()
         self._held_path = held_path
         self.release = asyncio.Event()
         self.other_path_written = asyncio.Event()
@@ -232,7 +274,7 @@ async def test_updates_queued_on_one_path_do_not_hold_back_another_path() -> Non
     await updater.trigger_data_update(_data_update("other", "/other"))
 
     try:
-        await asyncio.wait_for(store.other_path_written.wait(), timeout=5)
+        await asyncio.wait_for(store.other_path_written.wait(), timeout=30)
     except TimeoutError:
         pytest.fail(f"the update to /other waited behind {cap + 2} updates queued on /shared")
     finally:
@@ -250,16 +292,20 @@ async def test_cap_of_zero_or_less_applies_a_burst_without_a_cap(cap: int) -> No
     Every update of a burst is written at once, and none waits for a slot that never comes.
     """
     burst = 12
-    store = _SlowConcurrencyTrackingStore(write_delay=0.2)
+    store = _SlowConcurrencyTrackingStore(hold=burst)
     updater = _make_updater(store, cap=cap)
 
     for i in range(burst):
         await updater.trigger_data_update(_data_update(f"u{i}", f"/p{i:02d}"))
 
     try:
-        await asyncio.wait_for(updater._tasks.shutdown(), timeout=5)
+        async with asyncio.timeout(30):
+            await store.holding.wait()
     except TimeoutError:
-        pytest.fail(f"a burst of {burst} updates did not finish with a cap of {cap}")
+        pytest.fail(f"the {burst} updates of a burst were not written at once with a cap of {cap}")
+    finally:
+        store.writes_may_end.set()
+    await asyncio.wait_for(updater._tasks.shutdown(), timeout=30)
 
     assert store.writes == burst
     assert store.peak_active == burst
@@ -272,7 +318,7 @@ class _FirstWriteGatedStore(_SlowConcurrencyTrackingStore):
     """
 
     def __init__(self) -> None:
-        super().__init__(write_delay=0)
+        super().__init__()
         self.release = asyncio.Event()
         self.first_write_started = asyncio.Event()
         self.saved: list[dict[str, Any]] = []
@@ -319,7 +365,7 @@ async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(
     updater = _make_updater(store, cap=cap)
 
     await updater.trigger_data_update(_data_update("slow", slow))
-    await asyncio.wait_for(store.first_write_started.wait(), timeout=5)
+    await asyncio.wait_for(store.first_write_started.wait(), timeout=30)
     await updater.trigger_data_update(_data_update("first", first))
     await _let_tasks_run()
     store.release.set()
@@ -335,13 +381,38 @@ async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(
     ]
 
 
+def _put(document: dict[str, Any], path: str, data: JsonableValue) -> None:
+    """Writes ``data`` at ``path`` of ``document``, with the parents it needs, as OPA does."""
+    *parents, name = [segment for segment in path.split("/") if segment]
+    for segment in parents:
+        document = document.setdefault(segment, {})
+    document[name] = deepcopy(data)
+
+
+class _DocumentStore(_SlowConcurrencyTrackingStore):
+    """A slow policy store that keeps the document it is written."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.document: dict[str, Any] = {}
+
+    @override
+    async def set_policy_data(
+        self, policy_data: JsonableValue, path: str = "", transaction_id: str | None = None
+    ) -> None:
+        await self._slow_write()
+        _put(self.document, path, policy_data)
+
+
 @pytest.mark.asyncio
 async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths() -> None:
     """With one update slot, updates over a parent path and its children all finish.
 
     With one update slot, updates whose entries write a parent path and its children, in
     different orders, all finish: each update holds one path at a time and takes the slot
-    after it, so waiting for a path in turn closes no cycle with the slot.
+    after it, so waiting for a path in turn closes no cycle with the slot. The store ends as
+    if every entry had been saved in the order its update came, though an entry of a later
+    update may have its turn first: an earlier entry that it replaces is not written.
     """
     path_orders = [
         ["/users", "/users/alice", "/groups"],
@@ -350,12 +421,15 @@ async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths() 
         ["/users/bob", "/groups", "/users/alice"],
     ]
     rounds = 5
-    store = _SlowConcurrencyTrackingStore(write_delay=0.005)
+    store = _DocumentStore()
     updater = _make_updater(store, cap=1)
+    expected: dict[str, Any] = {}
 
     for round_number in range(rounds):
         for index, dst_paths in enumerate(path_orders):
             update = _data_update(f"r{round_number}u{index}", *dst_paths)
+            for entry in update.entries:
+                _put(expected, entry.dst_path, {"value": entry.url})
             await updater.trigger_data_update(update)
 
     try:
@@ -363,7 +437,7 @@ async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths() 
     except TimeoutError:
         pytest.fail("updates over parent and child paths did not finish with a cap of 1")
 
-    assert store.writes == rounds * sum(len(paths) for paths in path_orders)
+    assert store.document == expected
     assert store.peak_active == 1
 
 
@@ -376,6 +450,8 @@ class _FailingFetcher(DataFetcher):
         url: str | None,
         config: FetcherConfig | dict[str, Any] | None = None,
         data: JsonableValue | None = None,
+        *,
+        validators: CacheValidators | None = None,
     ) -> JsonableValue:
         assert url is not None
         if url.endswith("/fail"):
@@ -387,14 +463,16 @@ class _FailingFetcher(DataFetcher):
 class _RecordingStore(_SlowConcurrencyTrackingStore):
     """A policy store that refuses every write to /bad.
 
-    It holds every write to /slow until `release` is set, and records the paths it saved.
+    It holds every write to /slow until `release` is set, and records the paths it saved
+    (`saved` is set once it saved one).
     """
 
     def __init__(self) -> None:
-        super().__init__(write_delay=0)
+        super().__init__()
         self.release = asyncio.Event()
         self.slow_write_started = asyncio.Event()
         self.saved_paths: list[str] = []
+        self.saved = asyncio.Event()
 
     @override
     async def set_policy_data(
@@ -407,6 +485,7 @@ class _RecordingStore(_SlowConcurrencyTrackingStore):
             self.slow_write_started.set()
             await self.release.wait()
         self.saved_paths.append(path)
+        self.saved.set()
 
 
 @pytest.mark.asyncio
@@ -424,9 +503,8 @@ async def test_a_failed_fetch_or_save_gives_its_slot_back() -> None:
         await updater.trigger_data_update(_data_update(name, f"/{name}"))
 
     try:
-        async with asyncio.timeout(5):
-            while not store.saved_paths:
-                await _let_tasks_run()
+        async with asyncio.timeout(30):
+            await store.saved.wait()
     except TimeoutError:
         pytest.fail("an update after a failed fetch and a failed save never ran")
     finally:
@@ -445,7 +523,7 @@ async def test_cancelled_updates_give_their_slot_back() -> None:
     updater = _make_updater(store, cap=1)
 
     holding = asyncio.create_task(updater._update_policy_data(_data_update("slow", "/slow")))
-    await asyncio.wait_for(store.slow_write_started.wait(), timeout=5)
+    await asyncio.wait_for(store.slow_write_started.wait(), timeout=30)
     waiting = asyncio.create_task(updater._update_policy_data(_data_update("gone", "/gone")))
     await _let_tasks_run()
     for task in (waiting, holding):
@@ -455,7 +533,7 @@ async def test_cancelled_updates_give_their_slot_back() -> None:
     await updater.trigger_data_update(_data_update("ok", "/ok"))
 
     try:
-        await asyncio.wait_for(updater._tasks.shutdown(), timeout=5)
+        await asyncio.wait_for(updater._tasks.shutdown(), timeout=30)
     except TimeoutError:
         pytest.fail("an update after cancelled ones never got the slot")
     assert store.saved_paths == ["/ok"]

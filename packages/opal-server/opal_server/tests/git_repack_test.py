@@ -605,8 +605,10 @@ def test_timeout_stops_git_and_removes_its_temp_packs(
         f"{child}\n"
         f'echo $! > "{state}/child.pid"\n' + tail,
     )
-    # SIGTERM alone ends the "term" group, long before an hour is over.
+    # SIGTERM alone ends the "term" group, long before an hour is over. The "kill" group
+    # ignores SIGTERM, so its grace, real time a real process waits out, always runs out.
     grace = 1.0 if ignores_term else _AN_HOUR
+    monkeypatch.setattr(git_fetcher, "time", TimeWith(ManualClock()))
     given = _past_its_deadline_once(monkeypatch, "repack", (state / "ready").exists)
 
     started = time.monotonic()
@@ -614,7 +616,7 @@ def test_timeout_stops_git_and_removes_its_temp_packs(
         _repack_clone(clone_path, timeout=_AN_HOUR, term_grace=grace)
     elapsed = time.monotonic() - started
 
-    assert _AN_HOUR - 60 < given[0] <= _AN_HOUR
+    assert given == [_AN_HOUR]
     leader = int((state / "leader.pid").read_text())
     child_pid = int((state / "child.pid").read_text())
     assert _wait_gone(leader), "git itself still running"
@@ -692,6 +694,7 @@ def test_a_stop_that_git_outlives_leaves_no_pipe_open(
 
     Mutation: leaving the pipe to the Popen keeps it open after the stop.
     """
+    # Real time a real process waits out; the member never ends by itself, so it always runs out.
     monkeypatch.setattr(git_fetcher, "_REPACK_KILL_WAIT_SECONDS", 0.3)
     started = tmp_path / "started"
     release = tmp_path / "release"
@@ -1389,13 +1392,17 @@ def test_repack_clone_refuses_to_run_unbounded(
     """Handed an unvalidated timeout, the primitive still applies the default.
 
     Handed an unvalidated timeout, the primitive still applies the default
-    (shrunk here so the test is quick) instead of waiting forever.
+    instead of waiting forever: git gets the default's wait, and is stopped at its end.
     """
     clone_path = _fake_clone(tmp_path)
-    _install_git_shim(tmp_path, monkeypatch, "exec /bin/sleep 30\n")
-    monkeypatch.setattr(git_fetcher, "_REPACK_DEFAULT_TIMEOUT_SECONDS", 0.3)
+    ready = tmp_path / "ready"
+    _install_git_shim(tmp_path, monkeypatch, f': > "{ready}"\nexec /bin/sleep 30\n')
+    monkeypatch.setattr(git_fetcher, "_REPACK_DEFAULT_TIMEOUT_SECONDS", _AN_HOUR)
+    monkeypatch.setattr(git_fetcher, "time", TimeWith(ManualClock()))
+    given = _past_its_deadline_once(monkeypatch, "repack", ready.exists)
     with pytest.raises(TimeoutError):
         _repack_clone(clone_path, timeout=bad, term_grace=2.0)
+    assert given == [_AN_HOUR]
 
 
 # --- wired into the sync: GitPolicyFetcher.fetch_and_notify_on_changes ---------
@@ -3769,14 +3776,36 @@ async def test_remove_clone_dir_exclusive_waits_for_a_running_repack(
     lock_source: it waits for the repack lock, bounded, and leaves the dir
     if a repack still holds it then.
     """
-    monkeypatch.setattr(git_fetcher, "_repack_timeout_seconds", lambda: 0.2)
-    monkeypatch.setattr(git_fetcher, "_REPACK_STOP_SECONDS", 0.2)
+    monkeypatch.setattr(git_fetcher, "_repack_timeout_seconds", lambda: _AN_HOUR)
+    clock = ManualClock()
+    monkeypatch.setattr(git_fetcher, "time", TimeWith(clock))
+    refused = asyncio.Event()
+    take_repack_lock = git_fetcher._take_repack_lock
+
+    def _take(path: Path) -> int | None:
+        fd = take_repack_lock(path)
+        if fd is None:
+            refused.set()
+        return fd
+
+    monkeypatch.setattr(git_fetcher, "_take_repack_lock", _take)
     clones = tmp_path / "git_sources"
     clone = clones / "src"
     (clone / ".git").mkdir(parents=True)
     held = _hold_lock(clones)
+    bound = _AN_HOUR + git_fetcher._REPACK_STOP_SECONDS
     try:
-        assert await git_fetcher.remove_clone_dir_exclusive(str(clone)) is False
+        removing = asyncio.ensure_future(git_fetcher.remove_clone_dir_exclusive(str(clone)))
+        async with asyncio.timeout(30):
+            await refused.wait()
+            assert not removing.done(), "it did not wait for the lock"
+            refused.clear()
+            clock.now += bound - 1
+            # its next look at the lock, a second short of its bound
+            await refused.wait()
+            assert not removing.done(), "it gave up before its bound"
+            clock.now += 1
+            assert await removing is False
         assert clone.exists()
     finally:
         os.close(held)
@@ -5056,6 +5085,7 @@ def test_a_config_step_stopped_at_its_share_of_the_timeout_leaves_no_config_lock
         refs_steps=True,
     )
 
+    monkeypatch.setattr(git_fetcher, "time", TimeWith(ManualClock()))
     given = _past_its_deadline_once(monkeypatch, "config", (state / "ready").exists)
     if refs_only:
         with pytest.raises(TimeoutError, match="timeout ran out during git config"):
@@ -5063,7 +5093,7 @@ def test_a_config_step_stopped_at_its_share_of_the_timeout_leaves_no_config_lock
     else:
         assert _repack_clone(clone_path, timeout=2 * _AN_HOUR, term_grace=0.5) is True
         assert _count_pack_files(clone_path) == 1
-    assert _AN_HOUR - 60 < given[0] <= _AN_HOUR
+    assert given == [_AN_HOUR]
     assert _ref_step_failures(emitted) == ["config"]
 
     assert "pack-refs" not in (state / "ran").read_text().split()
@@ -5248,6 +5278,7 @@ def test_pack_refs_stopped_at_its_share_of_the_timeout_leaves_a_usable_clone(
         refs_steps=True,
     )
 
+    monkeypatch.setattr(git_fetcher, "time", TimeWith(ManualClock()))
     given = _past_its_deadline_once(monkeypatch, "pack-refs", (state / "ready").exists)
     if refs_only:
         with pytest.raises(TimeoutError, match="timeout ran out during git pack-refs"):
@@ -5264,7 +5295,7 @@ def test_pack_refs_stopped_at_its_share_of_the_timeout_leaves_a_usable_clone(
             if r["level"].name == "WARNING" and f"{stopped} pack-refs" in r["message"]
         ]
 
-    assert _AN_HOUR - 60 < given[0] <= _AN_HOUR
+    assert given == [_AN_HOUR]
     assert not (clone_path / ".git" / "packed-refs.lock").exists()
     assert not ref_lock.exists()
     assert git_fetcher._repack_lock_fds == set()

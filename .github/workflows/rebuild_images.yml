@@ -49,7 +49,7 @@ env:
   DOCKER_BUILD_RECORD_UPLOAD: "false"
 
 jobs:
-  # The release to rebuild, its PyPI version, and whether its images are Wolfi.
+  # The release to rebuild (its tag is its PyPI version), and whether its images are Wolfi.
   resolve:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -57,7 +57,6 @@ jobs:
       contents: read  # the latest release
     outputs:
       tag: ${{ steps.release.outputs.tag }}
-      version: ${{ steps.release.outputs.version }}
       date: ${{ steps.release.outputs.date }}
       wolfi: ${{ steps.wolfi.outputs.wolfi }}
     steps:
@@ -68,9 +67,15 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           DRY_RUN: ${{ inputs.dry-run || false }}
         run: |
+          # The docker-hub environment, which publish runs in, accepts a run of a branch only from
+          # master: a run of another branch that would publish stops here, before anything is built.
+          if [ "$DRY_RUN" != true ] && [ "$GITHUB_REF" != refs/heads/master ]; then
+            echo "::error::only a run of master publishes, and this one is of $GITHUB_REF; run it with dry-run"
+            exit 1
+          fi
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           tag=${INPUT_TAG:-$latest}
-          if ! [[ $tag =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if ! [[ $tag =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::'$tag' is not a GA release tag; only GA releases are rebuilt"
             exit 1
           fi
@@ -80,7 +85,6 @@ jobs:
           fi
           {
             echo "tag=$tag"
-            echo "version=${tag#v}"
             echo "date=$(date -u +%Y%m%d)"
           } >>"$GITHUB_OUTPUT"
           echo "Rebuilding $tag (latest GA: $latest)"
@@ -266,7 +270,7 @@ jobs:
 
       - name: Check that each image still installs the release version
         env:
-          EXPECTED: ${{ needs.resolve.outputs.version }}
+          EXPECTED: ${{ needs.resolve.outputs.tag }}
         run: |
           for name in client client-standalone client-cedar server; do
             image=permitio/opal-$name:test

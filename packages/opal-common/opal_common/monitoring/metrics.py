@@ -54,10 +54,10 @@ def _format_tags(tags: dict[str, str] | None) -> list[str] | None:
     return [f"{k}:{v}" for k, v in tags.items()]
 
 
-def increment(metric: str, tags: dict[str, str] | None = None) -> None:
-    """Increments the counter ``metric``, when metrics are on."""
+def increment(metric: str, tags: dict[str, str] | None = None, value: int = 1) -> None:
+    """Increments the counter ``metric`` by ``value``, when metrics are on."""
     if _Switch.enabled:
-        datadog.statsd.increment(metric, tags=_format_tags(tags))
+        datadog.statsd.increment(metric, value=value, tags=_format_tags(tags))
 
 
 def decrement(metric: str, tags: dict[str, str] | None = None) -> None:

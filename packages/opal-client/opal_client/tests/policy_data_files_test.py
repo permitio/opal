@@ -33,13 +33,14 @@ from opal_client.policy_store.opa_client import OpaClient
 from opal_client.tests.fake_opa_data import FakeOpaData, FakeOpaPolicies
 from opal_client.utils import policy_store_json
 from opal_common.git_utils.bundle_maker import BundleMaker
+from opal_common.http_utils import UnexpectedStatusError
 from opal_common.schemas.policy import DataModule, DeletedFiles, PolicyBundle, RegoModule
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import RetryError, wait_none
 
 type _Documents = Mapping[str, object]
 
-STUCK = 10
+STUCK = 30
 AUTHOR = Actor("A developer", "developer@example.com")
 
 
@@ -125,7 +126,7 @@ async def opa_url(
     opa: FakeOpaData, policies: FakeOpaPolicies, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[str]:
     # the store's own attempts, whose wait is set when its module is imported
-    monkeypatch.setattr(OpaClient._store_data_files_at.retry, "wait", wait_none())
+    monkeypatch.setattr(OpaClient._write_data_files.retry, "wait", wait_none())
     # OPA takes bodies of up to 256 MiB by default
     app = web.Application(client_max_size=2**28)
     opa.add_routes(app)
@@ -945,25 +946,117 @@ async def test_a_file_added_over_a_commit_that_was_not_written_brings_all_of_it(
     assert client.copy() == opa.data
 
 
+async def _commit_whose_second_request_fails_once(
+    opa: FakeOpaData,
+    client: _Client,
+    files: _Documents,
+    *,
+    fault: Literal["down", "lost"],
+    updated_path: str,
+) -> None:
+    """Stores the files, with a data update that waits for their folder before a request fails."""
+    opa.writes.clear()
+    opa.faults = ["held", fault]
+    async with asyncio.timeout(STUCK), asyncio.TaskGroup() as tasks:
+        tasks.create_task(client.update(files))
+        await opa.holding.wait()
+        tasks.create_task(client.store.set_policy_data({"bob": 1}, path=updated_path))
+        await _until(lambda: len(client.store._data_lock._waiters) == 1)
+        opa.release.set()
+
+
 @pytest.mark.asyncio
-async def test_a_data_update_between_two_attempts_is_not_taken_for_the_files(
+async def test_a_data_update_is_written_after_the_last_attempt_to_write_the_files(
     opa: FakeOpaData, client: _Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(opa_client, "_CHANGES_PER_PATCH", 1)
     await client.load({"x/data.json": {"k": 1}})
     await client.store.set_policy_data({"bob": 1}, path="/x/users")
-    opa.faults = ["held", "down"]
-    async with asyncio.timeout(STUCK), asyncio.TaskGroup() as tasks:
-        tasks.create_task(client.update({"x/data.json": {"k": 1, "deep": {"a": 1}, "new": 1}}))
-        await opa.holding.wait()
-        tasks.create_task(client.store.set_policy_data("viewer", path="/x/deep/bob"))
-        await _until(lambda: len(client.store._data_lock._waiters) == 1)
-        opa.release.set()
+
+    await _commit_whose_second_request_fails_once(
+        opa,
+        client,
+        {"x/data.json": {"k": 1, "deep": {"a": 1}, "new": 1}},
+        fault="down",
+        updated_path="/x/deep/users",
+    )
+
+    assert opa.writes == [("PATCH", "")] * 4 + [("PUT", "/x/deep/users")]
+    users = {"users": {"bob": 1}}
+    assert opa.data == {"x": {"k": 1, "new": 1, "deep": {"a": 1, **users}, **users}}
 
     await client.update({"x/data.json": {"k": 1}})
-
-    assert opa.data == {"x": {"k": 1, "users": {"bob": 1}, "deep": {"bob": "viewer"}}}
+    assert opa.data == {"x": {"k": 1, "deep": users, **users}}
     assert client.copy() == opa.data
+
+
+@pytest.mark.asyncio
+async def test_a_data_update_after_a_lost_answer_is_in_opa_and_in_the_copy(
+    opa: FakeOpaData, client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Made before the next attempt, it is in the copy without the files' values next to it."""
+    monkeypatch.setattr(opa_client, "_CHANGES_PER_PATCH", 1)
+    await client.load({"x/data.json": {"k": 1, "users": 1}})
+    await client.store.set_policy_data({"bob": 1}, path="/x/live")
+
+    await _commit_whose_second_request_fails_once(
+        opa,
+        client,
+        {"x/data.json": {"k": 2, "users": {"u0": {"r": 2}, "u1": {"r": 2}}}},
+        fault="lost",
+        updated_path="/x/users/u1",
+    )
+
+    users = {"u0": {"r": 2}, "u1": {"bob": 1}}
+    assert opa.data == {"x": {"k": 2, "users": users, "live": {"bob": 1}}}
+    assert client.copy() == opa.data
+
+
+@pytest.mark.asyncio
+async def test_a_data_update_under_a_value_that_the_files_remove_is_not_erased(
+    opa: FakeOpaData, client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Made before the next attempt, it goes when that one removes the value again."""
+    monkeypatch.setattr(opa_client, "_CHANGES_PER_PATCH", 1)
+    await client.load({"x/data.json": {"a": 2, "b": 1, "d": 1}})
+    await client.store.set_policy_data({"bob": 1}, path="/x/live")
+
+    await _commit_whose_second_request_fails_once(
+        opa,
+        client,
+        {"x/data.json": {"b": 2, "d": 2}},
+        fault="down",
+        updated_path="/x/a/u0",
+    )
+
+    assert opa.data == {"x": {"b": 2, "d": 2, "a": {"u0": {"bob": 1}}, "live": {"bob": 1}}}
+    assert client.copy() == opa.data
+
+
+@pytest.mark.asyncio
+async def test_a_commit_that_is_cancelled_between_two_attempts_leaves_its_folder_free(
+    opa: FakeOpaData, client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Until then, a data update under the folder waits as well."""
+    waiting = asyncio.Event()
+
+    async def wait_for_good(_seconds: float) -> None:
+        waiting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(OpaClient._write_data_files.retry, "sleep", wait_for_good)
+    await client.load({"x/data.json": {"k": 1}})
+    opa.faults = ["down"]
+    async with asyncio.timeout(STUCK), asyncio.TaskGroup() as tasks:
+        commit = tasks.create_task(client.update({"x/data.json": {"k": 2}}))
+        await waiting.wait()
+        update = tasks.create_task(client.store.set_policy_data({"bob": 1}, path="/x/users"))
+        await _until(lambda: update.done() or len(client.store._data_lock._waiters) == 1)
+        assert not update.done()
+        commit.cancel()
+
+    assert commit.cancelled()
+    assert opa.data == {"x": {"k": 1, "users": {"bob": 1}}}
 
 
 @pytest.mark.asyncio
@@ -974,8 +1067,9 @@ async def test_a_commit_that_opa_refused_leaves_the_data_of_data_updates(
     opa.rules = {("x", "taken")}
     await client.load({"x/data.json": {"mode": "file"}})
     await client.store.set_policy_data("update", path="/x/mode")
-    with pytest.raises(RetryError):
+    with pytest.raises(UnexpectedStatusError) as refused:
         await client.update({"x/data.json": {"mode": "new", "taken": 2}})
+    assert refused.value.status == 400
 
     await client.update({"x/data.json": {"k": 1}})
 

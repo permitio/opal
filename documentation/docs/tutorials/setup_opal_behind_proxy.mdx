@@ -25,12 +25,11 @@ HTTP_PROXY=http://proxy.example.com:8080
 # HTTPS proxy for https:// URLs
 HTTPS_PROXY=http://proxy.example.com:8080
 
-# Proxy for all protocols (fallback if protocol-specific not set)
-ALL_PROXY=http://proxy.example.com:8080
-
 # Comma-separated list of hosts to bypass proxy
 NO_PROXY=localhost,127.0.0.1,::1
 ```
+
+Set both `HTTP_PROXY` and `HTTPS_PROXY`. `ALL_PROXY` does not replace them: OPAL's HTTP requests and its WebSocket connections to the server do not read it, and go out directly when it is the only one set. Only data fetches with [`OPAL_HTTP_FETCHER_PROVIDER_CLIENT`](/getting-started/configuration#opal_http_fetcher_provider_client)`=httpx` read it.
 
 ### Authentication
 
@@ -40,6 +39,10 @@ If your proxy requires authentication:
 HTTP_PROXY=http://username:password@proxy.example.com:8080
 HTTPS_PROXY=http://username:password@proxy.example.com:8080
 ```
+
+Without credentials in its URL, the proxy's credentials for OPAL's HTTP requests are taken from the entry for the proxy's host in `~/.netrc` (or the file `NETRC` names). OPAL sends them to the proxy only, in a `Proxy-Authorization` header: with each `http://` request, and with the `CONNECT` of each `https://` request. The client's WebSocket connections to the server, and data fetches with [`OPAL_HTTP_FETCHER_PROVIDER_CLIENT`](/getting-started/configuration#opal_http_fetcher_provider_client)`=httpx`, read no `~/.netrc`: they send the proxy only the credentials in its URL, so a proxy that requires credentials needs them there.
+
+A request that carries its own token, such as the client's requests to the server, takes no credentials from `~/.netrc` for the host it goes to, so an entry for that host, or a `default` entry, does not stop it.
 
 ## Important: Inline OPA/Cedar Configuration
 
@@ -84,7 +87,7 @@ The example demonstrates how to configure proxy environment variables for HTTP t
 | `HTTPS_PROXY` | Proxy for HTTPS requests | `http://proxy:3128` |
 | `WS_PROXY` | Proxy for WebSocket requests | `http://proxy:3128` |
 | `WSS_PROXY` | Proxy for WebSocket Secure requests | `http://proxy:3128` |
-| `ALL_PROXY` | Fallback proxy for all protocols | `http://proxy:3128` |
+| `ALL_PROXY` | Fallback proxy for data fetches with `OPAL_HTTP_FETCHER_PROVIDER_CLIENT=httpx`; nothing else reads it | `http://proxy:3128` |
 | `NO_PROXY` | Hosts to bypass proxy | `localhost,127.0.0.1,::1` |
 
 You should see the client establishing connections through the proxy to reach the OPAL Server.
@@ -97,11 +100,7 @@ You should see the client establishing connections through the proxy to reach th
 
 ### SOCKS Proxy
 
-For SOCKS5 proxy support:
-
-```bash
-ALL_PROXY=socks5://proxy.example.com:1080
-```
+OPAL Client does not support SOCKS proxies: a `socks5://` URL in one of these variables makes the connections that read it fail. Set `HTTP_PROXY` and `HTTPS_PROXY` to an HTTP proxy.
 
 ### Custom CA Certificates
 
@@ -132,7 +131,7 @@ For more advanced configurations, you can check the Proxy Configuration section 
 
 If experiencing timeouts, ensure:
 1. Proxy allows WebSocket connections (for OPAL real-time updates)
-2. Proxy timeout is set high enough for long-polling connections
+2. Proxy idle timeout is long enough for WebSocket connections: the client keeps its connections to the server open, and sends a WebSocket ping on each of them every 20 seconds, so a connection without updates is never quiet for longer. For a proxy that closes connections idle for less, raise its timeout, or set [`OPAL_KEEP_ALIVE_INTERVAL`](/getting-started/configuration#opal_keep_alive_interval) to fewer seconds than it, so that the client also sends keep-alive messages more often
 3. Network policies allow traffic between proxy and both networks
 
 ### Authentication Errors

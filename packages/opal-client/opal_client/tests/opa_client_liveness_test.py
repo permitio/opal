@@ -18,7 +18,6 @@ endpoint (matching `CedarRunner.health_check()`) and feeds `is_healthy()`.
 
 import asyncio
 import contextlib
-import time
 from collections.abc import AsyncGenerator
 
 import pytest
@@ -30,7 +29,14 @@ from opal_client.policy_store.opa_client import OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.keyless_start import free_port
+from opal_common.tests.loop_clock import LoopClock
 from opal_common.tests.redaction_fixtures import capture_logs
+
+# The probe's interval and timeout: they run out when a test moves the clock past them, never
+# because the machine was slow. aiohttp rounds a timeout of 5 seconds or more up to a whole
+# second, so a test moves the clock one second further.
+_AN_HOUR = 3600
+_PAST_AN_HOUR = _AN_HOUR + 1
 
 
 def _make_transaction(transaction_type: TransactionType, *, success: bool) -> StoreTransaction:
@@ -71,8 +77,8 @@ class _ToggleHealthServer:
     """Tiny aiohttp server that exposes one health path.
 
     The path is `/health` for OPA or `/v1/` for cedar-agent. The handler can
-    be flipped between healthy (200), broken (503) or hanging (sleeps long
-    enough to exceed the probe timeout) at runtime.
+    be flipped between healthy (200), broken (503) or hanging (no answer
+    until the server stops) at runtime. ``hung`` is set once a request hangs.
     """
 
     HEALTHY = "healthy"
@@ -81,6 +87,8 @@ class _ToggleHealthServer:
 
     def __init__(self, path: str) -> None:
         self.mode: str = self.HEALTHY
+        self.hung = asyncio.Event()
+        self._released = asyncio.Event()
         self._path = path
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
@@ -104,6 +112,7 @@ class _ToggleHealthServer:
         return f"http://127.0.0.1:{self.port}"
 
     async def stop(self) -> None:
+        self._released.set()  # the server waits for its hung requests to end
         if self._site is not None:
             await self._site.stop()
         if self._runner is not None:
@@ -114,9 +123,9 @@ class _ToggleHealthServer:
             return web.Response(status=200, text="ok")
         if self.mode == self.UNHEALTHY_5XX:
             return web.Response(status=503, text="down")
-        # UNHEALTHY_HANG: sleep longer than the configured probe timeout
-        # so the client side hits its own ClientTimeout.
-        await asyncio.sleep(60)
+        # UNHEALTHY_HANG: no answer, so the client side hits its own ClientTimeout.
+        self.hung.set()
+        await self._released.wait()
         return web.Response(status=200, text="ok")
 
 
@@ -144,20 +153,29 @@ async def _override_config(**overrides: object) -> AsyncGenerator[None]:
             setattr(opal_client_config, key, value)
 
 
-async def _wait_for_engine_reachable(
-    client: LivenessProbeMixin, *, expected: bool, seconds: float = 5.0
-) -> None:
-    """Poll until the client's engine reachability matches `expected`."""
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if client._get_engine_reachable() is expected:
-            return
-        await asyncio.sleep(0.05)
-    msg = (
-        f"engine_reachable did not become {expected} within {seconds}s "
-        f"(actual={client._get_engine_reachable()})"
-    )
-    raise AssertionError(msg)
+def _watch_samples(
+    monkeypatch: pytest.MonkeyPatch, client: LivenessProbeMixin
+) -> asyncio.Queue[bool]:
+    """Each reachability the probe sets, in order.
+
+    The probe sets it, logs, then waits an interval: a test that has taken a
+    sample from the queue runs on once the probe waits.
+    """
+    samples: asyncio.Queue[bool] = asyncio.Queue()
+    set_engine_reachable = client._set_engine_reachable
+
+    def record(*, value: bool) -> None:
+        set_engine_reachable(value=value)
+        samples.put_nowait(value)
+
+    monkeypatch.setattr(client, "_set_engine_reachable", record)
+    return samples
+
+
+async def _next_sample(samples: asyncio.Queue[bool]) -> bool:
+    """The next reachability the probe sets; its guard starts after the clock was moved."""
+    async with asyncio.timeout(30):
+        return await samples.get()
 
 
 def _make_client(
@@ -200,7 +218,7 @@ async def test_healthy_when_transactions_ok_and_engine_reachable() -> None:
         _override_config(
             POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
             POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
-            POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
+            POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=_AN_HOUR,
         ),
     ):
         client = _make_client(base_url)
@@ -223,14 +241,15 @@ async def test_unhealthy_when_transactions_failed_even_if_engine_reachable() -> 
         _override_config(
             POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
             POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
-            POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
+            POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=_AN_HOUR,
         ),
     ):
         client = _make_client(base_url)
         _record_failed_data_transaction(client)
         try:
             await client.start_liveness_probe()
-            await _wait_for_engine_reachable(client, expected=True)
+            # the first probe runs inside `start_liveness_probe`
+            assert client._get_engine_reachable() is True
             assert await client.is_healthy() is False
         finally:
             await client.stop_liveness_probe()
@@ -248,7 +267,7 @@ async def test_unhealthy_when_transactions_ok_but_engine_unreachable_5xx() -> No
         _override_config(
             POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
             POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
-            POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
+            POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=_AN_HOUR,
         ),
     ):
         client = _make_client(base_url)
@@ -256,48 +275,54 @@ async def test_unhealthy_when_transactions_ok_but_engine_unreachable_5xx() -> No
         server.mode = _ToggleHealthServer.UNHEALTHY_5XX
         try:
             await client.start_liveness_probe()
-            await _wait_for_engine_reachable(client, expected=False)
+            # the first probe runs inside `start_liveness_probe`
+            assert client._get_engine_reachable() is False
             assert await client.is_healthy() is False
         finally:
             await client.stop_liveness_probe()
 
 
-# Stopping the test server waits out the hung /health request's 60-second sleep.
-@pytest.mark.timeout(180)
 @pytest.mark.asyncio
-async def test_unhealthy_when_engine_hangs_then_recovers() -> None:
+async def test_unhealthy_when_engine_hangs_then_recovers(monkeypatch: pytest.MonkeyPatch) -> None:
     """Matrix cell (c) with hang + cell (d) recovery.
 
     The probe must trip to unhealthy when OPA stops responding within
     the configured timeout, then automatically recover when OPA returns.
     """
+    clock = LoopClock()
     async with (
         _toggle_server() as (server, base_url),
         _override_config(
             POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
-            POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
-            POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
+            POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=_AN_HOUR,
+            POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=_AN_HOUR,
         ),
     ):
         client = _make_client(base_url)
         _record_successful_transactions(client)
+        samples = _watch_samples(monkeypatch, client)
         try:
             await client.start_liveness_probe()
-            # Initially healthy.
-            await _wait_for_engine_reachable(client, expected=True)
+            # Initially healthy: the first probe, then the loop's, which then waits an interval.
+            assert [await _next_sample(samples), await _next_sample(samples)] == [True, True]
             assert await client.is_healthy() is True
 
-            # Simulate OPA hang.
+            # Simulate OPA hang: the next probe gets no answer until its timeout runs out.
             server.mode = _ToggleHealthServer.UNHEALTHY_HANG
             with capture_logs() as logs:
-                await _wait_for_engine_reachable(client, expected=False, seconds=10.0)
+                clock.advance(_PAST_AN_HOUR)
+                async with asyncio.timeout(30):
+                    await server.hung.wait()
+                clock.advance(_PAST_AN_HOUR)
+                assert await _next_sample(samples) is False
             assert await client.is_healthy() is False
             [lost] = [line for line in logs.text if "engine became unreachable" in line]
             assert "WARNING" in lost
 
             # OPA recovers.
             server.mode = _ToggleHealthServer.HEALTHY
-            await _wait_for_engine_reachable(client, expected=True, seconds=10.0)
+            clock.advance(_PAST_AN_HOUR)
+            assert await _next_sample(samples) is True
             assert await client.is_healthy() is True
         finally:
             await client.stop_liveness_probe()
@@ -316,7 +341,8 @@ async def test_unhealthy_when_engine_url_unreachable_connection_refused() -> Non
         _record_successful_transactions(client)
         try:
             await client.start_liveness_probe()
-            await _wait_for_engine_reachable(client, expected=False, seconds=5.0)
+            # the first probe runs inside `start_liveness_probe`
+            assert client._get_engine_reachable() is False
             assert await client.is_healthy() is False
         finally:
             await client.stop_liveness_probe()
@@ -399,7 +425,7 @@ async def test_probe_ignores_oauth_failures() -> None:
         async with _override_config(
             POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
             POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
-            POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
+            POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=_AN_HOUR,
         ):
             client = _make_client(
                 base_url,
@@ -411,36 +437,42 @@ async def test_probe_ignores_oauth_failures() -> None:
             _record_successful_transactions(client)
             try:
                 await client.start_liveness_probe()
-                await _wait_for_engine_reachable(client, expected=True, seconds=5.0)
+                # the first probe runs inside `start_liveness_probe`
+                assert client._get_engine_reachable() is True
                 assert await client.is_healthy() is True
             finally:
                 await client.stop_liveness_probe()
 
 
 @pytest.mark.asyncio
-async def test_recovery_after_cedar_returns() -> None:
+async def test_recovery_after_cedar_returns(monkeypatch: pytest.MonkeyPatch) -> None:
     """Cedar's probe on `/v1/`: reachable, then 503 trips it, then recovers."""
+    clock = LoopClock()
     async with (
         _toggle_server("/v1/") as (server, base_url),
         _override_config(
             POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
-            POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
-            POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
+            POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=_AN_HOUR,
+            POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=_AN_HOUR,
         ),
     ):
         client = _make_cedar_client(base_url)
         _record_successful_cedar_transactions(client)
+        samples = _watch_samples(monkeypatch, client)
         try:
             await client.start_liveness_probe()
-            await _wait_for_engine_reachable(client, expected=True)
+            # the first probe, then the loop's, which then waits an interval
+            assert [await _next_sample(samples), await _next_sample(samples)] == [True, True]
             assert await client.is_healthy() is True
 
             server.mode = _ToggleHealthServer.UNHEALTHY_5XX
-            await _wait_for_engine_reachable(client, expected=False, seconds=10.0)
+            clock.advance(_PAST_AN_HOUR)
+            assert await _next_sample(samples) is False
             assert await client.is_healthy() is False
 
             server.mode = _ToggleHealthServer.HEALTHY
-            await _wait_for_engine_reachable(client, expected=True, seconds=10.0)
+            clock.advance(_PAST_AN_HOUR)
+            assert await _next_sample(samples) is True
             assert await client.is_healthy() is True
         finally:
             await client.stop_liveness_probe()

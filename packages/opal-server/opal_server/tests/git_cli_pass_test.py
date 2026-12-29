@@ -14,6 +14,7 @@ Real git against local origins (see git_cli_test).
 """
 
 import asyncio
+import os
 import shutil
 import subprocess
 import time
@@ -635,7 +636,8 @@ async def test_a_pass_writes_a_scope_s_branch_only_once_it_has_moved(tmp_path: P
     )
     branches = clone / ".git" / "refs" / "heads" / "scopes"
     before = [_branch_file(clone, f"m{i}") for i in range(3)]
-    branches_before = branches.stat().st_mtime_ns
+    # Dated at the epoch: a lock file made in it from now on moves it, however soon.
+    os.utime(branches, ns=(0, 0))
 
     await svc.sync_scopes()
     unchanged = [_branch_file(clone, f"m{i}") for i in range(3)]
@@ -645,7 +647,7 @@ async def test_a_pass_writes_a_scope_s_branch_only_once_it_has_moved(tmp_path: P
     moved = [_branch_file(clone, f"m{i}") for i in range(3)]
 
     assert unchanged == before
-    assert branches_unchanged == branches_before
+    assert branches_unchanged == 0
     head = origin.head.commit.hexsha
     for (ino, mtime, content), (old_ino, old_mtime, _) in zip(moved, before, strict=False):
         assert content == head

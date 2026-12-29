@@ -41,7 +41,6 @@ from opal_common.schemas.policy_source import (
 from opal_common.schemas.scopes import Scope
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
-from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.scopes.readiness import (
     RequiredClonesLatch,
     required_clones,
@@ -53,6 +52,7 @@ from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.server import OpalServer
 from opal_server.tests.conftest import GitHttpServer, GitOrigin
+from opal_server.tests.health_endpoints_test import _Broadcaster
 from opal_server.tests.scope_fakes import NullPubSub
 from starlette.testclient import TestClient
 
@@ -329,12 +329,7 @@ def test_live_stays_200_while_readiness_waits_for_clones(
 
 def test_broadcaster_503_still_wins(probe: _Probe, required: _Required) -> None:
     required(_URL)
-    broadcaster = ReconnectingBroadcaster(
-        "memory://", notifier=probe.server.pubsub.notifier, channel="test"
-    )
-    broadcaster._listen_count = 1
-    broadcaster._subscription_task = None
-    probe.server.pubsub.broadcaster = broadcaster
+    probe.server.pubsub.broadcaster = cast("Any", _Broadcaster(is_healthy=False))
 
     response = probe()
     assert response.status_code == 503

@@ -164,8 +164,11 @@ prek run --all-files
 ### Taking an Urgent Security Fix
 
 uv resolves only releases that are at least 7 days old (`exclude-newer` in the root
-`pyproject.toml`). To take a security fix sooner, give its package a later limit there: a time
-just after the fix was uploaded to PyPI, so that no later release comes with it:
+`pyproject.toml`), and CI holds a pull request to the same: `.github/scripts/lock_age.py` fails it
+when a file it adds to `uv.lock`, of a new release or of one the lock already holds, was uploaded
+within the cooldown, however the lock was written. To take a security fix sooner, give its package
+a later limit there: a time just after the fix was uploaded to PyPI, so that no later release comes
+with it:
 ```toml
 [tool.uv]
 exclude-newer = "7 days"
@@ -259,7 +262,9 @@ The last step of each job that posts uses `curl` when the action did not start. 
 A release is a GitHub release that a maintainer publishes with a tag. The tag is the version:
 `0.8.0` for a final release, or a tag with a pre-release identifier such as `0.8.0-rc1`, which
 must be marked as a pre-release on GitHub. The tag and the release's pre-release flag must agree,
-or the workflow stops before it builds anything.
+or the workflow stops before it builds anything. A release tag starts with a digit: the workflow
+stops at any other tag, such as `v0.8.0`, and the environments that publish to Docker Hub and PyPI
+accept a run only from such a tag (and, for the weekly image rebuild, from `master`).
 
 The `on_release.yml` workflow then:
 1. Sets the version in each package's `pyproject.toml` (and in the `opal-common` pin of
@@ -270,15 +275,29 @@ The `on_release.yml` workflow then:
 3. Waits for a person from R&D or a maintainer to approve the release (the `release`
    environment). Nothing is published before that approval.
 4. Publishes the images to Docker Hub and the packages to PyPI, then verifies the published
-   digests, moves the images' `latest` tag when this is the latest final release, and attests the
-   images.
+   digests and the bytes of each package file PyPI serves, moves the images' `latest` tag when
+   this is the latest final release, and attests the images and the package files.
 
 When a job fails, use "Re-run failed jobs" within 14 days: it publishes the same builds. "Re-run
 all jobs" builds new ones, and stops at a version that is already published: release a new version
 instead.
 
 The workflow's dry run on a pull request builds and tests the same artifacts under a
-`0.0.0-dev<run number>` version, and publishes nothing.
+`0.0.0-dev<run number>` version, and publishes nothing. It starts for a change to any script of
+`.github/scripts`, among the other files the release reads.
+
+Before a release, move the pins that Dependabot does not, each to a release at least 7 days old:
+- the tools of `.github/binaries.lock` (gitleaks, OPA, prek, Trivy, TruffleHog and uv), which the
+  weekly security digest lists when a newer release can be taken: GitHub does not let Dependabot
+  change a file under `.github/` other than a workflow;
+- the Dockerfile frontend, the `# syntax=` line of `docker/Dockerfile` and of
+  `.github/rebuild/Dockerfile`, the same in both, which Dependabot does not read;
+- BuildKit, binfmt and the SBOM scanner of the image builds, by version and digest in
+  `on_release.yml`, `rebuild_images.yml`, `tests.yml` and `e2e-github.yml`;
+- the OPA image of `docker/Dockerfile` (`opa_tag` and `opa_digest`) and the Redis service image of
+  `tests.yml`, which follows `app-tests/docker-compose-redis.yml`.
+
+The workflow tests fail when two of these that must match do not.
 
 ---
 

@@ -13,7 +13,13 @@ import aiohttp
 import httpx
 import pytest
 from opal_client.data.fetcher import DataFetcher
-from opal_client.update_retry import retry_may_help, store_may_have_it, store_may_recover
+from opal_client.policy_store.opa_client import OAuthTokenError
+from opal_client.update_retry import (
+    is_patch_before_its_data,
+    retry_may_help,
+    store_may_have_it,
+    store_may_recover,
+)
 from opal_common.fetcher.fetch_targets import FetchTargetRefusedError
 from opal_common.fetcher.fetcher_register import NoMatchingFetchProviderError
 from opal_common.http_utils import (
@@ -140,8 +146,12 @@ def test_a_write_the_store_did_not_take_is_tried_again(error: Exception) -> None
 
 @pytest.mark.parametrize(
     "error",
-    [_unexpected_status(400), _unexpected_status(404), ValueError("not a list"), RuntimeError()],
-    ids=["400", "404", "ValueError", "RuntimeError"],
+    [
+        *(_unexpected_status(status) for status in (400, 401, 403, 404, 409, 413, 422)),
+        ValueError("not a list"),
+        RuntimeError(),
+    ],
+    ids=["400", "401", "403", "404", "409", "413", "422", "ValueError", "RuntimeError"],
 )
 def test_a_write_the_store_refused_is_not_tried_again(error: Exception) -> None:
     assert not store_may_recover(error)
@@ -172,3 +182,28 @@ def test_the_store_may_have_a_write_whose_answer_was_lost(
 ) -> None:
     assert store_may_have_it(error) is may_have_it
     assert store_may_have_it(_after_the_stores_attempts(error)) is may_have_it
+
+
+def _refused_oauth_token(status: int) -> OAuthTokenError:
+    """The OAuth server's answer, which is none of the policy store's."""
+    error = OAuthTokenError("gave no access token")
+    error.__cause__ = _unexpected_status(status)
+    return error
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (_unexpected_status(404), True),
+        (_unexpected_status(400), False),
+        (_unexpected_status(503), False),
+        (_refused_oauth_token(404), False),
+        (aiohttp.ClientConnectionError(), False),
+    ],
+    ids=["404", "400", "503", "404-of-the-oauth-server", "not-reached"],
+)
+def test_only_the_stores_404_says_that_it_lacks_what_a_patch_changes(
+    error: Exception, *, expected: bool
+) -> None:
+    assert is_patch_before_its_data(error) is expected
+    assert is_patch_before_its_data(_after_the_stores_attempts(error)) is expected

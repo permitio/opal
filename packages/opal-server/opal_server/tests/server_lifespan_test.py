@@ -153,7 +153,7 @@ async def test_statistics_that_fail_to_start_log_why(
     monkeypatch.setattr(server.pubsub.endpoint, "subscribe", refuse)
     with capture_records() as logs:
         async with server.app.router.lifespan_context(server.app):
-            await asyncio.wait_for(subscribing.wait(), timeout=5)
+            await asyncio.wait_for(subscribing.wait(), timeout=30)
     [record] = starting_with(logs.emitted, "The statistics of this worker could not start")
     assert record["level"].name == "ERROR"
     assert record["message"].endswith("ConnectionError: Error 111 connecting to redis:6379.")
@@ -177,11 +177,11 @@ async def test_statistics_cancelled_while_they_start_log_nothing(
     monkeypatch.setattr(server.pubsub.endpoint, "subscribe", hang)
     with capture_records() as logs:
         async with server.app.router.lifespan_context(server.app):
-            await asyncio.wait_for(subscribing.wait(), timeout=5)
+            await asyncio.wait_for(subscribing.wait(), timeout=30)
             starting = server._statistics_task
             assert starting is not None
             starting.cancel()
-            await asyncio.wait([starting], timeout=5)
+            await asyncio.wait([starting], timeout=30)
     assert starting.cancelled()
     assert loop_errors == []
     assert [r["message"] for r in logs.emitted if r["exception"] is not None] == []

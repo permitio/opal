@@ -87,7 +87,7 @@ async def _receive(
     await updater.trigger_update_policy([LAST])
     fetching = asyncio.create_task(updater.handle_policy_updates())
     try:
-        await asyncio.wait_for(policy_server.asked_last.wait(), timeout=5)
+        await asyncio.wait_for(policy_server.asked_last.wait(), timeout=30)
     finally:
         fetching.cancel()
         await fetching

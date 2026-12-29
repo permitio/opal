@@ -331,6 +331,14 @@ async def _process_(self, data: list[asyncpg.Record]) -> list[Row] | Row | dict[
 matters. For `fetch_key`, select a unique column in the query. A later row with the same
 key replaces the earlier row.
 
+A provider that subclasses `HttpFetchProvider` and changes the result of `super()._process_()`
+gets, for an entry with
+[`conditional_requests`](/getting-started/running-opal/run-opal-server/data-sources#skipping-unchanged-data-conditional-requests)
+on, a `ValidatedData` (the data in `.data`, with the response's validators), or a `NotModified`
+for a `304`, both from `opal_common.fetcher.conditional`. Change `ValidatedData.data` and return
+it wrapped again, and return a `NotModified` as it is. With the setting off (the default), the
+result is the data, as before.
+
 #### How OPAL calls the provider {#bonus-how-the-process-of-calling-your-fetch-provider-works}
 
 The [fetch worker][engine] enters the provider's async context, calls `fetch()` and passes

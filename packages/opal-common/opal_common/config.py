@@ -343,8 +343,9 @@ class OpalCommonConfig(Confi):
         description="The response body size, in bytes, counted after decompression, "
         "over which the HTTP fetch provider logs a WARNING with the data source's "
         "URL (credentials masked) and the size: a policy store can run out of memory "
-        "storing that much data. The response is still used. Other fetch providers "
-        "do not warn. 0 turns the warning off.",
+        "storing that much data. The response is still used. opal-client's "
+        "OPAL_DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES warns of an entry's data from any "
+        "fetch provider, with its dst_path. 0 turns the warning off.",
     )
 
 

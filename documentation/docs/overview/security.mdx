@@ -372,6 +372,52 @@ and each fetch to the sources it is meant for.
     --source-ref refs/heads/master
   ```
 
+### The packages
+
+- **Each sdist and wheel of opal-common, opal-client and opal-server on PyPI has a signed build
+  provenance attestation**, from 0.10.1 on. The release workflow signs it with its GitHub
+  Actions identity once it has downloaded every file back from PyPI and found the bytes it
+  built and tested, and GitHub keeps it with the repository. Verify a file with the
+  [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify):
+
+  ```shell
+  pip download opal-server==<version> --no-deps --dest dist
+  gh attestation verify dist/opal_server-<version>-py3-none-any.whl \
+    --repo permitio/opal \
+    --signer-workflow permitio/opal/.github/workflows/on_release.yml \
+    --source-ref refs/tags/<tag>
+  ```
+
+  `<version>` is the version on PyPI and `<tag>` the release's tag; they differ for a release
+  candidate, such as `0.10.1rc1` for the tag `0.10.1-rc.1`. The same command checks the sdist,
+  `opal_server-<version>.tar.gz`, from the project's "Download files" page on PyPI.
+
+  Without the GitHub CLI, fetch the attestation from GitHub's API and check it with
+  [cosign](https://docs.sigstore.dev/cosign/verifying/verify/):
+
+  ```shell
+  file=dist/opal_server-<version>-py3-none-any.whl
+  digest=$(sha256sum "$file" | cut -d' ' -f1)
+  identity=https://github.com/permitio/opal/.github/workflows/on_release.yml@refs/tags/<tag>
+  curl -s "https://api.github.com/repos/permitio/opal/attestations/sha256:$digest" \
+    | jq '.attestations[0].bundle' >opal_server.sigstore.json
+  cosign verify-blob-attestation --bundle opal_server.sigstore.json --type slsaprovenance1 \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --certificate-identity "$identity" "$file"
+  ```
+
+- **Each file also has the attestation PyPI keeps**, which trusted publishing makes when the
+  release workflow uploads it, from 0.10.0 on. Check it with
+  [pypi-attestations](https://docs.pypi.org/attestations/consuming-attestations/), given the
+  file's URL from the "Download files" page:
+
+  ```shell
+  pypi-attestations verify pypi --repository https://github.com/permitio/opal <file URL>
+  ```
+
+- **To install exactly the files that were checked**, pin them by hash, as `uv lock` and
+  `pip-compile --generate-hashes` do, and install with `pip install --require-hashes`.
+
 ### Post-quantum key exchange
 
 The images ship OpenSSL 3.5 or later, and the server image OpenSSH 10 or later; their build fails

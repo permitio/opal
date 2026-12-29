@@ -49,6 +49,7 @@ from opal_server.git_fetcher import HELD_COMMIT_SECONDS
 from opal_server.policy.bundles.api import PolicyPullAsker, router
 from opal_server.server import OpalServer
 from opal_server.tests.conftest import GitOrigin
+from opal_server.tests.git_clone import ManualClock, TimeWith
 from opal_server.tests.token_route_master_token_test import _signer
 from redis.exceptions import ConnectionError as RedisConnectionError
 from tenacity import stop_after_attempt
@@ -721,6 +722,8 @@ async def test_a_worker_asks_for_one_pull_per_retry_after(
     no other, and get the 503 all the same; once a client told to retry has
     had the time to, the next request asks again.
     """
+    clock = ManualClock()
+    monkeypatch.setattr(bundles_api, "time", TimeWith(clock))
     replica = await _behind(make_origin, tmp_path)
     watchers = _Watchers()
 
@@ -729,7 +732,7 @@ async def test_a_worker_asks_for_one_pull_per_retry_after(
         assert r.status_code == 503, r.text
     assert watchers.asked == 1
 
-    monkeypatch.setattr(bundles_api, "_RETRY_AFTER_SECONDS", 0)
+    clock.now += bundles_api._RETRY_AFTER_SECONDS
     assert _ask(replica.path, monkeypatch, watchers, base_hash=replica.h2).status_code == 503
     assert watchers.asked == 2
 
@@ -767,7 +770,8 @@ async def test_an_ask_that_does_not_end_holds_the_request_no_longer_than_retry_a
     timeout.
     """
     replica = await _behind(make_origin, tmp_path)
-    monkeypatch.setattr(bundles_api, "_RETRY_AFTER_SECONDS", 0.1)
+    # A Retry-After that has passed at once: the request ends only if it does not await the ask.
+    monkeypatch.setattr(bundles_api, "_RETRY_AFTER_SECONDS", 0)
     watchers = _Watchers()
     watchers.stuck = True
 
