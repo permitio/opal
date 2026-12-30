@@ -252,8 +252,9 @@ async def test_a_server_that_has_the_commit_does_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_commit_announced_while_redis_does_not_answer_is_fetched_once_it_does(
-    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("unreadable", ["store", "clone"])
+async def test_a_commit_announced_while_something_cannot_be_read_is_fetched_once_it_can(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch, unreadable: str
 ) -> None:
     """Nobody announces it again, and whoever asked for the refresh was told that all is well."""
     clock = LoopClock()
@@ -264,12 +265,15 @@ async def test_a_commit_announced_while_redis_does_not_answer_is_fetched_once_it
 
     with monkeypatch.context() as down:
 
-        async def get(_scope_id: str) -> Never:
-            msg = "Connection closed by server."
-            raise redis.exceptions.ConnectionError(msg)
+        async def fails(*_args: object) -> Never:
+            msg = "it cannot be read"
+            raise redis.exceptions.ConnectionError(msg) if unreadable == "store" else OSError(msg)
 
-        down.setattr(second.store, "get", get)
-        with pytest.raises(redis.exceptions.ConnectionError):
+        if unreadable == "store":
+            down.setattr(second.store, "get", fails)
+        else:
+            down.setattr(second.service, "_branch_state", fails)
+        with pytest.raises((redis.exceptions.ConnectionError, OSError), match="cannot be read"):
             await second.hears(first.clients.asked[0])
     assert second.clients.notices == []
 

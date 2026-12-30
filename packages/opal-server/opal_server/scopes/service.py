@@ -1234,8 +1234,8 @@ class ScopesService:
     async def catch_up(self, data: object) -> str | None:
         """Fetch a commit that another server announced, unless its branch has it here.
 
-        It is announced once. So when the store does not answer, the clone goes on the ``fetches``
-        list, and its branch is fetched once the store does.
+        It is announced once. So when the clone or the store can't be read, the clone goes on the
+        ``fetches`` list, and its branch is fetched once they can.
 
         Args:
             data: The announcement (see _announce). The commit is the branch's head on that server.
@@ -1255,10 +1255,10 @@ class ScopesService:
         source_id, branch, commit = announced.source_id, announced.branch, announced.hinted_hash
         if self._known_commits.is_last(source_id, branch, commit):
             return None
-        if (await self._branch_state(source_id, branch, commit)).has_commit:
-            self._known_commits.add(source_id, branch, commit)
-            return None
         try:
+            if (await self._branch_state(source_id, branch, commit)).has_commit:
+                self._known_commits.add(source_id, branch, commit)
+                return None
             scope = await self._stored_scope_on(source_id, [branch], or_else=announced.scope_id)
         except Exception:
             if branch in self.branches.on(source_id):
