@@ -396,17 +396,45 @@ def test_a_required_clone_that_cannot_be_made_does_not_keep_the_others_from_bein
     assert required_clones.missing(server.base_dir) == [server.clone("s1").name]
 
 
+@an_outage
+def test_a_scope_stored_on_head_does_not_keep_its_clone_from_being_served(
+    server: _Server, git: _Git, git_origin: GitOrigin, outage: Exception
+) -> None:
+    """Nor does the first pass take the clone away while the host is down.
+
+    PUT /scopes refuses the name now, and earlier releases stored it. Mutation: a look at the ref
+    itself, which names another ref and no commit, in either place takes the clone for damaged.
+    """
+    server.ran_before(
+        git_scope("s0", git_origin.url, "HEAD"), git_scope("s1", git_origin.url, "dev")
+    )
+    before = {scope_id: server.serves(scope_id) for scope_id in ("s0", "s1")}
+    git.down[git_origin.url] = outage
+
+    leader = server.starts()
+
+    assert git.clones == git.fetches == []
+
+    asyncio.run(leader.runs_pass())
+
+    assert git.clones == []
+    assert {scope_id: server.serves(scope_id) for scope_id in ("s0", "s1")} == before
+
+
+@pytest.mark.parametrize("branch", ["master", "HEAD"])
 @pytest.mark.parametrize("damage", [_gut, _leave_half_made], ids=["objects gone", "half made"])
 def test_a_damaged_clone_is_not_served_but_made_again(
     server: _Server,
     git: _Git,
     tmp_path: Path,
     make_origin: Callable[[Path], GitOrigin],
+    *,
     damage: Callable[[Path], None],
+    branch: str,
 ) -> None:
     """Counted as one it can serve, the clone waits for the first pass, and its scope with it."""
     kept, damaged = (make_origin(tmp_path / name) for name in ("kept", "damaged"))
-    server.ran_before(git_scope("s0", kept.url, "master"), git_scope("s1", damaged.url, "master"))
+    server.ran_before(git_scope("s0", kept.url, "master"), git_scope("s1", damaged.url, branch))
     head = server.serves("s1")
     damage(server.clone("s1"))
 

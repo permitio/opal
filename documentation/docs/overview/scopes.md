@@ -137,7 +137,10 @@ character, `*`, `?`, `[`, a backslash, `//`, `.lock`, or a leading or trailing
 `/` or `.` in it. A scope stored with a name that cannot be a ref (`x~1`)
 before this release gets 409 from `GET /scopes/<scope_id>/policy` at once,
 clone or no clone, and is read as a scope whose branch is missing until it is
-changed. A scope's branch is looked up by its exact name,
+changed. One stored with `HEAD` still gets the branch that was the remote's
+default when its clone was made, and each fetch for it asks for every branch of
+the repository: name the branch instead. A scope's branch is looked up by its
+exact name,
 `refs/remotes/origin/<branch>`, so a tag of the same name is never served in
 its place. A scope whose branch is not on the remote gets no policy
 (`GET /scopes/<scope_id>/policy` answers 409), and the server logs

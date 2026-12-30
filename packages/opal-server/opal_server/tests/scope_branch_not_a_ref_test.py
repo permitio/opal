@@ -265,6 +265,46 @@ async def test_scopes_on_a_branch_that_cannot_be_a_ref_report_it_missing(
     ]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_a_pass", [True, False], ids=["pass", "refresh"])
+async def test_a_stored_scope_on_head_follows_the_default_branch_in_the_clone_it_has(
+    tmp_path: Path, *, in_a_pass: bool
+) -> None:
+    """PUT refuses the name now; a scope stored with it is served the remote's default branch.
+
+    No scope is on that branch by its name, so only the fetch for this one can bring it.
+
+    Mutation: without the ref's resolve() in _get_valid_repo the clone is taken for damaged, and
+    made again by each sync. Asked for by the name HEAD in _requested_branches, the fetch brings
+    nothing, and the scope stays at the old commit.
+    """
+    origin = _origin(tmp_path / "origin")
+    scope = _scope("s-head", _working_tree(origin), "HEAD")
+    base_dir = tmp_path / "opal"
+    pubsub = _PubSub()
+    svc = _service(base_dir, _Scopes([scope]), pubsub)
+    await svc.sync_scopes()
+    kept = GitPolicyFetcher.repo_clone_path(base_dir, scope.policy) / "kept"
+    kept.touch()
+    _commit(origin, "policy/b.rego", "package b\n")
+    pubsub.published.clear()
+
+    with capture_records() as logs:
+        if in_a_pass:
+            await svc.sync_scopes()
+        else:
+            await svc.sync_scope(scope_id="s-head", force_fetch=True)
+
+    assert kept.exists()
+    assert _remote_tracking_head(base_dir, scope) == origin.head.commit.hexsha
+    assert GitPolicyFetcher(base_dir, "s-head", scope.policy).make_bundle().hash == (
+        origin.head.commit.hexsha
+    )
+    assert "s-head" in pubsub.notified_scopes()
+    asked = [r["message"] for r in logs.emitted if "Sync pass fetching" in r["message"]]
+    assert ["every branch (a scope is on HEAD)" in line for line in asked] == [True] * in_a_pass
+
+
 def _client(store: _Scopes, pubsub: _PubSub, base_dir: Path) -> TestClient:
     service = _service(base_dir, store, pubsub)
     app = FastAPI()

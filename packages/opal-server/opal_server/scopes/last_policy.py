@@ -205,7 +205,7 @@ def _scope_at_fault(clone: Path, on_branch: Mapping[str, Scope]) -> Scope | None
 def _head_can_be_read(repo: pygit2.Repository, branch: str) -> bool:
     """Whether the clone has the commit that ``branch`` names, or does not have the branch."""
     try:
-        ref = repo.lookup_reference(f"refs/remotes/origin/{branch}")
+        ref = repo.lookup_reference(f"refs/remotes/origin/{branch}").resolve()
     except KeyError, ValueError:
         # Not fetched yet, or no name of a branch: that is no damage.
         return True
