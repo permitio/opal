@@ -3,13 +3,18 @@
 OPA makes up a new instance id each time it starts. The fake OPA here answers ``GET /v1/config``
 with an id that the tests change, as a restart would. The watch is off by default
 (OPAL_POLICY_STORE_REHYDRATION_ENABLED), and only for an OPA that the client does not run.
+
+An OPA that is replaced while the client loads it is empty though the client saved everything, so
+/ready answers 200 only once OPA still has the id that it had when the load began.
 """
 
 import asyncio
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from unittest.mock import AsyncMock, Mock
 
+import aiohttp
+import httpx
 import pytest
 import pytest_asyncio
 from aiohttp import web
@@ -22,7 +27,7 @@ from opal_client.engine.runner import OpaRunner
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store import restart_watch
 from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
-from opal_client.policy_store.opa_client import OpaClient
+from opal_client.policy_store.opa_client import OAuthTokenError, OpaClient
 from opal_client.policy_store.restart_watch import OpaRestartWatch
 from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreTypes
 from opal_client.tests.fake_opa_data import FakeOpaData
@@ -456,6 +461,106 @@ async def test_a_token_that_the_oauth_server_does_not_give_gets_no_advice_about_
     assert "system.authz" not in failed
 
 
+@pytest.mark.asyncio
+async def test_an_opa_replaced_during_a_refill_is_confirmed_only_once_it_is_refilled(
+    fake_opa: _FakeOpa, sleeps: _Sleeps
+) -> None:
+    refills = _Refills()
+    refills.holds = True
+    watch = _watch(OpaClient(opa_server_url=fake_opa.url), refills, INTERVAL)
+    await watch.start()
+    try:
+        fake_opa.instance_id = "second-opa"
+        sleeps.end_next()
+        async with asyncio.timeout(STUCK):
+            await refills.started.wait()
+        fake_opa.instance_id = "third-opa"
+        assert not await watch.confirms_refill()
+
+        refills.holds = False
+        refills.release.set()
+        await sleeps.run(0)
+        assert refills.count == 1
+        assert not await watch.confirms_refill()
+
+        await sleeps.run(1)
+        assert refills.count == 2
+        assert await watch.confirms_refill()
+    finally:
+        await watch.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_refill_that_begins_while_the_id_is_read_is_not_confirmed_by_that_read() -> None:
+    """The read returns the new id, but it was made for what was loaded before the restart."""
+    loop = asyncio.get_running_loop()
+    at_start, for_ready, at_check, after_refill = (loop.create_future() for _ in range(4))
+    answers: list[asyncio.Future[str]] = [at_start, for_ready, at_check, after_refill]
+    asked = asyncio.Event()
+
+    async def read_instance_id() -> str:
+        answer = answers.pop(0)
+        asked.set()
+        return await answer
+
+    refills = _Refills()
+    refills.holds = True
+    watch = OpaRestartWatch(read_instance_id, refills, interval_seconds=NEVER)
+    at_start.set_result("first-opa")
+    await watch.start()
+    try:
+        async with asyncio.timeout(STUCK):
+            asked.clear()
+            confirms = asyncio.create_task(watch.confirms_refill())
+            await asked.wait()
+            at_check.set_result("second-opa")
+            check = asyncio.create_task(watch.check())
+            await refills.started.wait()
+
+            for_ready.set_result("second-opa")
+            assert not await confirms
+
+            refills.release.set()
+            await check
+            after_refill.set_result("second-opa")
+            assert await watch.confirms_refill()
+    finally:
+        await watch.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "confirms"),
+    [
+        pytest.param(TimeoutError(), False, id="no answer in time"),
+        pytest.param(aiohttp.ClientPayloadError(), False, id="an answer cut off"),
+        pytest.param(OAuthTokenError("status 403"), True, id="no token to ask OPA with"),
+    ],
+)
+async def test_only_a_read_that_opa_did_not_answer_leaves_a_refill_unconfirmed(
+    error: Exception, *, confirms: bool
+) -> None:
+    answers: list[str | Exception] = ["first-opa", error, "first-opa"]
+
+    async def read_instance_id() -> str:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    watch = OpaRestartWatch(read_instance_id, _Refills(), interval_seconds=NEVER)
+    await watch.start()
+    try:
+        assert await watch.confirms_refill() is confirms
+        assert await watch.confirms_refill()
+        assert await watch.confirms_refill()
+    finally:
+        await watch.stop()
+
+    # once confirmed, it reads no more
+    assert answers == (["first-opa"] if confirms else [])
+
+
 # The client's use of the watch
 
 
@@ -472,16 +577,51 @@ def _refill_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_REHYDRATION_ENABLED", True)
 
 
+async def _save_all(opa: OpaClient) -> None:
+    """Has the client's policy store as after a policy update and a data update."""
+    for kind in (TransactionType.policy, TransactionType.data):
+        await opa.log_transaction(
+            StoreTransaction(id="loaded", actions=["set"], transaction_type=kind, success=True)
+        )
+
+
+def _watching_client(
+    opa: OpaClient, load_policy: Callable[..., Awaitable[None]] | None = None
+) -> tuple[OpalClient, OpaRestartWatch]:
+    """A client that watches ``opa``, and its watch. A refill runs ``load_policy``."""
+    client = OpalClient(
+        policy_store=opa,
+        policy_updater=Mock(
+            spec=PolicyUpdater, trigger_update_policy=AsyncMock(side_effect=load_policy)
+        ),
+        data_updater=Mock(
+            spec=DataUpdater,
+            get_base_policy_data=AsyncMock(),
+            callbacks_reporter=Mock(),
+            data_sources_loaded=True,
+        ),
+    )
+    watch = client._restart_watch
+    assert watch is not None
+    return client, watch
+
+
+async def _status(client: OpalClient, path: str) -> int:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=client.app), base_url="http://opal-client"
+    ) as api:
+        return (await api.get(path)).status_code
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("opa_outside")
 async def test_by_default_the_client_never_reads_the_instance_id(fake_opa: _FakeOpa) -> None:
-    client = OpalClient(
-        policy_store=OpaClient(opa_server_url=fake_opa.url),
-        policy_updater=False,
-        data_updater=False,
-    )
+    opa = OpaClient(opa_server_url=fake_opa.url)
+    client = OpalClient(policy_store=opa, policy_updater=False, data_updater=False)
 
     await client.launch_policy_store_dependent_tasks()
+    await _save_all(opa)
+    assert await _status(client, "/ready") == 200
     await client.stop_client_background_tasks()
 
     assert fake_opa.reads == 0
@@ -531,12 +671,7 @@ async def test_a_restart_of_opa_refills_it_through_the_updaters(
         spec=DataUpdater, get_base_policy_data=AsyncMock(), callbacks_reporter=Mock()
     )
     client = OpalClient(policy_store=opa, policy_updater=policy_updater, data_updater=data_updater)
-    for kind in (TransactionType.policy, TransactionType.data):
-        opa._transaction_state.process_transaction(
-            StoreTransaction(
-                id="loaded", actions=["set_policies"], transaction_type=kind, success=True
-            )
-        )
+    await _save_all(opa)
     assert await opa.is_ready()
     watch = client._restart_watch
     assert watch is not None
@@ -558,6 +693,175 @@ async def test_a_restart_of_opa_refills_it_through_the_updaters(
     data_updater.get_base_policy_data.assert_awaited_once_with(
         data_fetch_reason="policy store rehydration"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("opa_outside")
+@pytest.mark.parametrize("waits_for_all", [False, True], ids=["one source", "all sources"])
+async def test_ready_answers_503_while_an_opa_replaced_during_its_refill_is_empty(
+    fake_opa: _FakeOpa, monkeypatch: pytest.MonkeyPatch, *, waits_for_all: bool
+) -> None:
+    """The client saved everything, but into the OPA before: its own state says that it is ready."""
+    _refill_on(monkeypatch)
+    monkeypatch.setattr(opal_client_config, "READY_WAITS_FOR_ALL_DATA_SOURCES", waits_for_all)
+    opa = OpaClient(opa_server_url=fake_opa.url)
+    replaced_by = ["third-opa"]
+
+    async def load_policy(**_: object) -> None:
+        await _save_all(opa)
+        if replaced_by:
+            fake_opa.instance_id = replaced_by.pop()
+
+    client, watch = _watching_client(opa, load_policy)
+    await watch.start()
+    try:
+        await _save_all(opa)
+        assert await _status(client, "/ready") == 200
+
+        fake_opa.instance_id = "second-opa"
+        await watch.check()
+        assert await opa.is_ready()
+        assert await _status(client, "/ready") == 503
+        assert await _status(client, "/healthy") == 200
+
+        await watch.check()
+        assert await _status(client, "/ready") == 200
+    finally:
+        await watch.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("opa_outside")
+async def test_ready_answers_503_while_an_opa_replaced_during_the_first_load_is_empty(
+    fake_opa: _FakeOpa, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _refill_on(monkeypatch)
+    opa = OpaClient(opa_server_url=fake_opa.url)
+
+    async def load_policy(**_: object) -> None:
+        await _save_all(opa)
+
+    client, watch = _watching_client(opa, load_policy)
+    await watch.start()
+    try:
+        fake_opa.instance_id = "second-opa"
+        await _save_all(opa)
+        assert await _status(client, "/ready") == 503
+
+        await watch.check()
+        assert await _status(client, "/ready") == 200
+    finally:
+        await watch.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("opa_outside")
+async def test_ready_reads_the_id_once_for_each_load(
+    fake_opa: _FakeOpa, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read at each /ready would turn it to 503 whenever a busy OPA does not answer in time."""
+    _refill_on(monkeypatch)
+    opa = OpaClient(opa_server_url=fake_opa.url)
+
+    async def load_policy(**_: object) -> None:
+        await _save_all(opa)
+
+    client, watch = _watching_client(opa, load_policy)
+    await watch.start()
+    try:
+        assert await _status(client, "/ready") == 503
+        assert fake_opa.reads == 1  # the one at the start: nothing is loaded yet
+
+        await _save_all(opa)
+        assert [await _status(client, "/ready") for _ in range(3)] == [200, 200, 200]
+        assert fake_opa.reads == 2
+
+        fake_opa.instance_id = "second-opa"
+        await watch.check()
+        assert fake_opa.reads == 3
+        assert [await _status(client, "/ready") for _ in range(3)] == [200, 200, 200]
+        assert fake_opa.reads == 4
+    finally:
+        await watch.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("opa_outside")
+@pytest.mark.parametrize("status", [401, 403, 404, 500, None])
+async def test_an_opa_that_answers_without_its_id_does_not_keep_ready_at_503(
+    fake_opa: _FakeOpa, monkeypatch: pytest.MonkeyPatch, status: int | None
+) -> None:
+    """The policy that was loaded can forbid the read: /ready would answer 503 for good."""
+    _refill_on(monkeypatch)
+    opa = OpaClient(opa_server_url=fake_opa.url)
+    client, watch = _watching_client(opa)
+    await watch.start()
+    try:
+        await _save_all(opa)
+        if status is None:
+            fake_opa.without_id = True
+        else:
+            fake_opa.status = status
+        with capture_logs() as logs:
+            assert [await _status(client, "/ready") for _ in range(3)] == [200, 200, 200]
+            await watch.check()
+        assert fake_opa.reads == 3  # at the start, for the first /ready, and at the check
+        assert sum("Could not read OPA's instance id" in line for line in logs.text) == 1
+
+        # a restart is noticed as before, once the id can be read
+        fake_opa.without_id = False
+        fake_opa.status = 200
+        fake_opa.instance_id = "second-opa"
+        await watch.check()
+        assert await _status(client, "/ready") == 503
+    finally:
+        await watch.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("opa_outside")
+@pytest.mark.parametrize("proxy_status", [None, 502, 503, 504])
+async def test_ready_answers_503_until_opa_answers_with_the_id_it_had(
+    fake_opa: _FakeOpa, monkeypatch: pytest.MonkeyPatch, proxy_status: int | None
+) -> None:
+    """OPA refuses the connection, or a proxy in front of it answers that OPA does not."""
+    _refill_on(monkeypatch)
+    opa = OpaClient(opa_server_url=fake_opa.url)
+    client, watch = _watching_client(opa)
+    await watch.start()
+    try:
+        await _save_all(opa)
+        if proxy_status is None:
+            await fake_opa.stop()
+        else:
+            fake_opa.status = proxy_status
+        assert [await _status(client, "/ready") for _ in range(2)] == [503, 503]
+
+        if proxy_status is None:
+            await fake_opa.start()
+        fake_opa.status = 200
+        assert await _status(client, "/ready") == 200
+    finally:
+        await watch.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("opa_outside")
+async def test_ready_does_not_wait_for_an_id_that_was_never_read(
+    fake_opa: _FakeOpa, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _refill_on(monkeypatch)
+    opa = OpaClient(opa_server_url=fake_opa.url)
+    client, watch = _watching_client(opa)
+    fake_opa.status = 401
+    await watch.start()
+    try:
+        await _save_all(opa)
+        assert await _status(client, "/ready") == 200
+    finally:
+        await watch.stop()
+
+    assert fake_opa.reads == 1
 
 
 @pytest.mark.asyncio

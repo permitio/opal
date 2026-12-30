@@ -529,7 +529,17 @@ class OpalClient:
         return self._backup_loaded or await self.policy_store.is_ready()
 
     async def _answers_ready(self) -> bool:
-        """What /ready answers.
+        """What /ready answers: whether all it waits for is in the policy engine.
+
+        An OPA that the client watches for restarts may have been replaced, and be empty, since
+        the client saved it all, so it has to confirm that it is still the same one.
+        """
+        if not await self._has_saved_what_ready_waits_for():
+            return False
+        return self._restart_watch is None or await self._restart_watch.confirms_refill()
+
+    async def _has_saved_what_ready_waits_for(self) -> bool:
+        """Whether the policy and the data were saved, or the backup was loaded.
 
         With READY_WAITS_FOR_ALL_DATA_SOURCES on, the data is ready once
         the data updater saved every entry of its data sources
@@ -621,7 +631,8 @@ class OpalClient:
         async def ready() -> JSONResponse:
             """Returns 200 if the policy store is ready to serve requests.
 
-            An inline engine that restarted is not, until its policy and data are loaded again.
+            An engine that restarted is not, until its policy and data are loaded again: an
+            inline one, or an OPA that the client watches for restarts.
             """
             if await self._answers_ready():
                 return JSONResponse(status_code=status.HTTP_200_OK, content={"status": "ok"})

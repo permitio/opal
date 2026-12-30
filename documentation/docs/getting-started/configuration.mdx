@@ -1814,6 +1814,13 @@ is stored, and the data sources configuration is loaded again. `/ready` answers 
 policy and the data are in OPA again. While refills run, further restarts lead to one more refill,
 not one each.
 
+An OPA that is replaced while the client loads it is empty again. So, since 0.10.2, once the policy
+and the data are saved, `/ready` answers 200 only after OPA answered with the id it had when that
+load began. It answers 503 while OPA has another id, until the refill that the next read brings is
+done, and while OPA does not answer. An OPA that refuses the read, or answers without an id, does
+not keep `/ready` at 503. Once OPA answered, `/ready` does not ask it again before the next refill:
+a later restart turns `/ready` to 503 when the client next reads the id.
+
 - The request carries the credentials of `OPAL_POLICY_STORE_AUTH_TYPE`. With OPA's
   [authorization policy](https://www.openpolicyagent.org/docs/security#authentication-and-authorization)
   on, `system.authz` must allow `GET /v1/config` (`input.method == "GET"` and

@@ -615,6 +615,7 @@ opal_client.policy_store.restart_watch module
 opal_client.policy_store.restart_watch:OpaRestartWatch class ()
 opal_client.policy_store.restart_watch:OpaRestartWatch.__init__ function (read_instance_id, refill, *, interval_seconds)
 opal_client.policy_store.restart_watch:OpaRestartWatch.check async function ()
+opal_client.policy_store.restart_watch:OpaRestartWatch.confirms_refill async function ()
 opal_client.policy_store.restart_watch:OpaRestartWatch.start async function ()
 opal_client.policy_store.restart_watch:OpaRestartWatch.stop async function ()
 opal_client.policy_store.schemas module
