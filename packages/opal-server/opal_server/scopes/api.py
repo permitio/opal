@@ -2430,22 +2430,22 @@ def _data_reached_no_client(scope_id: str) -> HTTPException:
     )
 
 
-def _backend_unavailable(scope_id: str, request: str, error: Exception) -> HTTPException:
-    """The answer of a request that failed because Redis or the broadcaster did not answer.
+def _redis_unavailable(scope_id: str, request: str, error: Exception) -> HTTPException:
+    """The answer of a request that failed because Redis did not answer, or not as it should.
 
-    They may have done what they were asked, so it does not say that nothing changed.
+    It may have done what it was asked, so the answer does not say that nothing changed. A
+    broadcaster that is away fails no request: what is published is held for it.
     """
     logger.warning(
-        "Redis or the broadcaster did not answer for the {request} of scope {scope_id}, "
-        "returning 503: {err}",
+        "Redis is unavailable for the {request} of scope {scope_id}, returning 503: {err}",
         request=request,
         scope_id=scope_id,
         err=describe_error(error),
     )
     return HTTPException(
         status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail=f"The {request} of scope {scope_id} could not be completed: Redis or the "
-        "broadcaster did not answer. Please send the request again",
+        detail=f"The {request} of scope {scope_id} could not be completed: Redis is "
+        "unavailable. Please send the request again",
         headers={"Retry-After": _RETRY_AFTER_CLONE_UNAVAILABLE},
     )
 
@@ -3134,7 +3134,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             # Deleting a missing scope was always a silent no-op (204); keep it.
             pass
         except (RedisError, OSError) as e:
-            raise _backend_unavailable(scope_id, "delete", e) from e
+            raise _redis_unavailable(scope_id, "delete", e) from e
 
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -3185,7 +3185,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}"
             ) from e
         except (RedisError, OSError) as e:
-            raise _backend_unavailable(scope_id, "refresh", e) from e
+            raise _redis_unavailable(scope_id, "refresh", e) from e
 
     @router.post("/refresh", status_code=status.HTTP_200_OK, response_model=None)
     async def sync_all_scopes(claims: Annotated[JWTClaims, Depends(authenticator)]) -> Response:

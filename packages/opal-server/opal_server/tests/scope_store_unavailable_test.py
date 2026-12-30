@@ -1,18 +1,20 @@
-"""DELETE /scopes/{id} and POST /scopes/{id}/refresh while Redis or the broker is away.
+"""DELETE /scopes/{id} and POST /scopes/{id}/refresh while Redis or the broadcaster is away.
 
-Both can be sent again, and the 503 with Retry-After says so. A 500 looked like a fault of the
-server, and logged a traceback for each request of an outage.
+Without Redis both can be sent again, and the 503 with Retry-After says so. A 500 looked like a
+fault of the server, and logged a traceback for each request of an outage. Without the broadcaster
+both work: the other servers are told once it is back.
 """
 
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Never, override
+from typing import Never, cast, override
 
+import httpx
 import pytest
-from fastapi_websocket_pubsub import Topic, TopicList
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
+from opal_server.tests.data_update_frozen_test import _serving
 from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.repoint_purge_test import (
     FakePubSubEndpoint,
@@ -20,6 +22,8 @@ from opal_server.tests.repoint_purge_test import (
     _client,
 )
 from opal_server.tests.scope_fakes import git_scope
+from opal_server.tests.scope_policy_clone_wait_test import until
+from opal_server.tests.shared_backbone import SharedBackbone
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 FAULTS = [RedisConnectionError("gone"), TimeoutError("slow")]
@@ -50,13 +54,6 @@ class _DeletesWithoutAnswer(FakeScopeRepository):
         await super().delete(scope_id)
         msg = "connection dropped after the delete"
         raise RedisConnectionError(msg)
-
-
-class _BrokerGone(FakePubSubEndpoint):
-    @override
-    async def publish(self, topics: TopicList | Topic, data: object = None) -> Never:
-        msg = "the broker is gone"
-        raise ConnectionError(msg)
 
 
 @pytest.mark.parametrize("fault", FAULTS)
@@ -92,13 +89,32 @@ def test_a_delete_whose_answer_was_lost_is_a_503_and_still_frees_the_clones(tmp_
     assert [topics for topics, _ in pubsub.published] == [[opal_server_config.SCOPES_PURGE_CHANNEL]]
 
 
-def test_a_refresh_that_reached_no_server_is_a_503(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_without_the_broadcaster_both_work_and_other_servers_are_told_after(
+    tmp_path: Path,
+) -> None:
+    topics = [opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, opal_server_config.SCOPES_PURGE_CHANNEL]
     repo = FakeScopeRepository([git_scope("s1", "https://git/repo.git")])
+    shared = SharedBackbone()
+    async with (
+        _serving(freeze=True, backbone="held", shared=shared) as other,
+        _serving(freeze=True, backbone="lost", exempt=topics, shared=shared) as server,
+    ):
+        for topic in topics:
+            await other.subscribe(topic)
+        app = _client(repo, cast(FakePubSubEndpoint, server.endpoint), tmp_path).app
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://opal"
+        ) as http:
+            refreshed = await http.post("/scopes/s1/refresh")
+            deleted = await http.delete("/scopes/s1")
+        assert (refreshed.status_code, deleted.status_code) == (200, 204)
+        assert other.received == []
 
-    resp = _client(repo, _BrokerGone(), tmp_path).post("/scopes/s1/refresh")
+        server.links.restore()
+        await until(lambda: len(other.received) == 2)
 
-    assert resp.status_code == 503
-    assert resp.headers["retry-after"] == "5"
+    assert [message["scope_id"] for message in other.received] == ["s1", "s1"]
 
 
 def test_a_missing_scope_is_answered_as_before(tmp_path: Path) -> None:

@@ -232,8 +232,8 @@ Fetches and git:
   scope's branch once Redis answers, and tells the clients. After a `PUT` that moved the scope or
   changed its filters, it tells them to fetch the whole policy.
 - **`DELETE /scopes/<scope_id>` and `POST /scopes/<scope_id>/refresh` answer 503 with
-  `Retry-After: 5` while Redis or the broadcaster doesn't answer.** It was a 500. Send the request
-  again: a delete that was done already is a 204.
+  `Retry-After: 5` while Redis doesn't answer.** It was a 500. Send the request again: a delete that
+  was done already is a 204.
 - **Refreshes with a `hinted_hash` share one fetch after a failed one**, as other refreshes do. While
   the git host was down, each of them fetched for itself, one after the other, and each failure made
   the source's failure backoff longer.
