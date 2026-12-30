@@ -19,16 +19,20 @@ Entities you should be aware of:
 
 ### How to generate self-signed certificates
 
+Use OpenSSL 3 for these commands. The `openssl` that comes with macOS is LibreSSL: it leaves out
+certificate extensions that OPAL needs.
+
 1. Generate a private key for the "private" CA
 
 ```
 openssl genrsa -des3 -out ca-private-key.key 2048
 ```
 
-2. Generate a public key / certificate for the "private" CA
+2. Generate a public key / certificate for the "private" CA. OPAL refuses a CA certificate without the
+   `keyUsage` extension, which OpenSSL does not add by itself.
 
 ```
-openssl req -x509 -new -nodes -key ca-private-key.key -sha256 -days 365 -out ca-public.crt
+openssl req -x509 -new -nodes -key ca-private-key.key -sha256 -days 365 -addext keyUsage=critical,keyCertSign,cRLSign -out ca-public.crt
 ```
 
 3. Generate a private key for the "localserver" service
