@@ -25,6 +25,9 @@ _FAILURES_THAT_END_A_RUN = 8
 # How many due scopes next_clone hands to their clones before the event loop gets a turn.
 _HANDED_OVER_AT_ONCE = 1000
 
+# A due scope in one of its clone's heaps: its order there, its place, and its id.
+type _Due = tuple[tuple[int, ...], int, str]
+
 
 def retry_delay(failures: int) -> float:
     """Seconds to wait before the try that follows ``failures`` failed ones, at least one."""
@@ -36,7 +39,7 @@ class _Owed:
     """One scope on the list."""
 
     source_id: str
-    # Of a clone's due scopes the lowest rank is tried first.
+    # Of a clone's due scopes the lowest rank is tried first (but see OwedScopes.next_on).
     rank: int = 0
     # Grows each time the scope is owed again: see OwedScopes.number.
     number: int = 0
@@ -50,8 +53,9 @@ class _Owed:
 class _Clone:
     """The scopes of one clone that are due, and the run that tries them."""
 
-    # A heap of (rank, place, scope id).
-    due: list[tuple[int, int, str]] = field(default_factory=list)
+    # Two heaps of the same scopes, in the order of their rank, and of their failures and rank.
+    by_rank: list[_Due] = field(default_factory=list)
+    by_failures: list[_Due] = field(default_factory=list)
     running: bool = False
     failures_in_a_row: int = 0
     # Runs in a row that ended because nobody could be told.
@@ -171,16 +175,25 @@ class OwedScopes:
                 continue
 
     def next_on(self, source_id: str) -> str | None:
-        """The next due scope of a clone's run, or None when the run is to end."""
+        """The next due scope of a clone's run, or None when the run is to end.
+
+        After a run that told nobody, those that failed the fewest times come first until one is
+        told. In the order of their rank the same few could take every run's tries, each failing
+        for a reason of its own, and the others would never have a turn.
+        """
         clone = self._clones[source_id]
         if clone.failures_in_a_row >= _FAILURES_THAT_END_A_RUN:
             return None
-        while clone.due:
-            _, place, scope_id = heapq.heappop(clone.due)
+        due = clone.by_failures if clone.pauses else clone.by_rank
+        while due:
+            _, place, scope_id = heapq.heappop(due)
             owed = self._scopes.get(scope_id)
             if owed is not None and owed.place == place:
                 owed.place = None
                 return scope_id
+        # What the other heap still has are places left behind.
+        clone.by_rank.clear()
+        clone.by_failures.clear()
         return None
 
     def tried(self, scope_id: str, source_id: str) -> bool:
@@ -251,8 +264,9 @@ class OwedScopes:
     def _hand_over(self, scope_id: str, owed: _Owed) -> None:
         """Give a scope, which is due, to its clone."""
         owed.place = next(self._numbers)
-        due = self._clones.setdefault(owed.source_id, _Clone()).due
-        heapq.heappush(due, (owed.rank, owed.place, scope_id))
+        clone = self._clones.setdefault(owed.source_id, _Clone())
+        heapq.heappush(clone.by_rank, ((owed.rank,), owed.place, scope_id))
+        heapq.heappush(clone.by_failures, ((owed.failures, owed.rank), owed.place, scope_id))
         self._note_due(owed.source_id)
 
     def _resume(self, source_id: str) -> None:
@@ -264,7 +278,7 @@ class OwedScopes:
         clone = self._clones[source_id]
         if clone.running or source_id in self._paused:
             return
-        if clone.due:
+        if clone.by_rank:
             self._runnable[source_id] = None
             self._changed.set()
         else:

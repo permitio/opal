@@ -152,6 +152,29 @@ async def test_a_clone_none_of_whose_scopes_can_be_told_is_left_alone_for_a_whil
 
 
 @pytest.mark.asyncio
+async def test_scopes_that_always_fail_do_not_take_every_try_from_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """They have the lowest rank, and are due again whenever the clone is."""
+    monkeypatch.setattr(owed_module, "_FAILURES_THAT_END_A_RUN", 3)
+    clock = _StoppedClock()
+    owed = OwedScopes()
+    failing = ["own-1", "own-2", "own-3"]
+    for scope_id in failing:
+        owed.owe(scope_id, CLONE, rank=1)
+    for scope_id in ("many-1", "many-2"):
+        owed.owe(scope_id, CLONE, rank=2)
+    assert await _tried(await _started(owed, told=False)) == failing
+
+    clock.advance(RETRY_PACE[0])
+    assert await owed.next_clone() == CLONE
+    assert owed.next_on(CLONE) == "many-1"
+    owed.told("many-1", CLONE, owed.number("many-1"))
+    owed.tried("many-1", CLONE)
+    assert owed.next_on(CLONE) == "own-1", "the lowest rank comes first again once one was told"
+
+
+@pytest.mark.asyncio
 async def test_a_clone_left_alone_is_tried_at_once_when_one_of_its_scopes_was_told(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
