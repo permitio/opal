@@ -47,6 +47,10 @@ _state = filter_changes._state
 # A repository of the tests that fetch nothing.
 _URL = "https://git.example.test/policy.git"
 _WARNING = f"Scope {SCOPE_ID} was moved to another repository or branch"
+# How long a request is held for a fetch, in seconds.
+_HELD = scopes_api._MOVED_SCOPE_WAIT_SECONDS
+# The same in the tests that fetch: long enough that only a fetch that never ends outlasts it.
+_GUARD = 50.0
 
 
 class _AskedPubSub(PubSub):
@@ -199,6 +203,19 @@ def _short_polls(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(scopes_api, "_FRESH_FETCH_POLL_SECONDS", 0.02)
 
 
+@pytest.fixture(autouse=True)
+def _no_fetch_is_too_slow(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fetches are real, and a slow machine must not make a request give up on one."""
+    monkeypatch.setattr(scopes_api, "_MOVED_SCOPE_WAIT_SECONDS", _GUARD)
+    monkeypatch.setattr(scopes_api, "_AHEAD_WAIT_SECONDS", _GUARD)
+
+
+@pytest.fixture
+def _held_as_long_as_ever(_no_fetch_is_too_slow: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """For a test of how long a request is held, on the idle clock and with no fetch."""
+    monkeypatch.setattr(scopes_api, "_MOVED_SCOPE_WAIT_SECONDS", _HELD)
+
+
 @pytest.fixture
 def server(tmp_path: Path) -> _Server:
     return _Server(tmp_path / "base")
@@ -216,7 +233,7 @@ def now(monkeypatch: pytest.MonkeyPatch) -> float:
 # --- a server that has the branch as it was -----------------------------------------
 
 
-@pytest.mark.parametrize("setting", [0.0, 0.05, 10.0])
+@pytest.mark.parametrize("setting", [0.0, 0.05, _GUARD])
 @pytest.mark.parametrize("holds", [None, "shared", "old"])
 @pytest.mark.asyncio
 async def test_a_scope_back_on_its_own_branch_is_served_the_branch_as_it_is_now(
@@ -244,7 +261,7 @@ async def test_a_scope_back_on_its_own_branch_is_served_the_branch_as_it_is_now(
             "scope_id": SCOPE_ID,
             "force_fetch": True,
             "honor_backoff": True,
-            "fresh_within": 10.0,
+            "fresh_within": _GUARD,
         }
     ]
 
@@ -364,7 +381,7 @@ async def test_the_fetch_that_the_put_asked_for_ends_the_wait(
 
 
 @pytest.mark.parametrize(
-    ("setting", "takes_it"), [(0.0, True), (0.05, True), (10.0, False)], ids=["0", "0.05", "10"]
+    ("setting", "takes_it"), [(0.0, True), (0.05, True), (_GUARD, False)], ids=["0", "0.05", "long"]
 )
 @pytest.mark.asyncio
 async def test_a_client_with_no_policy_takes_the_fetch_the_put_asked_for_unless_the_setting_is_long(
@@ -378,7 +395,7 @@ async def test_a_client_with_no_policy_takes_the_fetch_the_put_asked_for_unless_
     """That fetch runs when the client asks. The client's own runs only if it is still held after.
 
     Fails at 0.05 when a short setting makes the client wait for its own fetch, longer than at 0;
-    and at 10 when it no longer waits for it, as a client of a scope that did not move does.
+    and at a long one when it no longer waits for it, as a client of a scope that did not move does.
     """
     heads = await _left_its_own_branch(server, git_origin)
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", setting)
@@ -471,7 +488,7 @@ async def test_when_the_fetch_fails_the_old_commit_is_served_and_a_warning_names
 
 
 @pytest.mark.parametrize("before_the_move", [3, 30])
-@pytest.mark.parametrize("setting", [0.0, 10.0])
+@pytest.mark.parametrize("setting", [0.0, _GUARD])
 @pytest.mark.asyncio
 async def test_a_fetch_that_failed_before_the_move_answers_no_request_after_it(
     server: _Server,
@@ -485,8 +502,9 @@ async def test_a_fetch_that_failed_before_the_move_answers_no_request_after_it(
     """Git is up again: the client gets the branch as it is now.
 
     Fails when a failure counts from the minute before the move on, as a fetch that succeeded does,
-    or for the seconds before the request alone: the old commit is served, and nobody asks. At 10
-    that is a client with no policy, which waits for a scope that did not move as well.
+    or for the seconds before the request alone: the old commit is served, and nobody asks. With
+    the long setting that is a client with no policy, which waits for a scope that did not move as
+    well.
     """
     heads = await _left_its_own_branch(server, git_origin)
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", setting)
@@ -595,6 +613,7 @@ async def test_while_the_source_is_in_its_backoff_the_wait_ends_at_once(
     assert "(failed)" in warned["message"]
 
 
+@pytest.mark.usefixtures("_held_as_long_as_ever")
 @pytest.mark.parametrize(("setting", "held"), [(0.0, 10.0), (3.0, 10.0), (20.0, 20.0)])
 @pytest.mark.asyncio
 async def test_a_fetch_that_does_not_end_is_waited_for_ten_seconds_or_as_long_as_the_setting_says(
@@ -648,9 +667,10 @@ async def test_a_scope_put_on_a_branch_the_clone_lacks_is_held_for_its_fetch(
 
     assert response.status_code == 200, response.text
     assert response.json()["hash"] == new
-    assert [data["fresh_within"] for data in server.asks()] == [10.0]
+    assert [data["fresh_within"] for data in server.asks()] == [_GUARD]
 
 
+@pytest.mark.usefixtures("_held_as_long_as_ever")
 @pytest.mark.parametrize(("setting", "held"), [(0.0, 10.0), (3.0, 10.0), (20.0, 20.0)])
 @pytest.mark.asyncio
 async def test_a_scope_whose_new_branch_does_not_come_in_time_is_refused_for_now(
