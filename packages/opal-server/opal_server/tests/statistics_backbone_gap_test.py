@@ -9,9 +9,11 @@ sends the records of its own clients again.
 
 It forgets no record for that. In an outage of the whole backbone each worker's
 broadcaster holds what the worker publishes and sends it afterwards, so no
-worker missed anything, and no list may get short. The price is that a client
-that left another worker during a gap that only this worker had stays listed
-here until that worker goes, as in 0.10.0.
+worker missed anything, and no list may get short. A client that left another
+worker during a gap that only this worker had goes from the list because that
+worker sends the removals of its channels that left lately again, before the
+records: those that left within two keepalive timeouts before it was asked, and
+at most the latest ``_LEFT_KEPT``.
 """
 
 import asyncio
@@ -41,6 +43,7 @@ from opal_server.tests.statistics_worker_gone_test import (
     STATE_SYNC,
     TIMEOUT_S,
     _Backbone,
+    _Clock,
     _fleet,
     _Member,
     _member,
@@ -48,18 +51,24 @@ from opal_server.tests.statistics_worker_gone_test import (
     _records_sent_again,
     _started,
     _StatisticsOf0100,
+    clock,
     quick_statistics,
 )
 from opal_server.tests.statistics_worker_start_test import (
     JITTER_S,
+    PAUSE_S,
+    REMOVE_CLIENT,
     REST_S,
     WAKEUP,
+    _asked_by,
     _Gap,
+    _sending_ended,
+    _with_clients,
     long_waits,
 )
 
 # The fixtures the tests here use too, from the modules that define them.
-__all__ = ["long_waits", "quick_statistics"]
+__all__ = ["clock", "long_waits", "quick_statistics"]
 
 
 class _Link(_Connection):
@@ -116,9 +125,10 @@ class _Links:
 async def test_a_worker_lists_the_clients_that_connected_during_its_own_gap() -> None:
     """On the library broadcaster. Only this worker loses the backbone, for a moment.
 
-    kit-leaves stays listed until its worker goes: a known limit, which the docs name.
+    kit-leaves, which left the other worker meanwhile, goes from its list.
 
-    Mutation: without the others asked after the gap, it never listed kit-comes.
+    Mutation: without the others asked after the gap, it never listed kit-comes;
+    without the removals sent again, it listed kit-leaves until its worker went.
     """
     backbone = SharedBackbone()
     links = _Links(backbone)
@@ -138,8 +148,7 @@ async def test_a_worker_lists_the_clients_that_connected_during_its_own_gap() ->
         assert set(cut_off.listed()) == {"kit-own", "kit-stays", "kit-leaves"}
 
         links.restore()
-        await until(lambda: "kit-comes" in cut_off.listed())
-        assert cut_off.listed() == now | {"kit-leaves": 1}
+        await until(lambda: cut_off.listed() == now)
         assert other.listed() == now
 
         await other.stats.stop()
@@ -151,6 +160,162 @@ async def test_a_worker_lists_the_clients_that_connected_during_its_own_gap() ->
 async def _leaves(worker: _Member, client: str) -> None:
     [record] = worker.stats.state.clients[client]
     await worker.stats.remove_client(record.rpc_id, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_a_worker_drops_the_last_client_of_another_that_left_during_its_own_gap() -> None:
+    """On the library broadcaster. The other worker has no record to send again.
+
+    Mutation: with a worker without clients sending nothing, the worker with
+    the gap listed kit-leaves until the other went.
+    """
+    backbone = SharedBackbone()
+    links = _Links(backbone)
+    async with _fleet(backbone, _member(backbone, links), _member(backbone)) as (cut_off, other):
+        cut_off.broadcaster.on_reconnect(cut_off.stats.sync_after_gap)
+        await cut_off.connect("kit-own")
+        await other.connect("kit-leaves")
+        await until(lambda: len(cut_off.listed()) == len(other.listed()) == 2)
+
+        links.cut()
+        await until(lambda: cut_off.broadcaster.in_gap)
+        await _leaves(other, "kit-leaves")
+        await loop_turns()  # its removal goes out while the link is cut
+        assert set(cut_off.listed()) == {"kit-own", "kit-leaves"}
+
+        links.restore()
+        await until(lambda: cut_off.listed() == {"kit-own": 1})
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+@pytest.mark.parametrize(
+    ("seconds", "sent"),
+    [(2 * TIMEOUT_S - 1, True), (2 * TIMEOUT_S, False)],
+    ids=["lately", "long-ago"],
+)
+async def test_a_removal_is_sent_again_for_two_keepalive_timeouts(
+    clock: type[_Clock], seconds: float, *, sent: bool
+) -> None:
+    """A worker that heard nothing for that long dropped this one, and its records, already.
+
+    Mutation: without the time looked at, the old removal was sent again.
+    """
+    stats, endpoint, [left] = await _with_clients(1)
+    await stats.remove_client(left.rpc_id, [])
+    clock.seconds += seconds
+
+    await _asked_by(stats, "new")
+    assert (stats._resend_task is not None) == sent
+    await _records_sent_again(stats)
+
+    assert endpoint.published == [([REMOVE_CLIENT], left.rpc_id)] * (2 if sent else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("long_waits")
+@pytest.mark.parametrize("gap", [False, True], ids=["while-it-waits", "after-a-gap-of-its-own"])
+async def test_a_removal_that_is_due_is_not_forgotten_before_it_is_sent(
+    monkeypatch: pytest.MonkeyPatch, clock: type[_Clock], *, gap: bool
+) -> None:
+    """The worker was asked in time, and sends only once its wait, or its own gap, is over.
+
+    It is asked once more before that, when the removals are old.
+
+    Mutation: with the old removals forgotten all the same, or with those a gap
+    kept back no longer due, none was sent.
+    """
+    monkeypatch.setattr(opal_server_config, "STATISTICS_SERVER_KEEPALIVE_TIMEOUT", TIMEOUT_S)
+    loop_clock = LoopClock()
+    stats, endpoint, records = await _with_clients(2)
+    broadcaster = _Gap()
+    endpoint.broadcaster = cast(EventBroadcaster, broadcaster)
+    for record in records:
+        await stats.remove_client(record.rpc_id, [])
+    await loop_turns()
+    removals = [([REMOVE_CLIENT], record.rpc_id) for record in records]
+    assert endpoint.published == removals
+    endpoint.published.clear()
+
+    await _asked_by(stats, "new")
+    await loop_turns()
+    if gap:
+        loop_clock.advance(JITTER_S)
+        await until(lambda: len(endpoint.published) == 1)
+        broadcaster.in_gap = True
+        loop_clock.advance(PAUSE_S)
+        await _sending_ended(stats)
+        assert endpoint.published == removals[:1]
+        endpoint.published.clear()
+        broadcaster.in_gap = False
+    clock.seconds += 3 * TIMEOUT_S
+    await _asked_by(stats, "newer")
+    await loop_turns()
+    loop_clock.advance(REST_S if gap else JITTER_S)
+    await until(lambda: len(endpoint.published) == 1)
+    loop_clock.advance(PAUSE_S)
+    await _records_sent_again(stats)
+
+    assert endpoint.published == removals
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_only_the_latest_channels_that_left_are_remembered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As when thousands of clients leave at once.
+
+    Mutation: without the limit, all three removals were sent again.
+    """
+    monkeypatch.setattr(statistics, "_LEFT_KEPT", 2)
+    stats, endpoint, records = await _with_clients(3)
+    for record in records:
+        await stats.remove_client(record.rpc_id, [])
+    await loop_turns()
+    endpoint.published.clear()
+
+    await _asked_by(stats, "new")
+    await _records_sent_again(stats)
+
+    assert endpoint.published == [([REMOVE_CLIENT], record.rpc_id) for record in records[1:]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_a_worker_sends_no_removal_of_another_workers_channel_again() -> None:
+    """Each worker sends those of its own, so that each goes out once and not once a worker.
+
+    Mutation: remembering each channel that left, it sent the other's too.
+    """
+    stats, endpoint, own, other = await _with_a_client_of_each()
+    await stats._sync_remove_client(ADDED, other.rpc_id)
+
+    await _asked_by(stats, "new")
+    await _records_sent_again(stats)
+
+    assert endpoint.published == [([ADD_CLIENT], own.model_dump())]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_a_channel_that_reported_again_is_not_removed_again() -> None:
+    """As when its client unsubscribed from a topic, which removes the record, and reported again.
+
+    Mutation: sending each removal again, the others lost the client's record
+    until its new one came.
+    """
+    stats, endpoint, [record] = await _with_clients(1)
+    await stats.remove_client(record.rpc_id, [])
+    await stats._add_client(ADDED, record.model_dump())
+    await loop_turns()
+    endpoint.published.clear()
+
+    await _asked_by(stats, "new")
+    await _records_sent_again(stats)
+
+    assert endpoint.published == [([ADD_CLIENT], record.model_dump())]
 
 
 @pytest.mark.asyncio
@@ -337,7 +502,8 @@ async def test_beside_a_worker_of_0_10_0_every_client_is_listed_once_after_a_gap
 async def test_the_table_a_worker_of_0_10_0_answers_with_after_a_gap_is_not_taken() -> None:
     """It still lists kit-gone, which left another worker while it had a gap itself.
 
-    No worker had a client when this one started, so none answered it then.
+    No worker had a client when this one started, so none answered it then. The
+    other worker no longer sends kit-gone's removal again.
 
     Mutation: with a table still taken after the gap, this worker listed
     kit-gone, until the other worker went.
@@ -357,6 +523,7 @@ async def test_the_table_a_worker_of_0_10_0_answers_with_after_a_gap_is_not_take
         await backbone.settled()
         worker.endpoint.deaf = earlier.endpoint.deaf = False
         assert earlier.listed() == {"kit-stays": 1, "kit-gone": 1}
+        other.stats._left_recently.clear()  # as once it left long ago
 
         await worker.stats.sync_after_gap()
         await backbone.settled()

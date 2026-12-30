@@ -192,8 +192,8 @@ def held_bytes(stats: ChannelStats) -> int:
 MIN_TIME_TO_WAIT = 0.001
 MAX_TIME_TO_WAIT = 5
 SLEEP_TIME_FOR_BROADCASTER_READER_TO_START = 2
-# The longest pause between two records of its clients that a worker sends again
-# (OpalStatistics._send_records_again): about 100 records a second from each worker.
+# The longest pause between two records of its clients, or two removals, that a worker sends
+# again (OpalStatistics._send_records_again): about 100 messages a second from each worker.
 _RESEND_INTERVAL_SECONDS = 0.02
 # The least time from when a worker starts to send its clients' records again to when
 # it next does: a worker that crashes in a loop asks for them at each start.
@@ -201,6 +201,13 @@ _RESEND_REST_SECONDS = 15
 # It is also at least this many times as long as the sending took. The backbone carries the
 # policy and data updates too, so a worker with many clients sends a quarter of the time at most.
 _RESEND_REST_FACTOR = 4
+# How many of its own client channels that left a worker remembers, the latest ones, to send
+# their removals again (OpalStatistics._send_own_records): about 10 seconds of sending.
+_LEFT_KEPT = 1000
+# For how many keepalive timeouts it remembers each. A worker that asks after a gap heard
+# nothing since the gap began. After a gap of 1.75 timeouts it dropped the others, with their
+# records, and lists only the clients whose records it is sent again.
+_LEFT_KEPT_TIMEOUTS = 2
 # How many of the workers it dropped for silence a worker remembers, the latest
 # ones, to tell when it hears one of them again; and how many of those it heard
 # again it keeps for its keepalives to name (ServerKeepalive.heard_again).
@@ -282,6 +289,9 @@ class OpalStatistics:
         # The channels that left before this worker took a list of clients (SyncResponse),
         # and when: it skips them in that list. Each is kept for the keepalive timeout.
         self._left_before_list: dict[str, datetime] = {}
+        # This worker's own channels that left, and when, oldest first (at most _LEFT_KEPT):
+        # it sends their removals again with its clients' records (_send_own_records).
+        self._left_recently: dict[str, datetime] = {}
         self._publish_tasks = TasksPool()
         self._seen_servers: dict[str, datetime] = {}
         # The workers dropped for silence, oldest first (at most _DROPPED_SERVERS_KEPT).
@@ -414,6 +424,23 @@ class OpalStatistics:
         )
         self._send_records_again_soon()
 
+    def _remember_leaver(self, rpc_id: str) -> None:
+        """Remember that this worker's own channel left, among the latest ``_LEFT_KEPT``."""
+        self._left_recently.pop(rpc_id, None)
+        self._left_recently[rpc_id] = datetime.now(UTC)
+        if len(self._left_recently) > _LEFT_KEPT:
+            del self._left_recently[next(iter(self._left_recently))]
+
+    def _forget_old_leavers(self) -> None:
+        """Forget this worker's own channels that left ``_LEFT_KEPT_TIMEOUTS`` timeouts ago."""
+        now = datetime.now(UTC)
+        kept_for = _LEFT_KEPT_TIMEOUTS * opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT
+        self._left_recently = {
+            rpc_id: left_at
+            for rpc_id, left_at in self._left_recently.items()
+            if (now - left_at).total_seconds() < kept_for
+        }
+
     def _take_heard_again(self) -> list[str]:
         """The workers heard again that this worker's next keepalive names, no longer kept.
 
@@ -441,9 +468,17 @@ class OpalStatistics:
 
         Asked again before the records go out, they go once; asked while they go
         out, they go once more after. A worker that stopped, or that has no
-        clients, sends none.
+        clients and none that left lately, sends none.
+
+        The clients that left too long ago to matter to the worker that asks are
+        forgotten first, but not while a sending is due: the worker that asked
+        for that one has not got their removals yet.
         """
-        if self._stopped or not self._own_channels():
+        if self._stopped:
+            return
+        if not self._resend_due:
+            self._forget_old_leavers()
+        if not self._left_recently and not self._own_channels():
             return
         self._resend_due = True
         if self._resend_task is None or self._resend_task.done():
@@ -469,7 +504,8 @@ class OpalStatistics:
         It sends nothing while the broadcaster is in a gap, and ends when one
         begins: the broadcaster would hold the records, and drop the updates it
         holds to make room for them. The time it sent until then counts for the
-        rest. ``sync_after_gap`` has all of them sent once the gap is over.
+        rest. They stay due, and ``sync_after_gap`` has all of them sent once the
+        gap is over.
         """
         clock = asyncio.get_running_loop().time
         try:
@@ -484,6 +520,7 @@ class OpalStatistics:
                 rest = max(_RESEND_REST_SECONDS, _RESEND_REST_FACTOR * (clock() - started))
                 self._next_resend = started + rest
                 if not all_sent:
+                    self._resend_due = True
                     return
         except asyncio.CancelledError:
             logger.debug("Statistics: sending the records of this worker's clients cancelled")
@@ -493,28 +530,41 @@ class OpalStatistics:
     async def _send_own_records(self) -> bool:
         """Send the record of each of this worker's client channels, one at a time.
 
+        Before them go the removals of its channels that left lately
+        (``_left_recently``), for a worker that missed one in a gap of its own: it
+        would list that client until this worker goes. Each connection has a
+        channel id of its own, so a worker that got the removal before does not
+        know the id, and ignores it.
+
         A random pause of up to ``_RESEND_INTERVAL_SECONDS`` comes between two.
-        Each goes as this worker holds it then: a channel that left meanwhile is
-        skipped. A record is what the channel's connection published, so workers
-        of every release take it as such.
+        Each goes as this worker holds it then: the record of a channel that left
+        meanwhile is skipped, and so is the removal of one that has a record
+        again, as when its client only unsubscribed from a topic and then
+        reported again. A record is what the channel's connection published, so
+        workers of every release take it as such.
 
         Returns:
             Whether all of them went out. False when a gap of the broadcaster began.
         """
+        left = list(self._left_recently)
         rpc_ids = self._own_channels()
         logger.info(
             "Statistics: sending the records of this worker's {count} client "
-            "channels again, for workers that started or did not hear from it "
-            "for a while",
+            "channels again, after the removals of {left} that left lately, for "
+            "workers that started or did not hear from it for a while",
             count=len(rpc_ids),
+            left=len(left),
         )
-        for index, rpc_id in enumerate(rpc_ids):
+        for index, rpc_id in enumerate([*left, *rpc_ids]):
             if index:
                 await asyncio.sleep(uniform(0, _RESEND_INTERVAL_SECONDS))  # noqa: S311  # a jitter, no secret
             if self._in_gap():
                 return False
             record = self._record(rpc_id)
-            if record is not None:
+            if index < len(left):
+                if record is None:
+                    self._publish(opal_common_config.STATISTICS_REMOVE_CLIENT_CHANNEL, rpc_id)
+            elif record is not None:
                 self._publish(opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL, record.model_dump())
         return True
 
@@ -653,12 +703,14 @@ class OpalStatistics:
 
         The broadcaster calls it once the gap is over (``on_reconnect``). In a gap
         that only this worker had, it missed the clients that connected to the
-        others, or left them. It asks as when it started, and lists those that
-        connected once their records come. It forgets no record: after an outage
-        of the whole backbone, where every broadcaster sends what it held, it
-        missed nothing, and its list would only get short until the records came.
-        So a client that left another worker in a gap of this worker alone stays
-        listed here until that worker goes.
+        others, or left them. It asks as when it started, and each of the others
+        sends the removals of its clients that left lately, and then the records
+        of those it has (``_send_own_records``). It forgets no record itself:
+        after an outage of the whole backbone, where every broadcaster sends what
+        it held, it missed nothing, and its list would only get short until the
+        records came. A worker of an earlier release sends no removal again: a
+        client that left it in a gap of this worker alone stays listed here until
+        that worker goes.
 
         A worker of an earlier release answers with its whole table, which can
         hold clients that left. This worker takes one only for its request at the
@@ -947,7 +999,9 @@ class OpalStatistics:
         """Remove client record from statistics state.
 
         While this worker may take a list of clients from a worker of an earlier
-        release, it remembers the channel, which that list may still name.
+        release, it remembers the channel, which that list may still name. It
+        remembers a channel of its own, whose removal it publishes, to publish it
+        again for a worker that missed it (``_send_own_records``).
 
         Args:
             rpc_id (str): channel id of rpc channel used as identifier to client id
@@ -975,6 +1029,7 @@ class OpalStatistics:
                 "Publish rpc_id={rpc_id} to be removed from statistics",
                 rpc_id=rpc_id,
             )
+            self._remember_leaver(rpc_id)
             self._publish(
                 opal_common_config.STATISTICS_REMOVE_CLIENT_CHANNEL,
                 rpc_id,
