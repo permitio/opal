@@ -147,6 +147,31 @@ async def test_a_clone_a_commit_is_looked_for_in_is_fetched_at_once_when_it_is_b
 
 
 @pytest.mark.asyncio
+async def test_a_commit_found_while_a_fetch_runs_gets_a_fetch_of_its_own() -> None:
+    """The one under way may have read the remote before the commit was pushed."""
+    clock = _StoppedClock()
+    fetches = OwedFetches()
+    fetches.failed("a", HOST, ["main", "dev"], refreshed=True)
+    for wait in RETRY_PACE[:3]:
+        clock.advance(wait)
+        assert await _due(fetches) == "a"
+        fetches.run_ended("a")
+    clock.advance(RETRY_PACE[3])
+    assert await _due(fetches) == "a"
+
+    fetches.behind("a", HOST, {"main": False})
+    assert fetches.brought("a", HOST, {"main", "dev"}) == {"main", "dev"}
+    fetches.run_ended("a")
+
+    clock.advance(RETRY_PACE[0])
+    assert await _due(fetches) == "a", "it waits as if the fetch had failed"
+    assert fetches.asks("a", {"main", "dev"}) == ["main"]
+    assert fetches.brought("a", HOST, {"main"}) == frozenset(), "a refresh is answered once"
+    fetches.run_ended("a")
+    assert "a" not in fetches
+
+
+@pytest.mark.asyncio
 async def test_a_remote_that_answers_puts_no_clone_on_the_list_that_lacks_nothing() -> None:
     fetches = OwedFetches()
     assert not fetches.behind("a", HOST, {}, due_now=True)

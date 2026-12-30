@@ -913,6 +913,25 @@ async def test_once_a_host_answers_no_answer_is_awaited_from_its_other_sources(
         assert _awaited() == []
 
 
+@pytest.mark.asyncio
+async def test_no_answer_is_awaited_from_the_one_source_of_a_host_that_gives_no_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its host answers, so a fetch of it may work although its list never comes in time."""
+    _every(monkeypatch, 1000)
+    broken, other = _Repo("r0"), _Repo("r1")
+    broken.error = GitCliTimeoutError("git ran past its timeout")
+    server = _Server(broken, other)
+    async with _Kit(server).running() as kit:
+        await kit.hurry("r0")
+        await kit.settled()
+        assert server.asked[-1] == "r1", "the host's other source was not asked"
+        for _ in range(3):
+            await kit.advance(30)
+            assert not kit.check.awaits_answer("r0")
+        assert server.asked.count("r0") > 1, "it was not asked again"
+
+
 # --- which required repositories cannot be read -----------------------------------
 
 

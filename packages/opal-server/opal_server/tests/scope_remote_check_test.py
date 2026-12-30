@@ -16,6 +16,7 @@ from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError, GitCliLocalError, LowDiskSpaceError
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.owed import RETRY_PACE
+from opal_server.scopes.record_encryption import ScopeRecordError
 from opal_server.scopes.remote_check import RemoteCheckTask
 from opal_server.source_trouble import TroubleKind
 from opal_server.tests.conftest import GitOrigin
@@ -458,6 +459,36 @@ async def test_a_branch_is_named_as_long_as_one_of_its_scopes_is_on_it(tmp_path:
         "main": {"s1"},
         "dev": {"s2"},
     }
+
+
+@pytest.mark.asyncio
+async def test_a_record_that_cannot_be_read_does_not_keep_its_clone_from_being_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another scope on the clone names the same source. Without one, the error says why."""
+    url = "https://git.example.com/policy.git"
+    leader = Leader(tmp_path / "base", [git_scope(f"s{n}", url, "main") for n in range(100)])
+    source_id, get = _source_id(leader), leader.store.get
+    for scope_id in leader.store.scopes:
+        leader.service.branches.note(scope_id, source_id, "main", "filters")
+    bad, read = {"s0", "s1"}, list[str]()
+
+    async def _get(scope_id: str) -> Scope:
+        read.append(scope_id)
+        if scope_id in bad:
+            raise ScopeRecordError(scope_id, "key", "it does not open")
+        return await get(scope_id)
+
+    monkeypatch.setattr(leader.store, "get", _get)
+    clone = await leader.service.open_clone(source_id)
+    assert clone is not None
+    assert read == ["s0", "s1", "s2"]
+
+    bad.update(leader.store.scopes)
+    del read[:]
+    with pytest.raises(ScopeRecordError, match="s0"):
+        await leader.service.open_clone(source_id)
+    assert len(read) == 20, "with a wrong key it reads every record of the clone"
 
 
 @pytest.mark.asyncio

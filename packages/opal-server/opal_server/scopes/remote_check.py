@@ -115,7 +115,9 @@ class RemoteCheck(Protocol):
         """Whether the check is finding out if the source's remote answers, and has no answer yet.
 
         A fetch tried meanwhile would only wait beside its list. False once the remote refused
-        us, which is an answer, and when this server does not get to ask it.
+        us, which is an answer, and when this server does not get to ask it. False too for the
+        one source of a host that gives no list although the host answers others: its list may
+        never come in time, and a fetch of it may still work.
         """
 
     def required_failing(self) -> Mapping[str, dt.datetime]:
@@ -436,8 +438,9 @@ class RemoteCheckTask:
     def awaits_answer(self, source_id: str) -> bool:
         """See RemoteCheck. False when no check runs, too."""
         source = self._sources.get(source_id)
-        awaited = source_id in self._early if source is None else source.awaited
-        return self._running and awaited
+        if source is None:
+            return self._running and source_id in self._early
+        return self._running and source.awaited and not source.alone
 
     def required_failing(self) -> Mapping[str, dt.datetime]:
         """See RemoteCheck. By the failed fetches alone for a clone the check does not know."""

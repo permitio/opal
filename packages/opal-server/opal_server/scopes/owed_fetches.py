@@ -60,6 +60,10 @@ class _Clone:
     wanted: dict[WantedCommit, float] = field(default_factory=dict)
     failures: int = 0
     running: bool = False
+    # Of the run under way: the branches the remote check found behind meanwhile, which the run's
+    # fetch may have read before their new commits, and whether a fetch worked.
+    found_meanwhile: set[str] = field(default_factory=set)
+    worked: bool = False
 
 
 @dataclass(slots=True)
@@ -149,6 +153,8 @@ class OwedFetches:
         new = not branches.keys() <= clone.branches.keys()
         for branch, refreshed in branches.items():
             clone.branches[branch] = clone.branches.get(branch, False) or refreshed
+        if clone.running:
+            clone.found_meanwhile.update(branches)
         return new
 
     def need(self, source_id: str, host: str, branch: str) -> None:
@@ -199,6 +205,9 @@ class OwedFetches:
     def brought(self, source_id: str, host: str, asked: Collection[str] | None) -> frozenset[str]:
         """Note that a fetch worked, whoever asked for it.
 
+        A branch that the remote check found behind during the clone's run stays on the list for
+        one more fetch: this one may have read it before the commit that the check saw.
+
         Args:
             source_id: The clone's.
             host: The host it was fetched from, which is not silent any more.
@@ -216,6 +225,8 @@ class OwedFetches:
         starts = ("",) if asked is None else tuple(asked)
         brought = [branch for branch in clone.branches if branch.startswith(starts)]
         refreshed = frozenset(branch for branch in brought if clone.branches.pop(branch))
+        clone.branches |= dict.fromkeys(clone.found_meanwhile.intersection(brought), False)
+        clone.worked = clone.running
         self._settle(source_id)
         return refreshed
 
@@ -283,11 +294,15 @@ class OwedFetches:
         if clone is None:
             return []
         clone.running = False
+        clone.found_meanwhile.clear()
+        worked, clone.worked = clone.worked, False
         now = _now()
         given_up = [wanted for wanted, end in clone.wanted.items() if end <= now]
         for wanted in given_up:
             del clone.wanted[wanted]
         if clone.branches:
+            if worked:
+                clone.since, clone.failures = now, 0
             clone.failures += 1
             clone.due = now + max(retry_delay(clone.failures), wait)
             silent = self._silent.get(clone.host)

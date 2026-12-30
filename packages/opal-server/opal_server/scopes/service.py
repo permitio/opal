@@ -54,6 +54,7 @@ from opal_server.scopes.purge import (
     find_scope_sharing_source,
 )
 from opal_server.scopes.readiness import required_clones, warn_unmatched_required_repos
+from opal_server.scopes.record_encryption import ScopeRecordError
 from opal_server.scopes.refused import RefusedScopes, can_be_served
 from opal_server.scopes.scope_repository import (
     Scope,
@@ -110,6 +111,9 @@ _READ_ALL_SECONDS = 600.0
 # How many scopes are put on the owed list before the event loop gets a turn: one
 # branch can have very many.
 _OWED_AT_ONCE = 1000
+
+# How many records that cannot be read _stored_scope_on passes over for a good one.
+_BAD_RECORDS = 20
 
 # Called once a sync pass has fetched every clone, as far as its host answered: with when
 # the pass began (epoch seconds), and the branches that stored scopes are on, by source id.
@@ -1279,13 +1283,19 @@ class ScopesService:
         """Read a stored scope that is on one of some branches of a clone, the first ones first.
 
         A scope the index has there may have been deleted or moved since: the index is corrected,
-        and the next one read.
+        and the next one read. So it is after a record that is no scope, or does not open.
 
         Args:
             source_id: The clone's.
             branches: The branches; None for any.
             or_else: A scope that may be on them although the index does not know it.
+
+        Raises:
+            ScopeRecordError, ValidationError: none was found, and this was the first record that
+                could not be read. Raised at once after _BAD_RECORDS of them: with a wrong key
+                every record is one.
         """
+        bad: list[Exception] = []
         tracked = self.branches.on(source_id)
         among = tracked if branches is None else branches
         known = itertools.chain.from_iterable(tuple(tracked.get(b, ())) for b in among)
@@ -1295,10 +1305,17 @@ class ScopesService:
             except ScopeNotFoundError:
                 self.forget_scope(scope_id)
                 continue
+            except (ScopeRecordError, ValidationError) as e:
+                bad.append(e)
+                if len(bad) == _BAD_RECORDS:
+                    break
+                continue
             if self._note_read(scope) == source_id and (
                 branches is None or scope.policy.branch in branches
             ):
                 return scope
+        if bad:
+            raise bad[0]
         return None
 
     def _note_read(self, scope: Scope) -> str:
