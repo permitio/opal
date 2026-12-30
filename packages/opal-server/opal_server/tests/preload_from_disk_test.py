@@ -21,7 +21,7 @@ import opal_server.scopes.task as task_module
 import pygit2
 import pytest
 from opal_common import logger as opal_common_logger
-from opal_common.schemas.policy_source import GitPolicyScopeSource
+from opal_common.schemas.policy_source import GitPolicyScopeSource, UserPassAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock
@@ -109,8 +109,13 @@ class _Server:
     def starts_without_a_preload(self) -> Leader:
         """``opal-server run``, in a new process: a worker, which becomes the leader."""
         self._is_a_new_process("disk")
-        OpalServer(init_policy_watcher=False, broadcaster_uri=None, enable_jwks_endpoint=False)
+        self.starts_a_worker()
         return Leader(self.base_dir, store=self.store)
+
+    @staticmethod
+    def starts_a_worker() -> None:
+        """What a worker does before it serves, in the process there is."""
+        OpalServer(init_policy_watcher=False, broadcaster_uri=None, enable_jwks_endpoint=False)
 
     def _is_a_new_process(self, keep: str) -> None:
         self._monkeypatch.setattr(opal_server_config, "SCOPES_KEEP_LAST_POLICY", keep)
@@ -380,11 +385,23 @@ def test_a_required_clone_that_cannot_be_made_does_not_keep_the_others_from_bein
     *,
     outage: Exception,
 ) -> None:
-    """The preload ends after one try, and readiness goes on waiting for the missing clone."""
+    """The preload ends after one try, and readiness goes on waiting for the missing clone.
+
+    By the name that the clone has with the scope's credentials, which only the stored scope tells.
+    """
     kept, required = (make_origin(tmp_path / name) for name in ("kept", "required"))
     server.ran_before(git_scope("s0", kept.url, "master"))
     head = server.serves("s0")
-    server.store.scopes["s1"] = git_scope("s1", required.url, "master")
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", True)
+    server.store.scopes["s1"] = Scope(
+        scope_id="s1",
+        policy=GitPolicyScopeSource(
+            source_type="git",
+            url=required.url,
+            branch="master",
+            auth=UserPassAuthData(username="u", password="p"),
+        ),
+    )
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [required.url])
     git.down = {kept.url: outage, required.url: outage}
 
@@ -733,19 +750,22 @@ def test_a_commit_fetched_before_the_restart_and_told_to_nobody_is_told_during_t
     assert leader.told_ref("s0") == pushed
 
 
+@pytest.mark.usefixtures("keep_log_sinks")
 def test_a_clone_the_preload_made_counts_as_read_from_the_remote(
     server: _Server, git: _Git, tmp_path: Path, make_origin: Callable[[Path], GitOrigin]
 ) -> None:
     """Its scopes are told although the host is gone again by the first pass.
 
     The preload syncs one of them, which has a record then. The leader is forked from a process
-    that forgot its fetches (reset_caches): only the marks in the clone tell it.
+    that forgot its fetches (reset_caches): only the marks in the clone tell it. The start is the
+    master's: counted from the worker's own, the clone is older than it.
     """
     kept, missing = (make_origin(tmp_path / name) for name in ("kept", "missing"))
     server.ran_before(git_scope("s0", kept.url, "master"))
     for scope_id in ("s1", "s2"):
         server.store.scopes[scope_id] = git_scope(scope_id, missing.url, "master")
     leader = server.starts()
+    server.starts_a_worker()
     git.down = {kept.url: REFUSED, missing.url: REFUSED}
 
     async def _tells() -> None:
