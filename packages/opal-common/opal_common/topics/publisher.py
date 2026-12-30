@@ -75,8 +75,15 @@ class TopicPublisher:
             )
 
     def _cleanup_task(self, task: asyncio.Task[object]) -> None:
+        """Forget a publish that ended, and log why it failed: its caller has gone on."""
         with contextlib.suppress(KeyError):
             self._tasks.remove(task)
+        error = None if task.cancelled() else task.exception()
+        if error is not None:
+            logger.error(
+                "A publish failed and reached no client or only some: {err}",
+                err=describe_error(error),
+            )
 
 
 class PeriodicPublisher:

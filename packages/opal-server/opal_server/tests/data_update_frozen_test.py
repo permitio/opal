@@ -1,4 +1,4 @@
-"""A data update a broadcaster backbone gap freezes is answered as not delivered.
+"""A data update a broadcaster backbone gap freezes is answered as such.
 
 While the broadcaster's backbone is disconnected and
 OPAL_BROADCAST_FREEZE_ON_DISCONNECT is on (the default), the server
@@ -14,10 +14,14 @@ frozen publish counts ``opal_server.broadcast.frozen_publishes``, tagged
 ``kind:data``; so does one a gap froze after the route asked. An update is
 one publish for each group of its topics that are sent the same entries,
 as each topic is sent only its own entries.
+
+PUT /scopes sends a scope's data entries too. It answers 503 when a gap froze
+them, with the scope stored: the same PUT again sends them, when it has a
+revision.
 """
 
 from collections.abc import AsyncGenerator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
 
@@ -29,11 +33,14 @@ from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.monitoring import metrics
 from opal_common.schemas.data import DataUpdate, ServerDataSourceConfig
+from opal_common.schemas.scopes import Scope
+from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.topics.publisher import ServerSideTopicPublisher
 from opal_server.backbone import FreezingPubSubEndpoint
 from opal_server.config import opal_server_config
 from opal_server.data.api import init_data_updates_router
 from opal_server.data.data_update_publisher import DataUpdatePublisher
+from opal_server.redis_utils import RedisDB
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
@@ -45,12 +52,15 @@ from opal_server.tests.scope_data_topics_test import (
     _Scopes,
 )
 from opal_server.tests.scope_policy_clone_wait_test import until
+from opal_server.tests.scope_revision_test import _TELL_EVERYONE, _Redis
+from opal_server.tests.scope_revision_test import _scope as _numbered_scope
 from opal_server.tests.scoped_datasource_publish_test import (
     _HEADERS,
     _Authenticator,
     _datasource,
 )
 from opal_server.tests.shared_backbone import CHANNEL, SharedBackbone
+from redis.asyncio import Redis
 
 FROZEN_PUBLISHES = "opal_server.broadcast.frozen_publishes"
 SCOPE = "documents"
@@ -424,3 +434,160 @@ async def test_a_publisher_over_an_endpoint_without_the_freeze_never_freezes() -
         frozen = publisher.would_freeze(DataUpdate(**_UPDATE))
 
     assert frozen is False
+
+
+# --- PUT /scopes ---------------------------------------------------------------
+
+
+class _Store:
+    """The scopes of several servers, in one stand-in for Redis."""
+
+    def __init__(self) -> None:
+        db = RedisDB("redis://localhost:1")
+        self.redis = _Redis()
+        db._redis = cast(Redis, self.redis)
+        self.scopes = ScopeRepository(db)
+
+
+async def _put(
+    server: _Server, store: _Store, scope: Scope, tmp_path: Path
+) -> tuple[httpx.Response, list[str], list[object]]:
+    """PUT ``scope`` to ``server``.
+
+    Returns:
+        The answer, the header of each data update the scope's clients on this server got, and
+        the syncs it asked for.
+    """
+    data: list[str] = []
+    syncs: list[object] = []
+
+    async def on_data(_subscription: Subscription, update: dict[str, Any]) -> None:
+        data.append(update["entries"][0]["config"]["headers"]["Authorization"])
+
+    async def on_sync(_subscription: Subscription, sync: object) -> None:
+        syncs.append(sync)
+
+    await server.endpoint.subscribe(["a:data:users"], on_data)
+    await server.endpoint.subscribe([opal_server_config.POLICY_REPO_WEBHOOK_TOPIC], on_sync)
+    app = FastAPI()
+    app.include_router(
+        init_scope_router(
+            store.scopes,
+            cast(JWTAuthenticator, _ScopeAuthenticator(None)),
+            server.endpoint,
+            ScopesService(base_dir=tmp_path, scopes=store.scopes, pubsub_endpoint=server.endpoint),
+        ),
+        prefix="/scopes",
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://opal") as http:
+        response = await http.put("/scopes", json=scope.model_dump(mode="json"))
+    return response, data, syncs
+
+
+def _worker(*, backbone: str, freeze: bool = True) -> AbstractAsyncContextManager[_Server]:
+    """A server whose syncs, as in opal-server, are never frozen."""
+    return _serving(
+        freeze=freeze, backbone=backbone, exempt=[opal_server_config.POLICY_REPO_WEBHOOK_TOPIC]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backbone", ["lost", "never held"])
+async def test_a_put_whose_data_update_was_frozen_answers_503_and_its_repeat_sends_the_data(
+    tmp_path: Path, backbone: str
+) -> None:
+    """One worker is in a gap; the repeat goes to another one, or to the same one after it.
+
+    Mutation: without the question the first PUT answers 201, and the clients of the other
+    workers never get the entries.
+    """
+    store = _Store()
+    scope = _numbered_scope(10, header="new")
+    async with _worker(backbone=backbone) as in_a_gap:
+        with capture_records() as logs:
+            first, first_data, first_syncs = await _put(in_a_gap, store, scope, tmp_path)
+    stored = await store.scopes.get("a")
+    async with _worker(backbone="held") as other:
+        repeat, repeat_data, _ = await _put(other, store, scope, tmp_path)
+
+    assert (first.status_code, first.headers["Retry-After"]) == (503, "5")
+    assert "is stored" in first.json()["detail"]
+    assert stored == scope
+    assert first_data == []
+    assert first_syncs == [_TELL_EVERYONE]
+    # Its repeat loses nothing.
+    assert not starting_with(logs.emitted, "The data update of scope a")
+    assert (repeat.status_code, repeat_data) == (201, ["Bearer new"])
+
+
+@pytest.mark.asyncio
+async def test_a_put_without_a_revision_whose_data_update_was_frozen_says_what_is_lost(
+    tmp_path: Path,
+) -> None:
+    """Its repeat finds the data stored and sends nothing, as after any other failure."""
+    store = _Store()
+    scope = _numbered_scope(None, header="new")
+    async with _worker(backbone="lost") as in_a_gap:
+        with capture_records() as logs:
+            first, _, syncs = await _put(in_a_gap, store, scope, tmp_path)
+    async with _worker(backbone="held") as other:
+        repeat, repeat_data, _ = await _put(other, store, scope, tmp_path)
+
+    assert first.status_code == 503
+    assert syncs == [_TELL_EVERYONE]
+    [line] = starting_with(logs.deployed, "The data update of scope a was not published")
+    assert line["level"].name == "WARNING"
+    assert not starting_with(logs.emitted, "Repoint of scope a")
+    assert (repeat.status_code, repeat_data) == (201, [])
+
+
+@pytest.mark.asyncio
+async def test_an_ignored_put_answers_503_while_the_stored_data_reaches_no_client(
+    tmp_path: Path,
+) -> None:
+    """It is what makes up for a PUT that told nobody: 200 would end the repeats too early."""
+    store = _Store()
+    await store.scopes.put(_numbered_scope(11, header="new"))
+    late = _numbered_scope(10, header="old")
+    async with _worker(backbone="lost") as in_a_gap:
+        first, first_data, syncs = await _put(in_a_gap, store, late, tmp_path)
+    async with _worker(backbone="held") as other:
+        repeat, repeat_data, _ = await _put(other, store, late, tmp_path)
+
+    assert (first.status_code, first.headers["Retry-After"]) == (503, "5")
+    assert (first_data, syncs) == ([], [_TELL_EVERYONE])
+    assert repeat.status_code == 200
+    assert repeat.json() == {"ignored": True, "revision": 11}
+    assert repeat_data == ["Bearer new"]
+    assert (await store.scopes.get("a")).revision == 11
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "put", "freeze", "sent"),
+    [
+        pytest.param(None, _numbered_scope(10), True, [], id="no-data"),
+        pytest.param(
+            _numbered_scope(9, header="same"),
+            _numbered_scope(10, header="same"),
+            True,
+            [],
+            id="data-unchanged",
+        ),
+        pytest.param(
+            None, _numbered_scope(10, header="new"), False, ["Bearer new"], id="freeze-off"
+        ),
+    ],
+)
+async def test_a_put_that_a_gap_keeps_no_data_update_from_answers_201(
+    tmp_path: Path, stored: Scope | None, put: Scope, *, freeze: bool, sent: list[str]
+) -> None:
+    store = _Store()
+    if stored is not None:
+        await store.scopes.put(stored)
+    async with _worker(backbone="lost", freeze=freeze) as in_a_gap:
+        response, data, syncs = await _put(in_a_gap, store, put, tmp_path)
+
+    assert (response.status_code, data) == (201, sent)
+    assert len(syncs) == 1

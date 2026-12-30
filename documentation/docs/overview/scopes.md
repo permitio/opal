@@ -196,6 +196,10 @@ example the time of the change or a row's version in a database:
   requests keep changing the scope, a `PUT` tries 5 times and then answers `503`
   with `Retry-After: 1`: nothing was stored, so send it again. The step is a
   script: a Redis user limited by an ACL needs the `EVAL` command for it.
+- A `503` with `Retry-After: 5` comes
+  [after the scope was stored](#a-scopes-data-sources): its data entries reached no
+  client. The same `PUT` again, with its number, sends them. A late `PUT` that is
+  ignored can get this answer too, for the entries of the stored scope.
 - Send a `PUT` that failed again with the same number. The server may have stored
   the scope and failed before it told the scope's clients, and the repeat makes
   up for that, also when a newer `PUT` was stored in between: the repeat is
@@ -325,6 +329,14 @@ was published logs a WARNING: when the store kept the record anyway, a retry
 finds the data stored and publishes nothing, and the scope's connected clients
 get the new entries when they next connect. A retry with the same `revision`
 publishes them.
+
+Since 0.10.2 a `PUT /scopes` can also answer 503, with `Retry-After: 5`, after it
+stored the scope: the server that took it was in a
+[gap of the broadcaster's backbone](/tutorials/trigger_data_updates#an-update-sent-while-the-broadcaster-is-disconnected),
+so its data update reached no client. Send the same `PUT` again, with its
+`revision`, until it is answered 201 or 200: that sends the entries again. Without
+a `revision` the retry publishes nothing, as above, and the first request logs the
+same WARNING.
 
 `POST /scopes/<scope_id>/data/update` publishes its entries with the same
 topics, on those topics.

@@ -113,12 +113,13 @@ if TYPE_CHECKING:
 # value: escalation would need per-client retry state on a stateless endpoint,
 # and the expected wait genuinely differs between "a sync will re-create this
 # on its next tick", "a clone is running right now", "an operator has to
-# change a setting or the scope's source" and "other PUTs of this scope are
-# being stored right now".
+# change a setting or the scope's source", "other PUTs of this scope are
+# being stored right now" and "this worker has lost the broadcaster's backbone".
 _RETRY_AFTER_CLONE_UNAVAILABLE = "5"
 _RETRY_AFTER_CLONE_IN_PROGRESS = "30"
 _RETRY_AFTER_SOURCE_REFUSED = "60"
 _RETRY_AFTER_SCOPE_BUSY = "1"
+_RETRY_AFTER_BACKBONE_GAP = "5"
 
 # How often a PUT reads the stored record and tries to store over it, when it
 # has a revision, replaces a scope that has one, or finds no scope stored. A
@@ -2424,12 +2425,24 @@ def _warn_of_what_a_retry_loses(scope_id: str, *, repointed: bool, unpublished: 
     if unpublished:
         logger.warning(
             "The data update of scope {scope_id} was not published: the "
-            "request failed before or while publishing it. If the record "
+            "request failed before or while publishing it, or a gap of the "
+            "broadcaster's backbone froze it. If the record "
             "was stored, a retry will not publish it either: the scope's "
             "connected clients get its new data entries when they next "
             "connect",
             scope_id=scope_id,
         )
+
+
+def _data_reached_no_client(scope_id: str) -> HTTPException:
+    """The answer of a PUT whose scope is stored and whose data update a backbone gap froze."""
+    return HTTPException(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=f"Scope {scope_id} is stored, but its data update reached no client: this server "
+        "has lost the broadcaster's backbone. Send the same PUT again: with a revision, it sends "
+        "the data entries again",
+        headers={"Retry-After": _RETRY_AFTER_BACKBONE_GAP},
+    )
 
 
 def _require_a_ref_name(fetcher: GitPolicyFetcher, branch: str, scope_id: str) -> None:
@@ -2693,8 +2706,10 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 "content": {"application/json": {"example": {"ignored": True, "revision": 10}}},
             },
             status.HTTP_503_SERVICE_UNAVAILABLE: {
-                "description": "Not stored: other requests changed the scope at each "
-                "try to store it. Send it again"
+                "description": "Send the same PUT again. Either nothing was stored, as "
+                "other requests changed the scope at each try to store it, or the scope is "
+                "stored and its data update reached no client, as the server has lost the "
+                "broadcaster's backbone"
             },
         },
     )
@@ -2758,11 +2773,18 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             },
         )
 
-    async def _send_data(data_update: DataUpdate) -> None:
-        """Send a scope's connected clients its data entries."""
-        await DataUpdatePublisher(ServerSideTopicPublisher(pubsub_endpoint)).publish_data_updates(
-            data_update
-        )
+    async def _send_data(data_update: DataUpdate) -> bool:
+        """Send a scope's connected clients its data entries.
+
+        Returns:
+            False when a gap of the broadcaster's backbone froze the update: no
+            client got it. It is the one failure that is known without waiting
+            for the clients to take the update.
+        """
+        publisher = DataUpdatePublisher(ServerSideTopicPublisher(pubsub_endpoint))
+        frozen = publisher.would_freeze(data_update)
+        await publisher.publish_data_updates(data_update)
+        return not frozen
 
     async def _ignore_put(scope_in: Scope, stored: _PreviousRecord) -> Response:
         """Answer a PUT whose revision is lower than the ``stored`` scope's, which stays as it is.
@@ -2775,6 +2797,10 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         The fetch that comes with it is needed as well: the newer PUT may have
         forced none, and then the commit this one announces would wait until
         something else fetches the repository.
+
+        Raises:
+            HTTPException: 503, when no client got the data entries: the caller
+                sends this PUT again, and they are sent again.
         """
         logger.info(
             "Ignored a PUT of scope {scope_id}: its revision {revision} is lower "
@@ -2793,9 +2819,10 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             # Logged. These are the stored scope's entries: the size of another
             # PUT's is no reason to refuse this one.
             publish_data = False
-        if publish_data:
-            await _send_data(data_update)
+        data_published = publish_data and await _send_data(data_update)
         await _request_sync(scope_in.scope_id, force_fetch=True, repointed=True)
+        if publish_data and not data_published:
+            raise _data_reached_no_client(scope_in.scope_id)
         return JSONResponse({"ignored": True, "revision": stored.revision})
 
     async def _put_over_previous(
@@ -2810,6 +2837,10 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             The answer; None when another request changed the record after it
             was read here: nothing was published, and the caller reads it
             again.
+
+        Raises:
+            HTTPException: 503, when the scope was stored and no client got its
+                data entries.
         """
         previous = await _previous_record(scopes, scope_in)
         if (
@@ -2858,8 +2889,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             # that fails after this point, finds the data stored and publishes
             # nothing.
             if publish_data:
-                await _send_data(data_update)
-                data_published = True
+                data_published = await _send_data(data_update)
 
             # All server replicas (leaders) should sync the scope. A repoint (the
             # source, its branch or its filters changed, or there was no readable
@@ -2893,6 +2923,10 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 )
             raise
 
+        if publish_data and not data_published:
+            if scope_in.revision is None:
+                _warn_of_what_a_retry_loses(scope_in.scope_id, repointed=False, unpublished=True)
+            raise _data_reached_no_client(scope_in.scope_id)
         return Response(status_code=status.HTTP_201_CREATED)
 
     @router.get(

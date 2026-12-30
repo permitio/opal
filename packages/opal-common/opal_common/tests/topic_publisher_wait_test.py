@@ -116,6 +116,42 @@ async def test_wait_returns_what_the_publishes_raised() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_publish_that_fails_is_logged_when_it_ends() -> None:
+    """The caller went on when the publish began, and may never look at it again.
+
+    Mutation: dropping the ended task unread leaves the failure to asyncio, which tells of it
+    only when the task is collected.
+    """
+    publisher = ServerSideTopicPublisher(_Endpoint())
+
+    with capture_records() as logs:
+        await publisher.publish(["other"])
+        await publisher.publish([LOST])
+        await asyncio.wait_for(publisher.wait(), TIMEOUT)
+
+    [line] = starting_with(logs.deployed, "A publish failed")
+    assert line["level"].name == "ERROR"
+    assert "the broker is gone" in line["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_publish_that_is_cancelled_is_no_failure() -> None:
+    """As at a shutdown. Mutation: asking a cancelled task for its error raises in the loop."""
+    raised: list[dict[str, object]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _, context: raised.append(context))
+    _, publisher = await _publisher_with_a_slow_publish()
+    [publishing] = publisher._tasks
+
+    with capture_records() as logs:
+        publishing.cancel()
+        await asyncio.wait_for(publisher.wait(), TIMEOUT)
+
+    assert raised == []
+    assert not starting_with(logs.emitted, "A publish failed")
+    assert publisher._tasks == set()
+
+
+@pytest.mark.asyncio
 async def test_stop_logs_the_publishes_that_failed() -> None:
     """Nothing else looks at the tasks of a publisher that stops."""
     publisher = ServerSideTopicPublisher(_Endpoint())
