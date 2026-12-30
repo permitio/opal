@@ -31,6 +31,7 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.policy_copies import PolicyCopies
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService, _notice_of
+from opal_server.scopes.source_changes import SourceChanges, move_field
 from opal_server.tests import scope_filter_changes_test as filter_changes
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.policy_copies_fakes import Fleet, Server
@@ -38,6 +39,7 @@ from opal_server.tests.policy_copies_test import _warnings
 from opal_server.tests.repoint_notify_all_test import PubSub
 from opal_server.tests.scope_fakes import DisabledAuthenticator
 from opal_server.tests.scope_leader import _running
+from opal_server.tests.scope_move_test import _fetched_an_hour_ago
 from opal_server.tests.scope_policy_clone_wait_test import until
 from opal_server.tests.scope_refused_test import (
     _REFUSED_TOPIC,
@@ -76,13 +78,14 @@ class _Endpoint(_Backbone):
 class _NewServer:
     """A server that started with an empty disk: its leader, and the routes of a worker."""
 
-    def __init__(self, fleet: Fleet) -> None:
+    def __init__(self, fleet: Fleet, *, knows_moves: bool = False) -> None:
         self.endpoint = _Endpoint()
         self.server = fleet.new_server("new", endpoint=self.endpoint)
         self.leader = self.server.leader
         self.endpoint.leader = self.leader.task
         self.refused = self.leader.service.refused
         self._redis = fleet.redis
+        self._changes = SourceChanges(fleet.store.db)
         fleet.sets("BASE_DIR", str(self.server.base_dir))
         scopes = cast(ScopeRepository, fleet.store)
         endpoint = cast(PubSubEndpoint, self.endpoint)
@@ -94,6 +97,7 @@ class _NewServer:
                 cast(JWTAuthenticator, DisabledAuthenticator()),
                 endpoint,
                 worker,
+                source_changes=self._changes if knows_moves else None,
                 policy_copies=PolicyCopies.if_on(scopes, worker),
             ),
             prefix="/scopes",
@@ -102,6 +106,12 @@ class _NewServer:
             transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
             base_url="http://test",
         )
+
+    async def notes_move(self, scope_id: str) -> None:
+        """Store that a scope moves now to where its record has it, as the PUT does."""
+        fetcher = self.server.fetcher(scope_id)
+        place = move_field(scope_id, fetcher.clone_source_id, fetcher.branch)
+        await self._changes.note_move(place)
 
     async def policy(self, scope_id: str, base_hash: str | None = None) -> httpx.Response:
         params = {} if base_hash is None else {"base_hash": base_hash}
@@ -332,6 +342,64 @@ async def test_a_copy_that_comes_while_a_request_waits_for_git_answers_it(
 
     assert (answer.status_code, answer.json()["hash"]) == (200, lost["dev"])
     assert _outcomes(emitted) == ["served"]
+
+
+# --- a scope that moved onto the branch ----------------------------------------------
+
+
+@pytest.mark.parametrize("holds_the_copy_s_commit", [True, False])
+@pytest.mark.asyncio
+async def test_a_scope_that_moves_onto_a_branch_that_is_back_gets_the_branch_as_it_is_now(
+    fleet: Fleet, *, holds_the_copy_s_commit: bool
+) -> None:
+    """No scope was on the branch when it was pushed again, so no check removed its copy.
+
+    Mutation: with the copy before the wait for the fetch, the answer is the policy of the commit
+    the branch was at when it was deleted, days ago.
+    """
+    fleet.clock.now = time.time() - 3600
+    old = await fleet.server("old")
+    lost = fleet.deletes("dev")
+    new = _NewServer(fleet, knows_moves=True)
+    await new.server.syncs()
+    _fetched_an_hour_ago(new.server.fetcher("s1")._repo_path)
+    await old.hears(lost=lost)
+    fleet.origin.branch("dev")
+    newest = fleet.origin.commit("dev")
+    new.endpoint.asks_are_heard = True
+
+    await new.notes_move("s1")
+    answer = await new.policy("s1", lost["dev"] if holds_the_copy_s_commit else None)
+    await new.settled()
+
+    assert (answer.status_code, answer.json()["hash"]) == (200, newest)
+
+
+@pytest.mark.parametrize("has_clone", [True, False])
+@pytest.mark.asyncio
+async def test_a_scope_whose_branch_was_found_gone_after_it_moved_there_gets_the_copy_at_once(
+    fleet: Fleet, emitted: _Emitted, *, has_clone: bool
+) -> None:
+    """The time of the move stays stored: every scope that was ever stored has one.
+
+    Mutation: with a wait for each scope that has one, the request waits for one more fetch,
+    which cannot bring the branch.
+    """
+    old = await fleet.server("old")
+    lost = fleet.deletes("dev")
+    new = _NewServer(fleet, knows_moves=True)
+    if has_clone:
+        await new.server.syncs()
+        _fetched_an_hour_ago(new.server.fetcher("s1")._repo_path)
+    await new.notes_move("s1")
+    fleet.clock.now = time.time() + 1
+    await old.hears(lost=lost)
+    del emitted[:]
+
+    answer = await new.policy("s1")
+
+    assert (answer.status_code, answer.json()["hash"]) == (200, lost["dev"])
+    assert {metric for metric, _ in emitted} == {scopes_api._FROM_COPY_METRIC}
 
 
 # --- no copy: the answer is what it is without them ----------------------------------

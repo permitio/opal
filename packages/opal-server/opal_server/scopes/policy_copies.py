@@ -434,23 +434,43 @@ class PolicyCopies:
         key = copy_key(source_id, branch, filters)
         return await self._reads.run(key, partial(self._read, key))
 
-    async def _read(self, key: str) -> ReadCopy:
-        timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
+    async def found_gone_since(
+        self, source_id: str, branch: str, filters: str, since: float
+    ) -> bool:
+        """Whether a good list of the repository lacked a branch, at ``since`` or later.
+
+        Only of a branch that there is a copy of: each such list keeps the copy for longer, and
+        the index says until when. While no stored scope names a branch, no list is about it, and
+        it may be back.
+
+        It never raises: what Redis does not say within SCOPES_STORE_READ_TIMEOUT is a no.
+
+        Args:
+            source_id: The clone of the scope's source, as its stored record names it.
+            branch: The branch.
+            filters: The filters_fingerprint of the source.
+            since: Epoch seconds.
+        """
+        if not self._is_on:
+            return False
         try:
-            async with asyncio.timeout(timeout if timeout > 0 else None):
+            async with _store_timeout():
+                held, _ = await self._index.get(copy_key(source_id, branch, filters))
+        except Exception as e:  # noqa: BLE001  # whatever fails, nothing is known (logged)
+            self._log_reading_failure(e)
+            return False
+        return held.entry is not None and held.entry.end - _KEPT_SECONDS >= since
+
+    async def _read(self, key: str) -> ReadCopy:
+        try:
+            async with _store_timeout():
                 stored = await self._db.get(_COPY_PREFIX + key)
                 bundle = None if stored is None else await run_sync(self._bundle_of, key, stored)
         except ScopeRecordError as e:
             self._log_unopened(e)
             return ReadCopy("unreadable")
         except Exception as e:  # noqa: BLE001  # whatever fails, there is no copy (logged)
-            if not self._reading_fails:
-                self._reading_fails = True
-                logger.warning(
-                    "Could not read the copy of a policy from Redis: {err}. Until this worker "
-                    "can, a scope whose branch its clone lacks is answered as if there were none",
-                    err=describe_error(e),
-                )
+            self._log_reading_failure(e)
             return ReadCopy("failed")
         if self._reading_fails:
             self._reading_fails = False
@@ -458,6 +478,15 @@ class PolicyCopies:
         if stored is None:
             return ReadCopy("none")
         return ReadCopy("found", bundle, stored[:_MARK_BYTES])
+
+    def _log_reading_failure(self, error: Exception) -> None:
+        if not self._reading_fails:
+            self._reading_fails = True
+            logger.warning(
+                "Could not read the copy of a policy from Redis: {err}. Until this worker "
+                "can, a scope whose branch its clone lacks is answered as if there were none",
+                err=describe_error(error),
+            )
 
     def _bundle_of(self, key: str, stored: bytes) -> PolicyBundle:
         return PolicyBundle.model_validate_json(gzip.decompress(self._open(key, stored).bundle))
@@ -913,6 +942,11 @@ class PolicyCopies:
         """Run blocking work on the one thread of the copies, which policy requests don't share."""
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._thread, partial(work, *args, **kwargs))
+
+
+def _store_timeout() -> asyncio.Timeout:
+    timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
+    return asyncio.timeout(timeout if timeout > 0 else None)
 
 
 def _end() -> int:

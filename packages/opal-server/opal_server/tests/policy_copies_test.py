@@ -810,6 +810,33 @@ async def test_a_policy_request_whose_redis_fails_finds_no_copy(fleet: Fleet) ->
 
 
 @pytest.mark.asyncio
+async def test_a_branch_was_found_gone_when_a_list_last_kept_its_copy(fleet: Fleet) -> None:
+    """Nothing is known of one without a copy, nor while Redis fails, which is logged once."""
+    server = await fleet.server("old")
+    lost = fleet.deletes("dev")
+    await server.hears(lost=lost)
+    fleet.clock.now += DAY
+    await server.hears(lost=lost)
+    kept_at = fleet.clock.now
+    fleet.clock.now += DAY
+
+    async def _found_gone_since(scope_id: str, since: float) -> bool:
+        source = server.fetcher(scope_id).source
+        filters = filters_fingerprint(source)
+        return await server.copies.found_gone_since(fleet.source_id, source.branch, filters, since)
+
+    assert await _found_gone_since("s1", kept_at)
+    assert not await _found_gone_since("s1", kept_at + 1)
+    assert not await _found_gone_since("s2", 0)
+    fleet.redis.fails = lambda _: True
+    with capture_records() as logs:
+        assert not await _found_gone_since("s1", kept_at)
+        assert await server.reads("s1") is None
+
+    assert len(_warnings(logs)) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_redis_that_does_not_answer_holds_no_policy_request_for_long(
     fleet: Fleet, monkeypatch: pytest.MonkeyPatch
 ) -> None:

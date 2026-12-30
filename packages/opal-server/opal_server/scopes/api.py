@@ -1130,6 +1130,7 @@ async def _policy_from_a_copy(
     scope_id: str,
     ask_git: Callable[[], Awaitable[None]],
     refuse: Callable[[], None],
+    moved_at: int | None,
     refused_for: Exception | None,
 ) -> PolicyBundle | None:
     """The policy of a branch that this server's clone lacks, from the copy in Redis.
@@ -1142,6 +1143,10 @@ async def _policy_from_a_copy(
     newer one, and some clients load an older policy without a check: it gets
     the 503, and keeps the policy it has.
 
+    A scope that moved onto the branch gets the copy before any wait only when the
+    branch was found gone since. No check looks at a branch that no scope is on:
+    it may have been pushed again, without rules that the copy has.
+
     One ``policy_from_copy`` count for each request that this answers, or that
     is refused with no copy to answer it.
 
@@ -1152,6 +1157,8 @@ async def _policy_from_a_copy(
         scope_id: The scope.
         ask_git: Asks for a fetch of the branch, which may be back.
         refuse: Notes that the scope was refused its policy, for the leader.
+        moved_at: When the scope moved to the branch, if this server has not fetched it
+            since (_unfetched_since_move).
         refused_for: What the request is about to be refused for, after a wait
             for the clone or the branch. None before any wait.
 
@@ -1163,8 +1170,14 @@ async def _policy_from_a_copy(
     """
     if await run_sync(fetcher.has_branch_ref):
         return None
-    filters = filters_fingerprint(fetcher.source)
-    copy = await copies.read(fetcher.clone_source_id, fetcher.branch, filters)
+    wanted = (fetcher.clone_source_id, fetcher.branch, filters_fingerprint(fetcher.source))
+    if (
+        moved_at is not None
+        and refused_for is None
+        and not await copies.found_gone_since(*wanted, moved_at)
+    ):
+        return None
+    copy = await copies.read(*wanted)
     if copy.bundle is None:
         if refused_for is not None:
             metrics.increment(_FROM_COPY_METRIC, tags={"outcome": copy.outcome})
@@ -3187,6 +3200,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 refuse=lambda: refusal_notes.refused(
                     *branch_key, scope_id, since=_first_missed(branch_key, asked_at)
                 ),
+                moved_at=moved_at,
                 refused_for=refused_for,
             )
 

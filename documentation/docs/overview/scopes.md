@@ -1602,6 +1602,10 @@ How a copy is served, by a server whose clone lacks the branch:
   if the client holds no policy yet or the commit of the copy. The server still
   asks for a fetch of the branch, which may be back. A branch that the clone has
   always comes before its copy.
+- A scope that was moved to the branch, or stored on it, since a check last found
+  the branch gone waits for that fetch first, up to 10 seconds, and gets the copy
+  if it doesn't bring the branch. While no scope names a branch, no check removes
+  its copy when the branch is back.
 - A client that holds another commit gets a 503 with `Retry-After`, and keeps the
   policy it has: its commit may be a newer one than the copy's.
 - When there is no copy, or Redis doesn't give it within

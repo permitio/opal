@@ -726,6 +726,7 @@ opal_server.scopes.policy_copies module
 opal_server.scopes.policy_copies:PolicyCopies class ()
 opal_server.scopes.policy_copies:PolicyCopies.__init__ function (base_dir, scopes, branches, refused)
 opal_server.scopes.policy_copies:PolicyCopies.ask_for_unfetched async function (since, tracked)
+opal_server.scopes.policy_copies:PolicyCopies.found_gone_since async function (source_id, branch, filters, since)
 opal_server.scopes.policy_copies:PolicyCopies.if_on classmethod function (scopes, service)
 opal_server.scopes.policy_copies:PolicyCopies.on_list async function (seen)
 opal_server.scopes.policy_copies:PolicyCopies.read async function (source_id, branch, filters)
