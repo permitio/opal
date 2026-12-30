@@ -27,7 +27,7 @@ from typing import ClassVar, NamedTuple, NoReturn
 import pytest
 import yaml
 
-from conftest import ThrowawayRepo
+from conftest import ScriptRun, ThrowawayRepo
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / "workflows"
 WORKFLOW_FILES = sorted(WORKFLOWS.glob("*.y*ml"))
@@ -42,7 +42,11 @@ ROOT_PROJECT = "opal-repository"
 PACKAGES_PYTHON = "3.14"
 
 # The required checks of the branch ruleset: (workflow, job name).
-REQUIRED_CHECKS = {("tests.yml", "CI"), ("tests.yml", "pre-commit")}
+REQUIRED_CHECKS = {
+    ("tests.yml", "CI"),
+    ("tests.yml", "pre-commit"),
+    ("on_release.yml", "Release dry run"),
+}
 
 # The jobs that the CI job of tests.yml needs, and of them the ones that run on pull requests
 # only. Adding a job to tests.yml means adding it here and to the CI job's needs.
@@ -71,6 +75,9 @@ RELEASE_IMAGES = {
 
 # The release's and the rebuild's one check that the example stack works: OPA returns its data.
 EXAMPLE_STACK_CHECK = ".github/scripts/example-stack-check.sh"
+
+# It says whether a pull request changes what the release builds or runs, by its RELEASE_PATHS.
+RELEASE_PATHS_SCRIPT = ".github/scripts/release-paths-changed.sh"
 
 # An image repository named in a workflow, and the image names a workflow's shell loops go through.
 IMAGE_REPOSITORY = re.compile(r"permitio/opal-[a-z][a-z-]*")
@@ -228,17 +235,19 @@ def triggers_of(workflow: Workflow) -> Map:
     return map_of(workflow, "on")
 
 
-def pull_request_paths(workflow: Workflow) -> list[str]:
-    """The paths filter of a workflow's pull_request trigger."""
-    return strs_of(map_of(triggers_of(workflow), "pull_request"), "paths")
+def release_paths() -> list[str]:
+    """The paths whose change builds the release's dry run: RELEASE_PATHS of the script."""
+    script = (ROOT / RELEASE_PATHS_SCRIPT).read_text()
+    (body,) = re.findall(r"^RELEASE_PATHS=\(\n(.*?)^\)$", script, re.DOTALL | re.MULTILINE)
+    return shlex.split(body, comments=True)
 
 
-def starts_on_pull_request(workflow: Workflow, path: str) -> bool:
-    """Whether a pull request that changes the file at path starts the workflow.
+def builds_the_dry_run(path: str) -> bool:
+    """Whether a pull request that changes the file at path builds the release's dry run.
 
-    A pattern of the paths filter matches as GitHub's do: * within one directory, ** across them.
+    A path of the script matches as git reads it there: * within one directory, ** across them.
     """
-    return any(PurePosixPath(path).full_match(pattern) for pattern in pull_request_paths(workflow))
+    return any(PurePosixPath(path).full_match(pattern) for pattern in release_paths())
 
 
 def steps_of(job: Job) -> list[Step]:
@@ -557,6 +566,19 @@ def test_the_required_checks_keep_their_names(file_name: str, check: str) -> Non
     assert check in {job.get("name", job_id) for job_id, job in jobs.items()}
 
 
+@pytest.mark.parametrize("file_name", sorted({file_name for file_name, _ in REQUIRED_CHECKS}))
+def test_a_workflow_with_a_required_check_runs_on_every_pull_request(file_name: str) -> None:
+    """GitHub leaves the checks of a workflow that a filter skips pending, for good.
+
+    So a paths or branches filter on the pull_request trigger would block every pull request that
+    it skips.
+    """
+    triggers = triggers_of(load(WORKFLOWS / file_name))
+
+    assert "pull_request" in triggers
+    assert map_of(triggers, "pull_request") == {}
+
+
 class TestCiJob:
     """The CI job of tests.yml, the check that the ruleset requires.
 
@@ -759,7 +781,7 @@ class TestTests:
         """The unit job builds the release's dists from the committed files and checks them.
 
         The release refuses a wheel or an sdist that carries a test module, a conftest.py or a key
-        (check_dist.py), and its dry run starts only on a packaging change. The unit job builds the
+        (check_dist.py), and its dry run builds only on a packaging change. The unit job builds the
         same dists from the committed files, with uv build at the uv the release builds with, and
         runs the same check, so the pull request that adds such a file fails, not the release.
         """
@@ -1916,7 +1938,8 @@ class TestHashedInstalls:
 class TestRelease:
     """on_release.yml: built once, gated and tested, then the same bytes published.
 
-    The jobs that publish run in protected environments, and pull requests get a dry run.
+    The jobs that publish run in protected environments, and a pull request that changes what the
+    release builds or runs gets a dry run, which one check reports.
     """
 
     PUBLISH_JOBS: ClassVar[dict[str, str]] = {
@@ -1934,6 +1957,18 @@ class TestRelease:
             "attest-packages",
         }
     )
+    # The job of the check "Release dry run", and the jobs whose results it reads.
+    DRY_RUN_CHECK = "release-dry-run"
+    DRY_RUN_JOBS = frozenset(
+        {
+            "version",
+            "dependency-audit",
+            "build-images",
+            "test-images",
+            "build-packages",
+            "test-packages",
+        }
+    )
 
     @pytest.fixture
     def workflow(self) -> Workflow:
@@ -1942,6 +1977,26 @@ class TestRelease:
     @pytest.fixture
     def jobs(self, workflow: Workflow) -> dict[str, Job]:
         return jobs_of(workflow)
+
+    def started(self, jobs: dict[str, Job], event_name: str, *, build: str) -> set[str]:
+        """The jobs that start in a run where the version job's output build is as given.
+
+        Every job that starts succeeds. As on GitHub, a job starts when its if: is true and, unless
+        that calls always(), each job it needs started.
+        """
+        context: Map = {
+            "github": {"event_name": event_name},
+            "job": {"status": "success"},
+            "needs": {"version": {"outputs": {"build": build}}},
+        }
+
+        def starts(job_id: str) -> bool:
+            condition = text_of(jobs[job_id], "if")
+            if condition and not truthy(evaluate(condition, context)):
+                return False
+            return "always()" in condition or all(starts(need) for need in needs_of(jobs[job_id]))
+
+        return {job_id for job_id in jobs if starts(job_id)}
 
     @pytest.mark.parametrize("job_id", ["version", "build-packages", "test-packages"])
     def test_the_packages_are_built_and_tested_on_their_python(
@@ -1964,13 +2019,14 @@ class TestRelease:
             repository for repository, _ in RELEASE_IMAGES
         }
 
-    def test_every_dry_run_path_names_files_of_the_repository(self, workflow: Workflow) -> None:
-        """A path that names no file never starts the dry run.
+    def test_every_dry_run_path_names_files_of_the_repository(self) -> None:
+        """A path that names no file never builds the dry run.
 
         A renamed file would leave the release untested on the pull request that changes it.
         """
-        paths = pull_request_paths(workflow)
+        paths = release_paths()
 
+        assert paths
         assert [path for path in paths if not any(ROOT.glob(path))] == []
 
     def test_every_image_of_both_platforms_passes_the_gate_before_any_is_published(
@@ -1996,11 +2052,11 @@ class TestRelease:
 
     def test_a_dry_run_reads_no_secret_variable_or_environment(self, jobs: dict[str, Job]) -> None:
         """The jobs that a pull request runs, from a fork too, use nothing stored."""
-        dry_run: Map = {"github": {"event_name": "pull_request"}, "job": {"status": "success"}}
-        for job_id, job in jobs.items():
-            # A job whose condition is false on a pull request runs on a release only.
-            if "if" in job and not truthy(evaluate(text_of(job, "if"), dry_run)):
-                continue
+        dry_run = self.started(jobs, "pull_request", build="true")
+
+        assert dry_run == {*self.DRY_RUN_JOBS, self.DRY_RUN_CHECK}
+        for job_id in sorted(dry_run):
+            job = jobs[job_id]
             assert context_reads(job, "secrets") == [], job_id
             assert context_reads(job, "vars") == [], job_id
             assert "environment" not in job, job_id
@@ -2064,6 +2120,158 @@ class TestRelease:
         }
 
         assert release_only == self.RELEASE_ONLY
+
+    def test_a_release_starts_every_job_but_the_dry_runs_check(self, jobs: dict[str, Job]) -> None:
+        """No condition of the dry run holds back a release, and no job waits for its check."""
+        assert self.started(jobs, "release", build="true") == set(jobs) - {self.DRY_RUN_CHECK}
+
+    def test_a_pull_request_that_changes_no_file_of_the_release_builds_nothing(
+        self, jobs: dict[str, Job]
+    ) -> None:
+        """Only the job that decides it and the check, which must report on it too, start."""
+        assert self.started(jobs, "pull_request", build="false") == {"version", self.DRY_RUN_CHECK}
+
+    @pytest.mark.parametrize(
+        ("event_name", "changed", "builds"),
+        [
+            pytest.param("release", None, True, id="a release, which skips the script"),
+            pytest.param("release", "false", True, id="a release, whatever the script says"),
+            pytest.param("pull_request", "true", True, id="a pull request that changes a path"),
+            pytest.param("pull_request", "false", False, id="a pull request that does not"),
+            pytest.param("pull_request", None, False, id="a pull request without an answer"),
+        ],
+    )
+    def test_a_release_always_builds_and_a_pull_request_when_the_script_says_so(
+        self, jobs: dict[str, Job], event_name: str, changed: str | None, *, builds: bool
+    ) -> None:
+        output = text_of(map_of(jobs["version"], "outputs"), "build")
+        context: Map = {
+            "github": {"event_name": event_name},
+            "steps": {"release_paths": {"outputs": {"changed": changed}}},
+        }
+
+        assert evaluate(output, context) is builds
+
+    def test_the_version_job_asks_the_script_about_the_pull_requests_commits(
+        self, jobs: dict[str, Job]
+    ) -> None:
+        steps = steps_of(jobs["version"])
+        (paths,) = [step for step in steps if step.get("id") == "release_paths"]
+        (checkout,) = [step for step in steps if uses_of(step).startswith("actions/checkout@")]
+
+        assert paths["if"] == "github.event_name == 'pull_request'"
+        assert paths["env"] == {
+            "BASE": "${{ github.event.pull_request.base.sha }}",
+            "HEAD": "${{ github.event.pull_request.head.sha }}",
+        }
+        assert run_of(paths) == f'{RELEASE_PATHS_SCRIPT} "$BASE" "$HEAD" >>"$GITHUB_OUTPUT"'
+        assert map_of(checkout, "with")["fetch-depth"] == 0
+        assert steps.index(checkout) < steps.index(paths)
+
+    def test_the_dry_runs_check_reads_the_result_of_every_job_of_the_dry_run(
+        self, jobs: dict[str, Job]
+    ) -> None:
+        """A job that is added to the dry run and not to the check's needs could fail unseen.
+
+        The check runs whatever those jobs did: GitHub counts a skipped required check as passed.
+        """
+        check = jobs[self.DRY_RUN_CHECK]
+        (step,) = steps_of(check)
+
+        assert check["if"] == "always() && github.event_name == 'pull_request'"
+        assert set(needs_of(check)) == self.DRY_RUN_JOBS
+        assert set(jobs) - self.RELEASE_ONLY - {"notify", self.DRY_RUN_CHECK} == self.DRY_RUN_JOBS
+        assert step["env"] == {
+            "NEEDS": "${{ toJSON(needs) }}",
+            "BUILD": "${{ needs.version.outputs.build }}",
+        }
+
+    def run_the_dry_runs_check(
+        self, repo: ThrowawayRepo, *, build: str, others: str, **results: str
+    ) -> ScriptRun:
+        """Run the check's step on made-up results of the jobs it needs.
+
+        Args:
+            repo: The throwaway repository to run it in.
+            build: The version job's output build.
+            others: The result of every job but version, which succeeded.
+            **results: The results that differ, by job id with _ for -.
+        """
+        workflow = load(WORKFLOWS / "on_release.yml")
+        (step,) = steps_of(jobs_of(workflow)[self.DRY_RUN_CHECK])
+        ended = dict.fromkeys(sorted(self.DRY_RUN_JOBS), others) | {"version": "success"}
+        ended |= {job_id.replace("_", "-"): result for job_id, result in results.items()}
+        assert set(ended) == self.DRY_RUN_JOBS, "a result of a job that the check does not need"
+        needs = {job_id: {"result": result, "outputs": {}} for job_id, result in ended.items()}
+        write_step(repo, workflow, step)
+        return repo.run("run-step.sh", env={"NEEDS": json.dumps(needs), "BUILD": build})
+
+    @pytest.mark.parametrize(("build", "others"), [("true", "success"), ("false", "skipped")])
+    def test_the_dry_runs_check_passes_when_all_was_built_or_nothing_had_to_be(
+        self, throwaway_repo: ThrowawayRepo, build: str, others: str
+    ) -> None:
+        result = self.run_the_dry_runs_check(throwaway_repo, build=build, others=others)
+
+        assert result.returncode == 0, result.output
+        assert "::error" not in result.output
+
+    @pytest.mark.parametrize("job_id", sorted(DRY_RUN_JOBS))
+    @pytest.mark.parametrize("ended", ["failure", "cancelled", "skipped"])
+    def test_the_dry_runs_check_fails_when_a_job_of_the_dry_run_did_not_succeed(
+        self, throwaway_repo: ThrowawayRepo, job_id: str, ended: str
+    ) -> None:
+        """Skipped too: a build that should have run and did not is not a dry run that passed."""
+        result = self.run_the_dry_runs_check(
+            throwaway_repo, build="true", others="success", **{job_id.replace("-", "_"): ended}
+        )
+
+        assert result.returncode == 1, result.output
+        assert f"but: {job_id} {ended}\n" in result.output
+
+    def test_the_dry_runs_check_names_every_job_that_did_not_succeed(
+        self, throwaway_repo: ThrowawayRepo
+    ) -> None:
+        result = self.run_the_dry_runs_check(
+            throwaway_repo,
+            build="true",
+            others="success",
+            build_images="failure",
+            test_images="skipped",
+        )
+
+        assert result.returncode == 1, result.output
+        assert "but: build-images failure, test-images skipped\n" in result.output
+
+    def test_the_dry_runs_check_fails_when_the_script_could_not_tell(
+        self, throwaway_repo: ThrowawayRepo
+    ) -> None:
+        """The version job fails with its script, its output says false, and nothing is built."""
+        result = self.run_the_dry_runs_check(
+            throwaway_repo, build="false", others="skipped", version="failure"
+        )
+
+        assert result.returncode == 1, result.output
+        assert "but: version failure\n" in result.output
+
+    def test_the_dry_runs_check_fails_when_a_job_ran_that_should_not_have(
+        self, throwaway_repo: ThrowawayRepo
+    ) -> None:
+        result = self.run_the_dry_runs_check(
+            throwaway_repo, build="false", others="skipped", build_packages="success"
+        )
+
+        assert result.returncode == 1, result.output
+        assert "but: build-packages success\n" in result.output
+
+    @pytest.mark.parametrize("build", ["", "maybe"])
+    @pytest.mark.parametrize("others", ["success", "skipped"])
+    def test_the_dry_runs_check_fails_without_a_word_on_whether_to_build(
+        self, throwaway_repo: ThrowawayRepo, build: str, others: str
+    ) -> None:
+        result = self.run_the_dry_runs_check(throwaway_repo, build=build, others=others)
+
+        assert result.returncode == 1, result.output
+        assert "the version job did not say whether to build" in result.output
 
     def test_release_images_carry_provenance_and_an_sbom(self, jobs: dict[str, Job]) -> None:
         (build,) = [
@@ -2141,7 +2349,6 @@ class TestRelease:
         assert map_of(download, "with")["pattern"] == "digest-*"
 
     def test_runs_as_a_dry_run_on_pull_requests(self, workflow: Workflow) -> None:
-        triggers = triggers_of(workflow)
         # What decides the release's build, its gate and its scanners' versions.
         decides = [
             ".github/workflows/on_release.yml",
@@ -2152,12 +2359,10 @@ class TestRelease:
             "docker/Dockerfile",
         ]
 
-        assert set(triggers) == {"release", "pull_request"}
-        assert [name for name in decides if not starts_on_pull_request(workflow, name)] == []
+        assert set(triggers_of(workflow)) == {"release", "pull_request"}
+        assert [name for name in decides if not builds_the_dry_run(name)] == []
 
-    def test_every_workflow_script_starts_the_dry_run_and_its_tests_do_not(
-        self, workflow: Workflow
-    ) -> None:
+    def test_every_workflow_script_builds_the_dry_run_and_its_tests_do_not(self) -> None:
         """A change to any script of .github/scripts runs the release's build on the pull request.
 
         Their tests run in tests.yml; a change to a test alone builds no release.
@@ -2168,12 +2373,10 @@ class TestRelease:
 
         assert top_level
         assert tests
-        assert [path for path in top_level if not starts_on_pull_request(workflow, path)] == []
-        assert [path for path in tests if starts_on_pull_request(workflow, path)] == []
+        assert [path for path in top_level if not builds_the_dry_run(path)] == []
+        assert [path for path in tests if builds_the_dry_run(path)] == []
 
-    def test_builds_with_the_tools_that_uv_lock_pins(
-        self, workflow: Workflow, jobs: dict[str, Job]
-    ) -> None:
+    def test_builds_with_the_tools_that_uv_lock_pins(self, jobs: dict[str, Job]) -> None:
         """No job of the release installs a tool by a name that PyPI resolves on the day.
 
         semver and packaging compute the version, run in the release group of uv.lock, and
@@ -2205,7 +2408,7 @@ class TestRelease:
         for package in PACKAGE_NAMES:
             build_system = map_of(toml(PACKAGES / package / "pyproject.toml"), "build-system")
             assert strs_of(build_system, "requires") == [f"hatchling=={hatchling}"], package
-        assert {"uv.lock", "pyproject.toml"} <= set(pull_request_paths(workflow))
+        assert {"uv.lock", "pyproject.toml"} <= set(release_paths())
 
     def test_builds_the_stamped_packages_from_the_frozen_lock(self, jobs: dict[str, Job]) -> None:
         """The packages are built after the job stamps the release version into them, with --frozen.
@@ -2231,7 +2434,7 @@ class TestRelease:
             assert "--locked" not in code
 
     def test_checks_what_the_packages_will_publish_before_it_keeps_them(
-        self, workflow: Workflow, jobs: dict[str, Job]
+        self, jobs: dict[str, Job]
     ) -> None:
         """check_dist.py fails the build of a dist that must not reach PyPI.
 
@@ -2255,7 +2458,7 @@ class TestRelease:
         assert "if" not in steps[check]
         assert map_of(steps[keep], "with")["path"] == "packages/opal-*/dist/"
         assert ".github/scripts/check_dist.py packages/opal-*/dist/*" in runs[check]
-        assert starts_on_pull_request(workflow, ".github/scripts/check_dist.py")
+        assert builds_the_dry_run(".github/scripts/check_dist.py")
 
     def test_only_the_pypi_environment_publishes_to_pypi(self, jobs: dict[str, Job]) -> None:
         publishers = {
@@ -2311,7 +2514,7 @@ class TestRelease:
             assert "upload_url" not in yaml.safe_dump(job), job_id
 
     def test_the_example_stack_fails_the_release_when_opa_lacks_the_data(
-        self, workflow: Workflow, jobs: dict[str, Job]
+        self, jobs: dict[str, Job]
     ) -> None:
         """The release fails when OPA never gets the example stack's data.
 
@@ -2327,7 +2530,7 @@ class TestRelease:
         assert EXAMPLE_STACK_CHECK in runs
         assert runs.index(EXAMPLE_STACK_CHECK) > stack_up
         assert not any("jq '.result" in run for run in runs)
-        assert starts_on_pull_request(workflow, EXAMPLE_STACK_CHECK)
+        assert builds_the_dry_run(EXAMPLE_STACK_CHECK)
 
 
 def test_nothing_the_repository_installs_is_an_upload_tool() -> None:
@@ -2438,8 +2641,9 @@ def test_every_notify_job_posts_with_the_slack_webhook(file_name: str, notice: N
     notify = jobs["notify"]
     (post,) = slack_posts(notify)
     inputs = map_of(post, "with")
-    # tests.yml: the required check's job; the release and the rebuild: every job.
-    needs = {"ci"} if file_name == "tests.yml" else set(jobs) - {"notify"}
+    # tests.yml: the required check's job; the release and the rebuild: every job but the check of
+    # the release's dry run, which a release skips.
+    needs = {"ci"} if file_name == "tests.yml" else set(jobs) - {"notify", "release-dry-run"}
 
     assert notify["if"] == notice.condition
     assert environment_name(notify) == notice.environment
@@ -3339,14 +3543,14 @@ VERSIONED_UBUNTU = re.compile(r"ubuntu-\d+\.\d+")
 class TestEveryWorkflow:
     """Facts true of every workflow and of every job in one."""
 
-    def test_only_the_ci_job_and_the_slack_messages_run_in_a_cancelled_run(self) -> None:
+    def test_only_the_checks_and_the_slack_messages_run_in_a_cancelled_run(self) -> None:
         """always() is true even in a run someone cancelled.
 
-        The CI job, the required check, needs it: a skipped required check counts as passed. The
-        notify jobs report a cancelled run too. Every step that posts to Slack, the step that posts
-        when the action did not start, and the steps that fail the security jobs after their
-        message run whatever the steps before them did. Everything else that must run after a
-        failure uses !cancelled().
+        The CI job and the check of the release's dry run need it: a skipped required check counts
+        as passed. The notify jobs report a cancelled run too. Every step that posts to Slack, the
+        step that posts when the action did not start, and the steps that fail the security jobs
+        after their message run whatever the steps before them did. Everything else that must run
+        after a failure uses !cancelled().
         """
         found = [
             (workflow, job_id, text_of(step, "name") or None)
@@ -3359,6 +3563,7 @@ class TestEveryWorkflow:
             ("on_release.yml", "notify", None),
             ("on_release.yml", "notify", "Post to Slack"),
             ("on_release.yml", "notify", NOT_POSTED_STEP),
+            ("on_release.yml", "release-dry-run", None),
             ("rebuild_images.yml", "notify", None),
             ("rebuild_images.yml", "notify", "Post to Slack"),
             ("rebuild_images.yml", "notify", NOT_POSTED_STEP),

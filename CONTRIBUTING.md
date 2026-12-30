@@ -283,8 +283,11 @@ all jobs" builds new ones, and stops at a version that is already published: rel
 instead.
 
 The workflow's dry run on a pull request builds and tests the same artifacts under a
-`0.0.0-dev<run number>` version, and publishes nothing. It starts for a change to any script of
-`.github/scripts`, among the other files the release reads.
+`0.0.0-dev<run number>` version, and publishes nothing. The workflow runs on every pull request, and
+builds only when the pull request changes a file that the release reads: `RELEASE_PATHS` in
+`.github/scripts/release-paths-changed.sh` lists them, any script of `.github/scripts` among them.
+Its check, `Release dry run`, reports either way: it passes when everything was built and tested, or
+when nothing had to be. When you add a file that the release reads, add it to that list.
 
 Before a release, move the pins that Dependabot does not, each to a release at least 7 days old:
 - the tools of `.github/binaries.lock` (gitleaks, OPA, prek, Trivy, TruffleHog and uv), which the
@@ -295,7 +298,12 @@ Before a release, move the pins that Dependabot does not, each to a release at l
 - BuildKit, binfmt and the SBOM scanner of the image builds, by version and digest in
   `on_release.yml`, `rebuild_images.yml`, `tests.yml` and `e2e-github.yml`;
 - the OPA image of `docker/Dockerfile` (`opa_tag` and `opa_digest`) and the Redis service image of
-  `tests.yml`, which follows `app-tests/docker-compose-redis.yml`.
+  `tests.yml`, which follows `app-tests/docker-compose-redis.yml`;
+- in `uv.lock`, the packages that a `pyproject.toml` names with extras, such as `uvicorn[standard]`,
+  `pydantic[email]` and `pyjwt[crypto]`: run `uv lock --upgrade-package <name>` for each, without the
+  extras. Dependabot finds no current version for such a package, and can leave it out of its
+  updates without a word
+  ([dependabot-core#16431](https://github.com/dependabot/dependabot-core/issues/16431)).
 
 The workflow tests fail when two of these that must match do not.
 
