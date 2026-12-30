@@ -30,8 +30,9 @@ from opal_server.config import opal_server_config
 from opal_server.git_cli import (
     GitCliBusyError,
     GitCliError,
+    GitCliLocalError,
+    GitCliLookupError,
     GitCliRefusedSourceError,
-    LowDiskSpaceError,
     UnusableBranchListError,
 )
 from opal_server.git_fetcher import branch_list_key, git_op_in_flight, trouble_kind
@@ -252,10 +253,10 @@ class _Failure(enum.Enum):
 
 
 def _failure_of(error: Exception) -> _Failure:
-    if isinstance(error, (GitCliBusyError, LowDiskSpaceError)):
-        return _Failure.NOT_ASKED
-    if isinstance(error, UnusableBranchListError):
+    if isinstance(error, (UnusableBranchListError, GitCliRefusedSourceError)):
         return _Failure.REFUSED
+    if isinstance(error, GitCliLocalError) and not isinstance(error, GitCliLookupError):
+        return _Failure.NOT_ASKED
     if isinstance(error, (GitCliError, TimeoutError, ScopeSourceRefusedError)):
         no_access = trouble_kind(error) is TroubleKind.NO_ACCESS
         return _Failure.REFUSED if no_access else _Failure.NO_ANSWER
@@ -745,7 +746,7 @@ class RemoteCheckTask:
         """Note that the source's remote gave no good list."""
         failure = _failure_of(error)
         if failure is _Failure.NOT_ASKED:
-            if isinstance(error, LowDiskSpaceError):
+            if isinstance(error, GitCliLocalError) and not isinstance(error, GitCliBusyError):
                 # It fails the source's fetches too, so it counts as one that failed.
                 source_trouble.note_failure(
                     source.source_id, TroubleKind.UNREACHABLE, required=source.required

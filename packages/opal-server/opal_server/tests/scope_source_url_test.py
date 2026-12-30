@@ -38,6 +38,7 @@ from opal_server.config import opal_server_config
 from opal_server.git_cli import (
     GitCliError,
     GitCliLocalError,
+    GitCliLookupError,
     GitCliRefusedSourceError,
     cli_clone,
     cli_fetch,
@@ -1404,7 +1405,7 @@ def test_a_name_with_no_address_is_still_refused(
     [
         pytest.param(
             socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution"),
-            GitCliLocalError,
+            GitCliLookupError,
             "could not be looked up",
             id="EAI_AGAIN",
         ),
@@ -1437,7 +1438,7 @@ def test_git_s_command_line_refuses_only_a_name_with_no_address(
 
     Where git's command line gets the addresses to connect to: a lookup the
     resolver could not do fails the op on the server's side
-    (GitCliLocalError), and only a name with no address is a refused source
+    (GitCliLookupError), and only a name with no address is a refused source
     (GitCliRefusedSourceError).
     """
     lookup_raises(error)

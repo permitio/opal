@@ -414,6 +414,19 @@ async def test_a_list_of_branches_whose_lookup_hangs_fails_at_its_limit(
 
 
 @pytest.mark.asyncio
+async def test_a_list_of_branches_whose_lookup_gets_no_answer_fails_as_a_lookup(
+    resolver: _Resolver, git_runs: list[_GitRun], tmp_path: Path
+) -> None:
+    """The remote check takes it for a host that does not answer, and no other local failure."""
+    resolver.answers, resolver.unanswered = {}, True
+
+    with pytest.raises(git_cli.GitCliLookupError, match=_RESOLVER_DOWN):
+        await _fetcher(tmp_path).list_remote_branches(1)
+
+    assert git_runs == []
+
+
+@pytest.mark.asyncio
 async def test_git_does_not_start_when_the_check_left_nothing_of_the_timeout(
     resolver: _Resolver, git_runs: list[_GitRun], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

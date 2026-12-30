@@ -13,7 +13,7 @@ from opal_common.tests.log_capture import capture_records
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import git_fetcher, source_trouble
 from opal_server.config import opal_server_config
-from opal_server.git_cli import GitCliError, LowDiskSpaceError
+from opal_server.git_cli import GitCliError, GitCliLocalError, LowDiskSpaceError
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.owed import RETRY_PACE
 from opal_server.scopes.remote_check import RemoteCheckTask
@@ -219,16 +219,28 @@ async def test_a_required_repository_fails_until_its_host_answers(
         await until(lambda: not failing())
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        LowDiskSpaceError("the clones' filesystem is full"),
+        GitCliLocalError(127, "git not found on PATH"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
 @pytest.mark.asyncio
-async def test_a_required_repository_fails_while_the_disk_is_too_full_to_ask_it(
-    tmp_path: Path, git_origin: GitOrigin, remote: _Remote, monkeypatch: pytest.MonkeyPatch
+async def test_a_required_repository_fails_while_this_server_cannot_run_git_to_ask_it(
+    tmp_path: Path,
+    git_origin: GitOrigin,
+    remote: _Remote,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
 ) -> None:
     """From the second check on, with no fetch that fails for it too, and until one gets to ask."""
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [git_origin.url])
     clock = LoopClock()
     leader = await _leader(tmp_path, git_scope("s0", git_origin.url, "master"))
     failing = leader.service.required_failing
-    remote.fails = LowDiskSpaceError("the clones' filesystem is full")
+    remote.fails = error
     async with leader.checking() as check:
         assert await check.check_now(_source_id(leader)) is None
         assert failing() == {}

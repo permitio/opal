@@ -65,6 +65,7 @@ from opal_server.git_cli import (
     GitCliError,
     GitCliHostKeyError,
     GitCliLocalError,
+    GitCliLookupError,
     GitCliRefusedSourceError,
     RepackMode,
     cli_clone,
@@ -7376,7 +7377,7 @@ class GitPolicyFetcher(PolicyFetcher):
             LowDiskSpaceError: the clones' filesystem has less free space
                 than SCOPES_GIT_MIN_FREE_BYTES.
             ScopeSourceRefusedError: the source's URL is refused.
-            GitCliLocalError: a host name of the source could not be looked
+            GitCliLookupError: a host name of the source could not be looked
                 up (HostLookupError): no refusal of the source.
             SourceLookupTimeoutError: the check ran past the timeout.
         """
@@ -7392,7 +7393,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 clones_dir=self._repo_path.parent,
             )
         except HostLookupError as e:
-            raise GitCliLocalError(128, f"fatal: {e}") from None
+            raise GitCliLookupError(128, f"fatal: {e}") from None
 
     def _network_host(self) -> str | None:
         """share_host of this source."""

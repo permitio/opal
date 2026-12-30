@@ -174,8 +174,16 @@ class GitCliLocalError(GitCliError):
     had ended, and what it reported is not used), the clone or its remote
     is not there, its directory cannot be set up or put in place,
     SCOPES_GIT_SSH_KNOWN_HOSTS cannot be read, a host name could not be
-    looked up (HostLookupError), or the URL is one git cannot be given
+    looked up (GitCliLookupError), or the URL is one git cannot be given
     safely (128).
+    """
+
+
+class GitCliLookupError(GitCliLocalError):
+    """Raised when a host name of the source could not be looked up (HostLookupError).
+
+    The one local failure that the remote can be the reason for: its name
+    servers may be down with it.
     """
 
 
@@ -2778,7 +2786,7 @@ async def _follow_redirects(
         GitCliRefusedSourceError: a redirect is refused: its URL is not
             http(s), does not keep the path git asked for, or fails the
             check; or it is one past MAX_REDIRECTS.
-        GitCliLocalError: a redirect's host name could not be looked up
+        GitCliLookupError: a redirect's host name could not be looked up
             (HostLookupError).
         GitCliTimeoutError: it all took longer than ``timeout``.
     """
@@ -2812,7 +2820,7 @@ async def _follow_redirects(
                 f"fatal: the source's URL redirects to {host}, which is refused: {e}",
             ) from e
         except HostLookupError as e:
-            raise GitCliLocalError(
+            raise GitCliLookupError(
                 128, f"fatal: the source's URL redirects to {host}, and {e}"
             ) from None
     msg = "unreachable"
@@ -3046,14 +3054,14 @@ def pinned_resolve(
     Raises:
         GitCliRefusedSourceError: the name resolves to a refused address, or to
             none.
-        GitCliLocalError: the name could not be looked up (HostLookupError).
+        GitCliLookupError: the name could not be looked up (HostLookupError).
     """
     try:
         pinned = pinned_http_addresses(url, resolved)
     except ScopeSourceRefusedError as e:
         raise GitCliRefusedSourceError(128, f"fatal: {e}") from None
     except HostLookupError as e:
-        raise GitCliLocalError(128, f"fatal: {e}") from None
+        raise GitCliLookupError(128, f"fatal: {e}") from None
     if pinned is None or not _git_pins():
         return None
     return pinned
@@ -3069,14 +3077,14 @@ def pinned_connect(url: str, resolved: ResolvedHosts | None = None) -> tuple[str
     Raises:
         GitCliRefusedSourceError: the name resolves to a refused address, or to
             none.
-        GitCliLocalError: the name could not be looked up (HostLookupError).
+        GitCliLookupError: the name could not be looked up (HostLookupError).
     """
     try:
         return connect_address(url, resolved)
     except ScopeSourceRefusedError as e:
         raise GitCliRefusedSourceError(128, f"fatal: {e}") from None
     except HostLookupError as e:
-        raise GitCliLocalError(128, f"fatal: {e}") from None
+        raise GitCliLookupError(128, f"fatal: {e}") from None
 
 
 def _at_address(url: str, address: str) -> str:
