@@ -1535,7 +1535,9 @@ A server that finds at least one usable clone of a stored scope in
   `OPAL_SCOPES_READY_REQUIRED_REPOS` set it does so only for the repositories
   listed there, and the scopes leader clones the others once the workers run.
   Without a list, a missing clone on a host that does not answer holds the
-  start for up to `OPAL_SCOPES_GIT_CLONE_TIMEOUT`.
+  start for up to `OPAL_SCOPES_GIT_CLONE_TIMEOUT`. A damaged clone is deleted
+  before it is cloned again, so all of its scopes have no policy until its host
+  answers, also those on a branch that the damage did not reach.
 - The leader's first sync pass fetches every clone and tells the clients what
   changed. A clone whose host does not answer is tried again until that works,
   as after every sync pass of every scope.
@@ -1590,9 +1592,11 @@ How long there is a copy:
 - It is removed when the repository has the branch again.
 - Otherwise each check that finds the branch gone keeps it for 7 more days. When
   no scope names the branch any more, it ends within 7 days.
-- A server that starts and misses a branch puts it on a list in Redis. The other
-  servers read that list every 10 seconds and check the repository at once. So
-  the copy doesn't have to wait for the next regular check.
+- A new server that misses a branch puts it on a list in Redis as it starts. One
+  that starts from the clones on its disk does so when it first checks the
+  repository. The other servers read that list every 10 seconds and check the
+  repository at once. So the copy doesn't have to wait for their next regular
+  check.
 
 Scopes with the same repository, credentials, branch and filters share a copy.
 When Redis fails or is slow, no copy is made and the server goes on without: no
