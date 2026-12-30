@@ -876,6 +876,7 @@ class ScopesService:
         fresh_within: float | None = None,
         also_branches: Collection[str] = (),
         counts_in_backoff: bool = True,
+        only_tells: bool = False,
     ) -> str | None:
         """Sync one scope's policy source.
 
@@ -916,6 +917,10 @@ class ScopesService:
         ``also_branches`` and ``counts_in_backoff`` are set by such a try
         again: the other branches its fetch asks for, and whether a failure
         counts towards the source's backoff (see GitPolicyFetcher).
+
+        ``only_tells`` is set by tell_owed_scopes. Its sync clones or fetches
+        only a source whose last clone or fetch worked: a failed one is tried
+        again for all of the source's scopes at once, by fetch_owed_clones.
 
         ``honor_backoff`` marks this call as pass-originated, or as the sync
         a bundle request asked for because the scope's branch was missing from
@@ -985,6 +990,7 @@ class ScopesService:
                 liveness_probe=self._liveness_probe(scope.scope_id, source_id),
                 also_branches=also_branches,
                 counts_in_backoff=counts_in_backoff,
+                only_tells=only_tells,
             )
 
             try:
@@ -1671,7 +1677,7 @@ class ScopesService:
         that did not tell its clients.
         """
         try:
-            await self.sync_scope(scope_id=scope_id)
+            await self.sync_scope(scope_id=scope_id, only_tells=True)
         except ScopeNotFoundError:
             self.owed.drop(scope_id)
             self.forget_scope(scope_id)

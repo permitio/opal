@@ -5100,6 +5100,7 @@ class GitPolicyFetcher(PolicyFetcher):
         liveness_probe: Callable[[], Awaitable[bool]] | None = None,
         also_branches: Collection[str] = (),
         counts_in_backoff: bool = True,
+        only_tells: bool = False,
     ) -> None:
         """Make the fetcher of one sync of a scope.
 
@@ -5114,6 +5115,8 @@ class GitPolicyFetcher(PolicyFetcher):
             counts_in_backoff: Whether a clone or fetch of this sync that fails counts towards the
                 source's failure backoff and its repo_fetch_failures. Not for a try again that
                 nobody asked for: those are many, and would back the source off for days.
+            only_tells: The sync is there to tell the scope's clients what the clone has. It
+                leaves a source alone whose last clone or fetch failed (_left_to_a_try_again).
         """
         super().__init__(callbacks)
         self._base_dir = GitPolicyFetcher.base_dir(base_dir)
@@ -5134,6 +5137,7 @@ class GitPolicyFetcher(PolicyFetcher):
         self.fetched: frozenset[str] | None = frozenset()
         self._also_branches = frozenset(also_branches)
         self._counts_in_backoff = counts_in_backoff
+        self._only_tells = only_tells
         # Why this sync could not read the remote although it was to; None when
         # it did, or had no need to. UNREACHABLE too when it was not tried (no
         # git slot free, the clone in use, the source in backoff).
@@ -6206,16 +6210,30 @@ class GitPolicyFetcher(PolicyFetcher):
                 # fallthrough to clean clone
                 if not minted_lock and not await self._scope_still_on_source():
                     return False
-                await self._clone()
+                if not self._left_to_a_try_again():
+                    await self._clone()
                 return False
+
+    def _left_to_a_try_again(self) -> bool:
+        """Whether this sync leaves a clone or fetch it needs to what tries the source again.
+
+        One that only tells the scope's clients does, once the source's last clone or fetch
+        failed. What tries that again does it once for all of the source's scopes, at a pace of
+        its own. Each scope that is owed a notice would try for itself, one after the other.
+        """
+        trouble = source_trouble.kind_of(self._source_id) if self._only_tells else None
+        if trouble is None:
+            return False
+        self._note_trouble(trouble)
+        return True
 
     @asynccontextmanager
     async def _lock_for_sync(self, *, honor_backoff: bool) -> AsyncGenerator[bool]:
         """lock_source for this sync, listed in _asked_syncs meanwhile if somebody asked for it.
 
-        Nobody asked for a sync that honours the backoff, for a pass's, or for a fetch tried
-        again. Such a try names the branches it is for (also_branches); it does not count in the
-        backoff at first, and does later.
+        Nobody asked for a sync that honours the backoff, for a pass's, for one that only tells
+        the scope's clients, or for a fetch tried again. Such a try names the branches it is for
+        (also_branches); it does not count in the backoff at first, and does later.
 
         Yields what lock_source yields.
         """
@@ -6223,6 +6241,7 @@ class GitPolicyFetcher(PolicyFetcher):
             not honor_backoff
             and self._counts_in_backoff
             and not self._also_branches
+            and not self._only_tells
             and _running_sync_pass() is None
         )
         if asked:
@@ -6387,6 +6406,8 @@ class GitPolicyFetcher(PolicyFetcher):
             # and no other sync waits. The change check below
             # reads what the clone holds.
             should_fetch = False
+        if should_fetch and self._left_to_a_try_again():
+            return False
         fetched = False
         if should_fetch and not self._tried_earlier_in_pass("fetch"):
             fetch = await self._fetch_in_sync(

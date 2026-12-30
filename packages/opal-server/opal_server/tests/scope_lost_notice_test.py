@@ -6,6 +6,7 @@ is owed the notice: the leader syncs it again, after a gap at once, else after a
 until its clients were told the head the clone has by then.
 """
 
+import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Never, override
@@ -16,7 +17,9 @@ import pytest
 from opal_common.schemas.policy import PolicyUpdateMessage
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock, loop_turns
+from opal_server import git_fetcher
 from opal_server.config import opal_server_config
+from opal_server.git_cli import GitCliError
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.owed import RETRY_PACE
 from opal_server.tests.backbone_freeze_test import _running, _Worker
@@ -273,6 +276,72 @@ async def test_a_scope_deleted_or_without_its_branch_leaves_the_list(
         clock.advance(RETRY_PACE[0])
         await until(lambda: not leader.service.owed)
     assert leader.clients.notices == []
+
+
+def _lose_the_branch(clone: Path) -> None:
+    repo = pygit2.Repository(str(clone))
+    repo.references.delete("refs/remotes/origin/master")
+    repo.free()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lose", [shutil.rmtree, _lose_the_branch], ids=["clone", "branch"])
+async def test_owed_scopes_leave_a_repository_that_fails_to_what_tries_it_again(
+    tmp_path: Path,
+    git_origin: GitOrigin,
+    monkeypatch: pytest.MonkeyPatch,
+    lose: Callable[[Path], None],
+) -> None:
+    """Their clone has nothing to tell them of, and its repository does not answer.
+
+    Without the change each of them clones or fetches it for itself, one after the other and
+    again and again, and each failure doubles the time the source is left alone.
+    """
+    clock = LoopClock()
+    scope_ids = [f"s{n}" for n in range(12)]
+    leader = _leader(tmp_path, git_origin, *scope_ids)
+    leader.clients.refuses = lambda _scope_id: True
+    await leader.service.sync_scopes()
+    leader.clients.refuses = lambda _scope_id: False
+    lose(leader.clone_of("s0"))
+    asked: list[str] = []
+    synced: list[str] = []
+    sync_scope = leader.service.sync_scope
+
+    async def no_answer(*_args: object, **options: Any) -> Never:
+        asked.append("git")
+        options["on_gone"](False)  # noqa: FBT003  # OnGone takes its flag positionally
+        raise GitCliError(128, "fatal: unable to access the remote: Failed to connect")
+
+    async def counted(*, scope_id: str, **options: Any) -> None:
+        await sync_scope(scope_id=scope_id, **options)
+        synced.append(scope_id)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(leader.service, "sync_scope", counted)
+        patched.setattr(git_fetcher, "cli_clone", no_answer)
+        patched.setattr(git_fetcher, "cli_fetch", no_answer)
+        async with leader.telling_owed_scopes():
+            await loop_turns()
+            for _ in range(4):
+                tried = len(synced)
+                clock.advance(RETRY_PACE[-1])
+                await until(lambda tried=tried: len(synced) > tried)
+                await until(
+                    lambda: not any(c.running for c in leader.service.owed._clones.values())
+                )
+    assert asked == ["git"]
+    source_id = GitPolicyFetcher.source_id(leader.store.scopes["s0"].policy)
+    assert GitPolicyFetcher.source_backoff[source_id].consecutive_failures == 1
+    assert len(leader.service.owed) == len(scope_ids)
+
+    async with leader.trying_again():
+        await loop_turns()
+        clock.advance(RETRY_PACE[-1])
+        await until(lambda: not leader.service.fetches)
+        clock.advance(RETRY_PACE[-1])
+        await until(lambda: not leader.service.owed)
+    assert sorted(leader.clients.notices) == sorted((s, _head(git_origin)) for s in scope_ids)
 
 
 @pytest.mark.asyncio
