@@ -27,9 +27,8 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock, loop_turns
-from opal_server.backbone import POSTGRES_NOTIFY_MAX_BYTES
+from opal_server.backbone import POSTGRES_NOTIFY_MAX_BYTES, broadcast_bytes
 from opal_server.config import opal_server_config
-from opal_server.data.data_update_publisher import _broadcast_bytes
 from opal_server.git_cli import GitCliError
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import api as scopes_api
@@ -164,7 +163,7 @@ async def test_a_note_of_too_many_scopes_means_every_scope_on_the_branch(
     await asyncio.sleep(1.5 * NOTE_PACE)
 
     assert pubsub.named() == [["first"], scope_ids if are_named else None]
-    sizes = [_broadcast_bytes(_REFUSED_TOPIC, data) for _, data in pubsub.published]
+    sizes = [broadcast_bytes(_REFUSED_TOPIC, data) for _, data in pubsub.published]
     assert max(sizes) < POSTGRES_NOTIFY_MAX_BYTES
 
 

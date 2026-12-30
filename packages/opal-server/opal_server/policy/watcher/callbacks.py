@@ -1,7 +1,6 @@
 from functools import partial
 from typing import TYPE_CHECKING
 
-from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from git import Repo
 from opal_common.async_utils import run_sync
 from opal_common.git_utils.commit_viewer import (
@@ -22,6 +21,7 @@ from opal_common.topics.utils import policy_topics, remove_prefix
 from opal_server.backbone import (
     POSTGRES_NOTIFY_MAX_BYTES,
     backbone_is_postgres,
+    broadcast_bytes,
 )
 from opal_server.config import opal_server_config
 
@@ -148,16 +148,6 @@ def create_policy_update(
         return PolicyUpdateMessageNotification(topics=topics, update=message)
 
 
-def _broadcast_bytes(topic: str, update: PolicyUpdateMessage) -> int:
-    """Return how many bytes the broadcast of ``update`` on ``topic`` takes.
-
-    The size is that of the broadcast the broadcaster sends to the backbone
-    (with a notifier id of its own).
-    """
-    note = BroadcastNotification(notifier_id="0" * 32, topics=[topic], data=update.model_dump())
-    return len(note.model_dump_json().encode())
-
-
 def publications_of(
     notification: PolicyUpdateMessageNotification,
     topic_prefix: str = "",
@@ -192,7 +182,7 @@ def publications_of(
         return [notification]
     update = notification.update
     longest_topic = max(notification.topics, key=len)
-    size = _broadcast_bytes(topic_prefix + longest_topic, update)
+    size = broadcast_bytes(topic_prefix + longest_topic, update.model_dump())
     if size < POSTGRES_NOTIFY_MAX_BYTES:
         return [notification]
     logger.log(

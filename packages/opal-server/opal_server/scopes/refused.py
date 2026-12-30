@@ -25,9 +25,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from opal_common.async_utils import run_sync
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
-from opal_server.backbone import POSTGRES_NOTIFY_MAX_BYTES
+from opal_server.backbone import POSTGRES_NOTIFY_MAX_BYTES, broadcast_bytes
 from opal_server.config import opal_server_config
-from opal_server.data.data_update_publisher import _broadcast_bytes
 from opal_server.git_fetcher import clone_has_branch, fetch_mark_after
 from pydantic import BaseModel, ValidationError
 
@@ -142,7 +141,7 @@ class _Collected:
             since=self.since,
             ahead=self.ahead,
         ).model_dump()
-        size = _broadcast_bytes(opal_server_config.SCOPES_REFUSED_TOPIC, note)
+        size = broadcast_bytes(opal_server_config.SCOPES_REFUSED_TOPIC, note)
         if size >= POSTGRES_NOTIFY_MAX_BYTES:
             note["scope_ids"] = None
         return note

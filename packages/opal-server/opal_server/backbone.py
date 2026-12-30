@@ -9,6 +9,7 @@ publishes for clients while the backbone is in a gap (``BROADCAST_FREEZE_ON_DISC
 from typing import TYPE_CHECKING, Any, override
 
 from fastapi_websocket_pubsub import PubSubEndpoint
+from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.topics.utils import POLICY_PREFIX
@@ -39,6 +40,23 @@ def backbone_is_postgres(uri: object) -> bool:
         return False
     scheme = uri.split("://", 1)[0].lower()
     return scheme.split("+", 1)[0] in ("postgres", "postgresql")
+
+
+def broadcast_bytes(topic: str, payload: object) -> int:
+    """How many bytes the broadcast of ``payload`` on ``topic`` takes on the backbone.
+
+    That is as the broadcaster sends it (with a notifier id of its own), to compare with
+    ``POSTGRES_NOTIFY_MAX_BYTES``.
+
+    Args:
+        topic: The topic, with its prefix.
+        payload: The data published, JSON-serializable.
+
+    Returns:
+        The size in bytes.
+    """
+    notification = BroadcastNotification(notifier_id="0" * 32, topics=[topic], data=payload)
+    return len(notification.model_dump_json().encode())
 
 
 def topic_for_log(topic: object) -> object:

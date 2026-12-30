@@ -11,6 +11,7 @@ opal_server.backbone:PublishFrozenError class (Exception)
 opal_server.backbone:TOPICS_SHOWN attribute
 opal_server.backbone:TOPIC_CHARS_SHOWN attribute
 opal_server.backbone:backbone_is_postgres function (uri)
+opal_server.backbone:broadcast_bytes function (topic, payload)
 opal_server.backbone:frozen_publish_kind function (topics)
 opal_server.backbone:topic_for_log function (topic)
 opal_server.backbone:topics_for_log function (topics)
