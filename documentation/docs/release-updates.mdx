@@ -25,6 +25,212 @@ Read more about **[OPAL+ here](/opal-plus/introduction)**.
 
 ---
 
+## OPAL - 0.10.2
+
+This release is about scopes: a policy change reaches every client it is for, a new client gets
+its first policy sooner, and a server can go on serving while a git host is down or a branch is
+gone. The fixes for scopes are in the server, so clients of an earlier release get them too. Every
+new setting is off by default.
+
+#### Check before you upgrade to 0.10.2
+
+- **A Redis user limited by an ACL.** In scopes mode the server uses new keys: the hashes
+  `permit.io/ScopeFilterChanges`, `permit.io/ScopeMoves` and `permit.io/ScopeTokenCutoffs`. The
+  user needs them, and the commands `HGET`, `HSCAN`, `HSET`, `HDEL` and `EVAL`. Without them, a
+  `PUT /scopes` that creates or moves a scope or changes its filters, and a `DELETE`, fail and
+  change nothing. With `OPAL_SCOPES_KEEP_LAST_POLICY=redis` it also needs the keys
+  `permit.io/PolicyCopy:*`, `permit.io/PolicyCopies` and `permit.io/PolicyCopiesWanted`, and the
+  commands `EXPIRE` and `HINCRBY`.
+- **`OPAL_ENABLE_DATADOG_APM=true` together with `DD_TRACE_ENABLED=false`.** OPAL sent traces with
+  these two until now, and no longer does. Unset `DD_TRACE_ENABLED` to keep them.
+- **opal-client with `OPAL_POLICY_UPDATER_ENABLED=false` and a readiness probe on `/ready`.** The
+  probe never passed. It now does, so the client starts to get traffic.
+- **A probe or script that compares the whole body of the server's `/healthcheck`** with
+  `{"status": "ok"}`. With `OPAL_SCOPES_READY_REQUIRED_REPOS` set the body can now have one more
+  field. Compare the status code, or the `status` field.
+- **Monitors on logs and metrics:**
+  - `opal_server.scopes.git_op_failures` also counts the tries that the server makes by itself
+    after a failed refresh: up to one a minute for each clone while a git host is down.
+    `opal_server.scopes.repo_fetch_failures` doesn't count them for the first 24 hours.
+  - `opal_server.policy_repo.history_rewritten` counts a force push once for each branch, not once
+    for each scope on it, and its WARNING starts with the branch.
+  - `Triggering policy update for scope` is logged at INFO only for the first scope told of a
+    change, and at DEBUG for the others. `Told <n> scopes of <m> new commits` (INFO) sums it up.
+  - The two warnings of a clone's purge with the text `confirming defensively` now say
+    `not confirming`.
+- **A service that reads a scope with `GET /scopes/<scope_id>` and sends it back with
+  `PUT /scopes`.** It now stores `***` in the inline `data` of the scope's entries too, as it
+  already did in their `config`. Send the original instead.
+- **A scope with the id `summary`.** `GET /scopes/summary` is a route of its own now. The other
+  routes of such a scope work as before.
+
+While servers of both releases run, a `revision` and a token cutoff protect nothing yet, and a
+server of 0.10.1 that takes a `PUT /scopes` with other filters leaves the clients on the old ones.
+Use these three once every server runs 0.10.2.
+
+#### Added in 0.10.2
+
+- **A server can serve what it has on its disk after a restart**, while the git host is down. With
+  `OPAL_SCOPES_KEEP_LAST_POLICY=disk`, a server that finds a usable clone in `OPAL_BASE_DIR`
+  fetches nothing before its workers start. By default it waits until each clone's fetch has timed
+  out. Its first sync pass then fetches the clones and tells the clients what changed. The policy
+  served until then can be older than the repository; an INFO line says how old. `OPAL_BASE_DIR`
+  has to outlive the restart. See
+  [A restart while the git host is down](/overview/scopes#start-from-disk).
+
+- **A new server can serve a branch that its repository lost.** With
+  `OPAL_SCOPES_KEEP_LAST_POLICY=redis`, which also does what `disk` does, the servers whose clone
+  has such a branch keep an encrypted copy of its policy in Redis for those without. A copy goes
+  when the repository has the branch again, and otherwise 7 days after the last check that found
+  it gone. It needs `OPAL_SCOPES_SECRETS_KEY` and the regular check below. All copies together take
+  at most `OPAL_SCOPES_KEEP_LAST_POLICY_MAX_MB` (200 by default). It does not cover a new server
+  with an empty disk while the git host is down. See
+  [Copies of lost branches' policies in Redis](/overview/scopes#policy-copies).
+
+- **A regular check of every scope repository.** With
+  [`OPAL_SCOPES_REMOTE_CHECK_INTERVAL`](/getting-started/configuration#opal_scopes_remote_check_interval)
+  above 0, each server asks every repository for the list of its branches once per interval, which
+  downloads no history. It finds a branch that scopes name and the repository no longer has (one
+  WARNING, and the gauge `opal_server.scopes.lost_branches`), a commit that nobody announced, and a
+  git host that is down or back again. It fetches the commits it finds and tells the clients. Leave
+  it off if your refresh call decides when a policy goes out. See
+  [Checking the repositories regularly](/overview/scopes#remote-check).
+
+- **`/healthcheck` says when new policy cannot arrive.** While a repository in
+  [`OPAL_SCOPES_READY_REQUIRED_REPOS`](/getting-started/configuration#opal_scopes_ready_required_repos)
+  cannot be fetched, the body is `{"status": "ok", "policy_updates": "degraded"}`, and the gauge
+  `opal_server.scopes.policy_updates_degraded` is 1. The status code stays 200: the server serves
+  the policy it has. See
+  [Degraded policy updates](/tutorials/monitoring_opal#degraded-policy-updates).
+
+- **A scope can carry a `revision`, so that an older `PUT /scopes` can't replace a newer one.** A
+  PUT with a lower number than the stored one is answered 200 with
+  `{"ignored": true, "revision": <stored>}`, and stores nothing. One with the stored number is a
+  repeat: the clients are told of the scope's policy and data again. A scope without a number is
+  stored as before. See
+  [Keep an older version of a scope from replacing a newer one](/overview/scopes#scope-revision).
+
+- **`GET /scopes/summary` lists the scopes with their branches and commits**, up to 1,000 per page,
+  without credentials and data entries. `commit` is what the answering server has of the branch.
+  See [List the scopes with their commits](/overview/scopes#scopes-summary).
+
+- **`PUT /scopes/<scope_id>/token-cutoff` ends all older tokens of a scope**, without a change of
+  the key or a restart. Tokens that name the scope in `allowed_scopes` and were issued before the
+  given time are refused, and their open `/ws` connections are closed with code 1008. Each server
+  follows within about 10 seconds. `DELETE` of the same path removes the cutoff. See
+  [Ending a scope's older tokens](/overview/scopes#ending-a-scopes-older-tokens).
+
+- **A smaller repack for large scope clones.** With
+  [`OPAL_SCOPES_GIT_REPACK_MODE=geometric`](/getting-started/configuration#opal_scopes_git_repack_mode)
+  git merges only a clone's small packs and keeps the large ones, so the clone's fetches wait for
+  less time. A merge of everything still comes by itself, rarely. It needs git 2.42 or later, which
+  the official images have, and an `OPAL_SCOPES_GIT_REPACK_PACK_LIMIT` of 32 or more. The metrics
+  `opal_server.scopes.git_repack` and `git_repack_seconds` have a new tag, `mode`.
+
+#### Fixed in 0.10.2
+
+Clients that were not told of a policy change:
+
+- **A notice that did not go out is sent again.** When it failed, or fell into a gap of the
+  broadcast backbone, the scope's clients heard of the change only with the branch's next commit.
+  The leader now tries again after 5, 10, 20 and 40 seconds and then every minute, and at once when
+  the gap ends. A message that the broker took and then lost is still not noticed.
+- **A fetch tells every scope whose branch it moved.** Scopes on one repository share a clone, but a
+  refresh told only the clients of the scope it named. Now one refresh is enough for all scopes on
+  the branch. The same goes for a clone that had to be made again.
+- **A `PUT /scopes` that changes only which files a scope serves reaches its clients at once.** A
+  change of `directories`, `extensions`, `manifest` or `bundle_ignore` comes with no commit, so the
+  clients were told nothing, and kept files that the change left out. They now get the whole policy,
+  also at each reconnect until the branch has a commit dated more than a day after the change. For a
+  change made before the upgrade, delete the scope and create it again. See
+  [Changing which files a scope serves](/overview/scopes#scope-filters).
+- **A client that was refused its policy is told once the server has it.** It asks for some seconds
+  and then waits for a notice, which did not always come before the branch's next commit. A leader
+  that stops forgets which scopes were refused.
+- **A refresh with a `hinted_hash` fetches when the scope's branch doesn't have that commit**, also
+  when another branch of the clone does.
+
+A client's first policy:
+
+- **A policy request goes on as soon as its fetch is done.** It also waited while the server measured
+  the clone, which can take longer than the fetch when a repository has very many branches.
+- **Many scopes on one branch cost one fetch.** A server worker asked for one for each scope whose
+  client had no policy.
+- **A scope that moves to another branch gets that branch as it is now.** A server that had fetched
+  the branch some time ago served that older policy first. Now the request waits up to 10 seconds
+  for a fetch, or `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS` when that is longer. If none works in
+  time, the client gets what the server has, and a WARNING names the scope. See
+  [Moving a scope to another branch](/overview/scopes#scope-moves).
+- **A branch that the server doesn't have yet is a 503 with `Retry-After`, not a 409.** The server
+  asks for the branch. The 409 comes only when a fetch worked and didn't bring it.
+- **`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0` still answers a new client at once, and now
+  fetches in the background.** A client that holds a newer commit than the server waits up to 10
+  seconds and then gets a 503. Before, it was sent the older policy.
+- A policy request whose scope can't be read from Redis is a 503 with `Retry-After: 5`. It was a 500.
+
+Fetches and git:
+
+- **A refresh whose fetch failed is tried again.** When the git host doesn't answer, the leader
+  fetches again after 5, 10, 20 and 40 seconds and then every minute, for 24 hours; then the
+  source's failure backoff sets the pace. A refused key, or a repository that is gone, is not tried
+  again by itself. A fetch that worked without bringing the commit of `hinted_hash` is repeated every
+  30 seconds for up to 10 minutes.
+- **A server that missed a refresh catches up.** A server whose fetch brings new commits tells the
+  other servers, and one that lacks them fetches.
+- **Repositories with `poll_updates` are polled while a long sync pass runs**, and each poll reads
+  only the scopes it polls from Redis. A server that missed the message of a `PUT` or a `DELETE`
+  finds out when it reads every scope, once in 10 minutes.
+- **A commit on a branch that many scopes use costs less.** The change is compared, and its message
+  built, once and not once for each scope.
+- **Git sends TCP keepalives over http(s)**, as it does over ssh, so a connection that the git host
+  has forgotten ends after about 75 seconds. This needs git 2.50 or later, which the official images
+  have.
+- **The orphan sweep removes an unused clone at its second look**, as documented. It could take one
+  look more.
+- **A delete or a repoint of a scope on a shared clone reads fewer stored scopes**, and a check for
+  other scopes that failed no longer clears what the workers know of the clone. While a stored
+  scope can't be read, a delete keeps the clone on disk, unless it finds another scope on it.
+
+Scope routes:
+
+- `GET /scopes` and `GET /scopes/<scope_id>` show every string in an entry's inline `data` as `***`,
+  as they do in its `config`.
+- `GET /scopes/<scope_id>/policy` and `GET /scopes/<scope_id>/data` answer a `listener` token 403, as
+  `/ws` does. Clients use a `client` token.
+- The server logs a WARNING at start when the clients of a missing scope are redirected with their
+  token in the URL. It names the settings that avoid the redirect. See
+  [A scope's data sources](/overview/scopes#a-scopes-data-sources).
+
+opal-client, tracing and statistics:
+
+- **opal-client's `/ready` answers 200 with policy updates off.** With
+  `OPAL_POLICY_UPDATER_ENABLED=false` it waited for a policy update that never comes. In offline mode
+  the same holds for `/healthy`.
+- **`/ready` answers 503 when OPA was replaced while the client loaded it.** With
+  `OPAL_POLICY_STORE_REHYDRATION_ENABLED=true` it could answer 200 for an empty OPA for up to
+  `OPAL_POLICY_STORE_REHYDRATION_INTERVAL_SECONDS`.
+- **`DD_TRACE_ENABLED=false` turns tracing off**, as documented. OPAL turned the tracer on again.
+- **The statistics drop a client that left while another worker had lost the backbone.** Such a
+  client stayed listed until its worker stopped.
+
+#### Code that imports the packages, in 0.10.2
+
+- `opal_server.git_cli.note_clone_size` is gone. `measure_clone` takes its place, and returns the
+  size.
+- `RepoInterface.create_local_branch_ref` (`opal_server.git_fetcher`) is gone. The local branch
+  `scopes/<scope_id>` in a clone now moves only after the scope's clients were told.
+- `PolicyFetcherCallbacks` (`opal_server.git_fetcher`) has a new method, `on_fetched`, which does
+  nothing by default.
+- The other functions that changed only took new optional arguments. The new names are in
+  [`api-snapshots`](https://github.com/permitio/opal/tree/master/api-snapshots).
+
+#### Dependencies and images of 0.10.2
+
+- `opal-server` requires `pygit2` 1.21.1, which bundles libgit2 1.9.8, a security release of libgit2.
+- The images have `ddtrace` 4.18.0, `fastapi` 0.168.4 and `typer` 0.29.5.
+
+---
+
 ## OPAL - 0.10.1
 
 #### Pub/sub libraries
