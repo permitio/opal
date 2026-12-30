@@ -123,8 +123,11 @@ disk. It ignores the new settings and the new Redis keys, which can stay. Know t
 - **A scope can carry a `revision`, so that an older `PUT /scopes` can't replace a newer one.** A
   PUT with a lower number than the stored one is answered 200 with
   `{"ignored": true, "revision": <stored>}`, and stores nothing. One with the stored number is a
-  repeat: the clients are told of the scope's policy and data again. A scope without a number is
-  stored as before. See
+  repeat. Both have the scope's clients told of the stored scope's policy and data again, so sending
+  a PUT that failed once more makes up for it, also after a newer one was stored. A PUT with a
+  number answers 503 with `Retry-After: 5` when its data update reached no client, because the
+  server that took it has lost the broadcaster's backbone: the scope is stored, and the repeat sends
+  the data entries. A scope without a number is stored as before. See
   [Keep an older version of a scope from replacing a newer one](/overview/scopes#scope-revision).
 
 - **`GET /scopes/summary` lists the scopes with their branches and commits**, up to 1,000 per page,
@@ -159,8 +162,10 @@ Clients that were not told of a policy change:
   change of `directories`, `extensions`, `manifest` or `bundle_ignore` comes with no commit, so the
   clients were told nothing, and kept files that the change left out. They now get the whole policy,
   also at each reconnect until the branch has a commit dated more than a day after the change. For a
-  change made before the upgrade, delete the scope and create it again. See
-  [Changing which files a scope serves](/overview/scopes#scope-filters).
+  change made before the upgrade, delete the scope and create it again. The same holds for the
+  scope `default` when a server starts with another `OPAL_POLICY_REPO_MANIFEST_PATH`: its clients get
+  the whole policy when they connect again, and no longer keep the old files until the next commit.
+  See [Changing which files a scope serves](/overview/scopes#scope-filters).
 - **A client that was refused its policy is told once the server has it.** It asks for some seconds
   and then waits for a notice, which did not always come before the branch's next commit. A leader
   that stops forgets which scopes were refused.
@@ -199,6 +204,10 @@ Fetches and git:
   source's failure backoff sets the pace. A refused key, or a repository that is gone, is not tried
   again by itself. A fetch that worked without bringing the commit of `hinted_hash` is repeated every
   30 seconds for up to 10 minutes.
+- **A refresh is no longer lost when the server can't read the scope from Redis.** The leader logged
+  the error, and the scope's clients kept the older policy until the next refresh. Now it fetches the
+  scope's branch once Redis answers, and tells the clients. After a `PUT` that moved the scope or
+  changed its filters, it tells them to fetch the whole policy.
 - **Refreshes with a `hinted_hash` share one fetch after a failed one**, as other refreshes do. While
   the git host was down, each of them fetched for itself, one after the other, and each failure made
   the source's failure backoff longer.
@@ -231,6 +240,12 @@ Scope routes:
   as they do in its `config`.
 - `GET /scopes/<scope_id>/policy` and `GET /scopes/<scope_id>/data` answer a `listener` token 403, as
   `/ws` does. Clients use a `client` token.
+- When Redis fails the read of the scope that a `PUT /scopes` replaces, the server reads it once more
+  before it stores the new one. A single failed read made all the scope's clients load their data
+  again.
+- A data update, or another publish, that fails is logged at ERROR when it fails: `A publish failed
+  and reached no client or only some: <error>`. Before, only Python's own `Task exception was never
+  retrieved` told of it, some time later.
 - The server logs a WARNING at start when the clients of a missing scope are redirected with their
   token in the URL. It names the settings that avoid the redirect. See
   [A scope's data sources](/overview/scopes#a-scopes-data-sources).
