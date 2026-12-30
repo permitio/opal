@@ -142,6 +142,7 @@ opal_server.config:OpalServerConfig.SCOPES_POLICY_CLONE_WAIT_SECONDS attribute
 opal_server.config:OpalServerConfig.SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS attribute
 opal_server.config:OpalServerConfig.SCOPES_PURGE_CHANNEL attribute
 opal_server.config:OpalServerConfig.SCOPES_READY_REQUIRED_REPOS attribute
+opal_server.config:OpalServerConfig.SCOPES_REMOTE_CHECK_INTERVAL attribute
 opal_server.config:OpalServerConfig.SCOPES_SECRETS_KEY attribute
 opal_server.config:OpalServerConfig.SCOPES_SECRETS_OLD_KEYS attribute
 opal_server.config:OpalServerConfig.SCOPES_STORE_READ_TIMEOUT attribute
@@ -719,6 +720,18 @@ opal_server.scopes.record_encryption:ScopeRecordError.scope_id attribute
 opal_server.scopes.record_encryption:StoredValue attribute
 opal_server.scopes.record_encryption:UnknownRecordKeyError class (opal_server.scopes.record_encryption.ScopeRecordError)
 opal_server.scopes.record_encryption:validate_record_key_settings function ()
+opal_server.scopes.remote_check module
+opal_server.scopes.remote_check:OnList attribute
+opal_server.scopes.remote_check:RemoteCheck class (typing.Protocol)
+opal_server.scopes.remote_check:RemoteCheck.check_now async function (source_id)
+opal_server.scopes.remote_check:RemoteCheck.hurry function (source_id, *, noted_elsewhere=...)
+opal_server.scopes.remote_check:RemoteList class ()
+opal_server.scopes.remote_check:RemoteList.__init__ function (source_id, lost, present, missing)
+opal_server.scopes.remote_check:RemoteList.lost attribute
+opal_server.scopes.remote_check:RemoteList.missing attribute
+opal_server.scopes.remote_check:RemoteList.present attribute
+opal_server.scopes.remote_check:RemoteList.source_id attribute
+opal_server.scopes.remote_check:remote_check_interval function ()
 opal_server.scopes.scope_repository module
 opal_server.scopes.scope_repository:ResealPlan class ()
 opal_server.scopes.scope_repository:ResealPlan.__init__ function (rewrites=..., unknown_keys=..., unopened=...)
