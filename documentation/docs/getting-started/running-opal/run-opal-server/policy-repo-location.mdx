@@ -175,6 +175,13 @@ parse, does not stop the others:
 - **The client reports the policy update as failed**, and does not fetch that commit again. The
   next policy update, such as a commit that fixes the file, brings the whole policy, the files of
   the refused commit included.
+- **OPA can refuse a file that moved to another path for good.** OPA takes no second `default` rule
+  of the same name in a package, so it refuses the file at its new path (`multiple default rules`)
+  while it holds the old one, and it refuses to delete the old one while other files use its
+  functions. The next commits don't change that, unless one puts the file back at its old path.
+  Otherwise restart OPA, or OPAL client when it runs OPA inline, so that OPA starts without the old
+  file. In [offline mode](/getting-started/configuration#opal_offline_mode_enabled) the backup holds
+  the old file too: delete the backup first.
 - **A client that starts on such a commit does not become ready.** `/ready` and `/healthy` answer
   503 until a commit that the engine takes whole, though the engine already answers with the files
   it took. With `/healthy` as the liveness probe, Kubernetes also keeps restarting the client. A

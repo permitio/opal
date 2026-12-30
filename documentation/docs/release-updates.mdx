@@ -299,6 +299,12 @@ opal-client, tracing and statistics:
 - **The statistics drop a client that left while another worker had lost the backbone.** Such a
   client stayed listed until its worker stopped.
 
+Known limit, in earlier releases too:
+
+- **OPA can refuse a policy file that moved to another path for good.** The client then keeps the old
+  file, also after later commits, until OPA starts without it. See
+  [When the engine refuses a policy file](/getting-started/running-opal/run-opal-server/policy-repo-location#when-the-engine-refuses-a-policy-file).
+
 #### Code that imports the packages, in 0.10.2
 
 - `opal_server.git_cli.note_clone_size` is gone. `measure_clone` takes its place, and returns the
