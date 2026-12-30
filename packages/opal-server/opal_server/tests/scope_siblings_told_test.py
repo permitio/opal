@@ -599,9 +599,11 @@ async def test_nothing_is_kept_of_a_branch_that_its_last_scope_left_for_another(
     await leader.service.sync_scopes()
     await leader.refresh("moves")
     assert set(GitPolicyFetcher.compared_heads[source_id]) == {"master", "dev"}
+    assert "dev" in GitPolicyFetcher.branch_attempts[source_id]
 
     await leader.store.put(git_scope("moves", git_origin.url, "master"))
     await leader.refresh("moves")
 
     assert set(GitPolicyFetcher.told_heads[source_id]) == {"stays", "moves"}
     assert set(GitPolicyFetcher.compared_heads[source_id]) == {"master"}
+    assert "dev" not in GitPolicyFetcher.branch_attempts.get(source_id, {})

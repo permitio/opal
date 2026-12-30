@@ -5820,6 +5820,7 @@ class GitPolicyFetcher(PolicyFetcher):
     def forget_branch(source_id: str, branch: str) -> None:
         """Forget what this process keeps of a clone's branch that no scope is on any more."""
         GitPolicyFetcher.compared_heads.get(source_id, {}).pop(branch, None)
+        GitPolicyFetcher.branch_attempts.get(source_id, {}).pop(branch, None)
         GitPolicyFetcher.history_checked.pop((source_id, branch), None)
 
     async def fetch_and_notify_on_changes(
