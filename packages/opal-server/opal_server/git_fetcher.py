@@ -1037,15 +1037,6 @@ _FAILURE_LOGGED_AGAIN_AFTER = 3600.0
 _SSH_USER_RE = re.compile(r"\A((?:git\+)?ssh://)[^/@:?#]*@", re.IGNORECASE)
 
 
-class _LoggedFailure(NamedTuple):
-    """A source's failure, as last logged at ERROR."""
-
-    # "timeout", the cause of a git error (_git_error_cause), or _LOCAL_FAILURE.
-    reason: str
-    # time.monotonic() then.
-    at: float
-
-
 def _holds_a_secret(url: str) -> bool:
     """Whether redact_url masks more of ``url`` than the user of an SSH URL, which is no secret."""
     url = _SSH_USER_RE.sub(r"\1", url)
@@ -5082,13 +5073,13 @@ class GitPolicyFetcher(PolicyFetcher):
     # leader's opal_server.scopes.repo_fetch_failures; counted whatever the
     # backoff, and dropped by its next success.
     fetch_failures: ClassVar[dict[str, int]] = {}
-    # source id -> why its clone or fetch failed, and when that was logged at
-    # ERROR, for the last such line since its last success: its next failures
-    # for the same reason are logged at DEBUG for an hour (_level_of_failure),
-    # and its next success at INFO. Dropped by that success, by a failure that
-    # is logged every time (_FAILURES_LOGGED_EVERY_TIME), with the source
+    # source id -> the reasons its clones or fetches failed for since its last
+    # success ("timeout", the cause of a git error, _LOCAL_FAILURE), each with
+    # when it was last logged at ERROR (time.monotonic()): its next failures
+    # for that reason are logged at DEBUG for an hour (_level_of_failure).
+    # Dropped by the next success, which is logged at INFO, with the source
     # (forget_source_backoff), and before the fork (reset_caches).
-    failures_logged: ClassVar[dict[str, _LoggedFailure]] = {}
+    failures_logged: ClassVar[dict[str, dict[str, float]]] = {}
     # source id -> the branches of it whose absence from the remote was logged
     # at ERROR (_report_missing_branch): logged at DEBUG while they stay
     # missing, and at INFO once a sync finds one there again. Dropped with the
@@ -5275,10 +5266,6 @@ class GitPolicyFetcher(PolicyFetcher):
             GitPolicyFetcher.private_sources.add(self._source_id)
         else:
             GitPolicyFetcher.private_sources.discard(self._source_id)
-        if isinstance(err, _FAILURES_LOGGED_EVERY_TIME):
-            # The source's last logged reason is now this one: a timeout or a
-            # git error after it is a change again.
-            GitPolicyFetcher.failures_logged.pop(self._source_id, None)
         if self._counts_in_backoff and _backoff_base_seconds() > 0:  # 0 is a kill switch
             self._back_off(err, kind)
 
@@ -5348,22 +5335,21 @@ class GitPolicyFetcher(PolicyFetcher):
     def _failure_log_level(self, err: BaseException) -> str:
         """Return the level of the log line of ``err``, a failed clone or fetch of this source.
 
-        ERROR for the source's first failure since its last success or since
-        this worker was forked (reset_caches), for one with another reason
-        than the last one logged at ERROR (a timeout, or another cause of a
-        git error, see _git_error_cause), for the first one an hour or more
-        after that line, and for every failure of a repository readiness
-        waits for (SCOPES_READY_REQUIRED_REPOS) but those of a try again that
-        nobody asked for; DEBUG for the others, which
-        opal_server.scopes.git_op_failures counts all the same. The failure
-        line of a source that keeps failing for one reason is thus an ERROR
-        once an hour at most, until its next success, which logs one INFO
-        line (_clear_source_backoff); the lines each of its tries logs are at
-        DEBUG meanwhile (source_trouble.level_of_a_try). For a timeout and a
-        git error; the failures that need a fix on this server's side or a
-        change of the source's settings (a refused host key, a clone too
-        large, a refused source, a local failure) log at their level every
-        time, and the timeout or git error after one is an ERROR again.
+        ERROR for the source's first failure for its reason (a timeout, or
+        the cause of a git error, see _git_error_cause) since its last success
+        or since this worker was forked (reset_caches), for the first one an
+        hour or more after that line, and for every failure of a repository
+        readiness waits for (SCOPES_READY_REQUIRED_REPOS) but those of a try
+        again that nobody asked for; DEBUG for the others, which
+        opal_server.scopes.git_op_failures counts all the same. A source that
+        keeps failing is thus an ERROR once an hour at most for each reason,
+        also when it fails for two of them in turn, until its next success,
+        which logs one INFO line (_clear_source_backoff); the lines each of
+        its tries logs are at DEBUG meanwhile (source_trouble.level_of_a_try).
+        For a timeout and a git error; the failures that need a fix on this
+        server's side or a change of the source's settings (a refused host
+        key, a clone too large, a refused source, a local failure) log at
+        their level every time.
         """
         reason = "timeout" if isinstance(err, TimeoutError) else _git_error_cause(err)
         return self._level_of_failure(
@@ -5374,20 +5360,16 @@ class GitPolicyFetcher(PolicyFetcher):
         """Return the level for a failure of this source, and note one at ERROR as logged.
 
         Args:
-            reason: Why it failed (_LoggedFailure.reason).
+            reason: Why it failed (failures_logged).
             every_time: Log it at ERROR also when it was, for the same reason,
                 less than an hour ago.
         """
+        reasons = GitPolicyFetcher.failures_logged.setdefault(self._source_id, {})
         now = time.monotonic()
-        last = GitPolicyFetcher.failures_logged.get(self._source_id)
-        repeated = (
-            last is not None
-            and last.reason == reason
-            and now - last.at < _FAILURE_LOGGED_AGAIN_AFTER
-        )
-        if repeated and not every_time:
+        lately = now - reasons.get(reason, -math.inf) < _FAILURE_LOGGED_AGAIN_AFTER
+        if lately and not every_time:
             return "DEBUG"
-        GitPolicyFetcher.failures_logged[self._source_id] = _LoggedFailure(reason, now)
+        reasons[reason] = now
         return "ERROR"
 
     def failures_note(self) -> str:
@@ -5446,8 +5428,7 @@ class GitPolicyFetcher(PolicyFetcher):
         """Return the level for a failure on this server's own side, and note it as logged.
 
         ERROR every time, but for a try again that nobody asked for: once an
-        hour while the source's last failure was one of these too, else DEBUG.
-        A timeout or a git error after it is a change (_failure_log_level).
+        hour until the source works, else DEBUG.
         """
         return self._level_of_failure(_LOCAL_FAILURE, every_time=self._counts_in_backoff)
 

@@ -241,28 +241,23 @@ async def test_a_clone_that_keeps_failing_logs_one_error_then_its_recovery(
 async def test_a_clone_that_fails_for_another_reason_logs_another_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The last ERROR of a source that keeps failing says why it fails now.
-
-    A git host that timed out, then answers and rejects the key, then times
-    out again: an ERROR for each change, DEBUG for the repeat.
+    """A git host that timed out, then answers and rejects the key: an ERROR for each.
 
     Mutation: keeping that the source failed, and not why, logs the first
     timeout's ERROR alone.
     """
     timed_out = GitCliTimeoutError("git clone exceeded 60s")
     rejected = GitCliError(128, _KEY_REJECTED)
-    monkeypatch.setattr(
-        git_fetcher, "cli_clone", _failing_with(timed_out, rejected, rejected, timed_out)
-    )
+    monkeypatch.setattr(git_fetcher, "cli_clone", _failing_with(timed_out, rejected, rejected))
     fetcher = _fetcher(tmp_path / "base", _source(f"file://{tmp_path / 'origin.git'}"))
 
     with capture_records() as logs:
-        for _ in range(4):
+        for _ in range(3):
             await fetcher.fetch_and_notify_on_changes()
 
-    assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR", "ERROR", "DEBUG", "ERROR"]
+    assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR", "ERROR", "DEBUG"]
     shown = [r["message"] for r in starting_with(logs.deployed, _CLONE_LINE)]
-    assert [_KEY_REJECTED in message for message in shown] == [False, True, False]
+    assert [_KEY_REJECTED in message for message in shown] == [False, True]
 
 
 @pytest.mark.asyncio
@@ -277,13 +272,13 @@ async def test_a_clone_that_fails_for_another_reason_logs_another_error(
     ],
     ids=lambda error: type(error).__name__,
 )
-async def test_a_failure_logged_every_time_is_a_change_of_reason_too(
+async def test_a_failure_logged_every_time_leaves_the_others_their_hour(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, between: Exception
 ) -> None:
-    """A timeout after one is news: the source's last line named another reason.
+    """A timeout before one and a timeout after it are two of the same.
 
-    Mutation: keeping the first timeout's record past the failure between
-    them logs the second timeout at DEBUG.
+    Mutation: dropping the first timeout's record with the failure between
+    them logs the second timeout at ERROR.
     """
     timed_out = GitCliTimeoutError("git clone exceeded 60s")
     monkeypatch.setattr(git_fetcher, "cli_clone", _failing_with(timed_out, between, timed_out))
@@ -293,17 +288,17 @@ async def test_a_failure_logged_every_time_is_a_change_of_reason_too(
         for _ in range(3):
             await fetcher.fetch_and_notify_on_changes()
 
-    assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR", "ERROR"]
+    assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR", "DEBUG"]
 
 
 @pytest.mark.asyncio
-async def test_a_clone_not_made_is_a_change_of_reason_too(
+async def test_a_clone_not_made_is_an_error_and_leaves_a_timeout_its_hour(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A timeout after a clone that a failed delete held back is news as well.
+    """A clone that a failed delete holds back has a reason of its own.
 
-    Mutation: keeping the first timeout's record past the clone not made logs
-    the second timeout at DEBUG.
+    Mutation: one record for all of the source's reasons logs the second
+    timeout at ERROR.
     """
     timed_out = GitCliTimeoutError("git clone exceeded 60s")
     monkeypatch.setattr(git_fetcher, "cli_clone", _failing_with(timed_out, timed_out))
@@ -321,7 +316,7 @@ async def test_a_clone_not_made_is_a_change_of_reason_too(
         await fetcher.fetch_and_notify_on_changes()
 
     assert _levels(logs.emitted, "Not cloning ") == ["ERROR"]
-    assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR", "ERROR"]
+    assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR", "DEBUG"]
 
 
 @pytest.mark.asyncio
@@ -607,6 +602,41 @@ async def test_a_local_failure_of_the_leaders_own_tries_is_an_error_once_an_hour
             await fetcher.fetch_and_notify_on_changes()
 
     assert _levels(logs.emitted, "Could not clone ") == ["ERROR", "DEBUG", "ERROR"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["cli_clone", "cli_fetch"])
+async def test_a_source_that_fails_for_two_reasons_in_turn_logs_each_once_an_hour(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_origin: GitOrigin,
+    clock: ManualClock,
+    op: str,
+) -> None:
+    """A host that times out and refuses in turn: two ERROR lines an hour, not one for each try.
+
+    Mutation: keeping the last reason alone logs each try at ERROR.
+    """
+    service = _service(tmp_path, _source(git_origin.url))
+    if op == "cli_fetch":
+        await service.sync_scope(scope_id="s1")  # clones
+    timed_out, rejected = GitCliTimeoutError("git ran past 60s"), GitCliError(128, _KEY_REJECTED)
+    minutes = (0, 1, 2, 59, 60, 61, 62)
+    errors = [rejected if n % 2 else timed_out for n in range(len(minutes))]
+    monkeypatch.setattr(git_fetcher, op, _failing_with(*errors))
+    start = clock.now
+
+    with capture_records() as logs:
+        for minute in minutes:
+            clock.now = start + 60 * minute
+            await service.sync_scope(scope_id="s1", force_fetch=True)
+
+    failed = [
+        r["level"].name
+        for r in logs.emitted
+        if r["message"].startswith((_CLONE_LINE, _TIMEOUT_LINE, _FETCH_LINE))
+    ]
+    assert failed == ["ERROR", "ERROR", "DEBUG", "DEBUG", "ERROR", "ERROR", "DEBUG"]
 
 
 _HEAD = "refs/remotes/origin/master"
