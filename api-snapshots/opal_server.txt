@@ -275,6 +275,10 @@ opal_server.git_fetcher:BranchHeadObjectMissingError class (pygit2.GitError)
 opal_server.git_fetcher:CloneNotPopulatedError class (ValueError)
 opal_server.git_fetcher:CloneNotPopulatedError.client_disconnected attribute
 opal_server.git_fetcher:CloneNotPopulatedError.waited_seconds attribute
+opal_server.git_fetcher:ComparedBranch class (typing.NamedTuple)
+opal_server.git_fetcher:ComparedBranch.behind attribute required
+opal_server.git_fetcher:ComparedBranch.branch attribute required
+opal_server.git_fetcher:ComparedBranch.head attribute required
 opal_server.git_fetcher:GitConcurrencyLimitExceededError class (RuntimeError)
 opal_server.git_fetcher:GitHostShareExceededError class (opal_server.git_fetcher.GitConcurrencyLimitExceededError)
 opal_server.git_fetcher:GitNotFoundError class (FileNotFoundError)
@@ -288,10 +292,12 @@ opal_server.git_fetcher:GitPolicyFetcher.branch_can_be_a_ref function ()
 opal_server.git_fetcher:GitPolicyFetcher.branch_missing attribute
 opal_server.git_fetcher:GitPolicyFetcher.bundle_key function (base_hash)
 opal_server.git_fetcher:GitPolicyFetcher.clone_source_id attribute
+opal_server.git_fetcher:GitPolicyFetcher.compared_heads attribute
 opal_server.git_fetcher:GitPolicyFetcher.current_pass_started staticmethod function ()
 opal_server.git_fetcher:GitPolicyFetcher.failures_logged attribute
 opal_server.git_fetcher:GitPolicyFetcher.fetch_and_notify_on_changes async function (hinted_hash=..., *, force_fetch=..., req_time=..., honor_backoff=..., fresh_within=...)
 opal_server.git_fetcher:GitPolicyFetcher.fetch_failures attribute
+opal_server.git_fetcher:GitPolicyFetcher.fetched attribute
 opal_server.git_fetcher:GitPolicyFetcher.forget_fetches staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.forget_repack_due staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.forget_repo staticmethod function (path)
@@ -316,9 +322,11 @@ opal_server.git_fetcher:GitPolicyFetcher.reset_caches staticmethod function ()
 opal_server.git_fetcher:GitPolicyFetcher.run_due_repack async staticmethod function (source_id, *, wait_for_lock)
 opal_server.git_fetcher:GitPolicyFetcher.run_due_repacks async staticmethod function (live_source_ids)
 opal_server.git_fetcher:GitPolicyFetcher.scope_branches attribute
+opal_server.git_fetcher:GitPolicyFetcher.scopes_behind async staticmethod function (clone, tracked, *, owes, only_moved, remote=...)
 opal_server.git_fetcher:GitPolicyFetcher.source_backoff attribute
 opal_server.git_fetcher:GitPolicyFetcher.source_id staticmethod function (source)
 opal_server.git_fetcher:GitPolicyFetcher.sync_pass staticmethod function (tracked_branches=...)
+opal_server.git_fetcher:GitPolicyFetcher.told_heads attribute
 opal_server.git_fetcher:GitRepackError class (RuntimeError)
 opal_server.git_fetcher:GitRepackError.__init__ function (returncode, stderr_tail, *, command=...)
 opal_server.git_fetcher:GitRepackError.returncode attribute
@@ -568,6 +576,16 @@ opal_server.scopes.api:verify_source_auth_or_throw function (scope_in)
 opal_server.scopes.api:verify_source_can_sync_or_throw function (scope_in)
 opal_server.scopes.api:verify_source_url_or_throw function (scope_in)
 opal_server.scopes.api:warn_of_an_unused_ssh_key function (scope_in)
+opal_server.scopes.branches module
+opal_server.scopes.branches:TrackedBranches class ()
+opal_server.scopes.branches:TrackedBranches.__init__ function ()
+opal_server.scopes.branches:TrackedBranches.forget function (scope_id)
+opal_server.scopes.branches:TrackedBranches.mark function ()
+opal_server.scopes.branches:TrackedBranches.note function (scope_id, source_id, branch)
+opal_server.scopes.branches:TrackedBranches.on function (source_id, asked=...)
+opal_server.scopes.branches:TrackedBranches.rank function (scope_id)
+opal_server.scopes.branches:TrackedBranches.replace function (stored, *, since)
+opal_server.scopes.branches:TrackedBranches.source_of function (scope_id)
 opal_server.scopes.loader module
 opal_server.scopes.loader:DEFAULT_SCOPE_ID attribute
 opal_server.scopes.loader:load_scopes async function (repo)
@@ -608,10 +626,11 @@ opal_server.scopes.owed:OwedScopes.__init__ function ()
 opal_server.scopes.owed:OwedScopes.__len__ function ()
 opal_server.scopes.owed:OwedScopes.all_due_now function ()
 opal_server.scopes.owed:OwedScopes.drop function (scope_id)
-opal_server.scopes.owed:OwedScopes.failed function (scope_id, source_id)
+opal_server.scopes.owed:OwedScopes.failed function (scope_id, source_id, *, rank=...)
 opal_server.scopes.owed:OwedScopes.next_clone async function ()
 opal_server.scopes.owed:OwedScopes.next_on function (source_id)
 opal_server.scopes.owed:OwedScopes.number function (scope_id)
+opal_server.scopes.owed:OwedScopes.owe function (scope_id, source_id, *, rank=...)
 opal_server.scopes.owed:OwedScopes.run_ended function (source_id, *, nobody_reached=...)
 opal_server.scopes.owed:OwedScopes.told function (scope_id, source_id, number)
 opal_server.scopes.owed:OwedScopes.tried function (scope_id, source_id)
@@ -708,6 +727,7 @@ opal_server.scopes.service:NoticeNotSentError.__init__ function (reason, cause)
 opal_server.scopes.service:NoticeNotSentError.reason attribute
 opal_server.scopes.service:ScopesService class ()
 opal_server.scopes.service:ScopesService.__init__ function (base_dir, scopes, pubsub_endpoint)
+opal_server.scopes.service:ScopesService.branches attribute
 opal_server.scopes.service:ScopesService.delete_scope async function (scope_id)
 opal_server.scopes.service:ScopesService.forget_scope function (scope_id)
 opal_server.scopes.service:ScopesService.owed attribute

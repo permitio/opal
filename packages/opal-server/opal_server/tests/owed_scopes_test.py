@@ -99,6 +99,21 @@ async def test_a_scope_owed_again_while_it_is_synced_stays_on_the_list() -> None
 
 
 @pytest.mark.asyncio
+async def test_an_owed_scope_is_due_at_once_those_with_the_lowest_rank_first() -> None:
+    """One that waits already, due or after a failed try, keeps its turn."""
+    clock = _StoppedClock()
+    owed = OwedScopes()
+    owed.failed("failed", CLONE)
+    for scope_id, rank in (("many-1", 3), ("many-2", 3), ("own", 1), ("failed", 3), ("many-1", 3)):
+        owed.owe(scope_id, CLONE, rank=rank)
+    assert len(owed) == 4
+    assert await _tried(await _started(owed, told=True)) == ["own", "many-1", "many-2"]
+    clock.advance(RETRY_PACE[0])
+    assert await _tried(await _started(owed, told=True)) == ["failed"]
+    assert len(owed) == 0
+
+
+@pytest.mark.asyncio
 async def test_everything_is_due_after_a_gap_and_the_order_stays() -> None:
     owed = OwedScopes()
     for scope_id in ("s1", "s2", "s3"):

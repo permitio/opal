@@ -6,6 +6,7 @@ import time
 import weakref
 from collections import OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -37,6 +38,7 @@ from opal_server.policy.watcher.callbacks import (
     create_update_all_directories_in_repo,
     publications_of,
 )
+from opal_server.scopes.branches import TrackedBranches
 from opal_server.scopes.owed import OwedScopes
 from opal_server.scopes.purge import (
     ScopePurgeCommand,
@@ -56,7 +58,7 @@ from opal_server.scopes.source_url import (
 
 if TYPE_CHECKING:
     import datetime as dt
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
     from contextlib import AbstractAsyncContextManager
 
     from fastapi_websocket_pubsub import PubSubEndpoint
@@ -71,6 +73,10 @@ if TYPE_CHECKING:
 # scopes in flight, and the Redis connections their reads take, stay at most
 # this many times SCOPES_GIT_MAX_WORKERS, the setting that bounds them.
 _SCOPES_IN_FLIGHT_PER_CLONE = 8
+
+# How many scopes a comparison puts on the owed list before the event loop gets
+# a turn: one branch can have very many.
+_OWED_AT_ONCE = 1000
 
 
 def _scope_hosts(scope: Scope) -> tuple[str, ...]:
@@ -622,6 +628,10 @@ class ScopesService:
         self._told_numbers = itertools.count(1)
         # The notices built last, which a clone's scopes share.
         self._recent = _RecentNotifications()
+        # The clone and branch of every scope, known before any Git work.
+        self.branches = TrackedBranches()
+        # Sync passes of every scope that are running their syncs.
+        self._full_passes = 0
         # The scopes whose clients were not told of a change, which
         # tell_owed_scopes tries again.
         self.owed = OwedScopes()
@@ -643,6 +653,7 @@ class ScopesService:
         POST /scopes/refresh.
         """
         self._told.pop(scope_id, None)
+        self.branches.forget(scope_id)
 
     async def sync_scope(
         self,
@@ -734,6 +745,7 @@ class ScopesService:
                 req_time,
             )
 
+            self.branches.note(scope.scope_id, source_id, source.branch)
             told_as = (source_id, source.branch)
             owed_number = self.owed.number(scope.scope_id)
             callbacks = PolicyFetcherCallbacks()
@@ -791,7 +803,101 @@ class ScopesService:
                     self._record_told(scope.scope_id, told_as)
                 if told or fetcher.branch_missing:
                     self._note_told(scope.scope_id, source_id, owed_number)
+            await self._tell_after_fetch(
+                source_id, source.url, fetcher.fetched if notify_on_changes else frozenset()
+            )
             return source_id
+
+    async def _tell_after_fetch(
+        self, source_id: str, url: str, asked: frozenset[str] | None
+    ) -> None:
+        """Have the other scopes told whose branches a sync's fetch moved.
+
+        A pass looks at its clones once, at its end.
+
+        Args:
+            source_id: The clone that was fetched.
+            url: Its source's URL.
+            asked: The branches the fetch asked for: None for every branch, empty without a
+                fetch.
+        """
+        if asked == frozenset() or GitPolicyFetcher.current_pass_started() is not None:
+            return
+        await self._owe_scopes_behind(
+            source_id,
+            url,
+            asked=asked,
+            line="Telling {count} more scopes on {branches} branches of {url}: "
+            "a fetch for another scope brought new commits",
+        )
+
+    async def _tell_after_pass(self, urls: Mapping[str, str], *, every_scope: bool) -> None:
+        """Have the scopes told that a pass left behind the heads of their branches.
+
+        A pass's fetch moves the branch of scopes it does not poll, too. And a clone whose fetch
+        failed, or was not tried, may hold commits that a server stopped before it told them.
+
+        Args:
+            urls: The source ids of the clones the pass synced, each with its source's URL.
+            every_scope: The pass was one of every scope: compare every branch, moved or not.
+        """
+        for source_id, url in urls.items():
+            await self._owe_scopes_behind(
+                source_id,
+                url,
+                only_moved=not every_scope,
+                line="Telling {count} scopes on {branches} branches of {url} of commits that "
+                "the sync pass found in the clone and did not tell them",
+            )
+
+    async def _owe_scopes_behind(
+        self,
+        source_id: str,
+        url: str,
+        *,
+        line: str,
+        asked: frozenset[str] | None = None,
+        only_moved: bool = True,
+    ) -> None:
+        """Put the scopes on the owed list whose clients were not told their branch's head.
+
+        They are due at once, those on the branches with the fewest scopes first. While a pass of
+        every scope runs this does nothing: the pass is telling them, and looks at every clone at
+        its end.
+        """
+        tracked = self.branches.on(source_id, asked)
+        clone = confined_clone_path(self._base_dir, source_id)
+        if self._full_passes or not tracked or clone is None:
+            return
+        try:
+            compared = await GitPolicyFetcher.scopes_behind(
+                Path(clone), tracked, owes=self._owes_every_directory, only_moved=only_moved
+            )
+        except Exception as e:  # noqa: BLE001  # logged; the next comparison finds the same scopes
+            logger.warning(
+                "Could not find which scopes of {url} were not told of its new commits, "
+                "looking again after its next fetch or sync pass: {err}",
+                url=redact_url(url),
+                err=describe_error(e),
+            )
+            return
+        # Not the scopes that are on the list already: those were logged as they came on it.
+        found = [sum(scope_id not in self.owed for scope_id in c.behind) for c in compared]
+        if count := sum(found):
+            branches = sum(more > 0 for more in found)
+            logger.info(line, count=count, branches=branches, url=redact_url(url))
+            metrics.increment("opal_server.scopes.siblings_told", value=count)
+        for branch, head, scope_ids in compared:
+            for lot in itertools.batched(scope_ids, _OWED_AT_ONCE, strict=False):
+                for scope_id in lot:
+                    self.owed.owe(scope_id, source_id, rank=self.branches.rank(scope_id))
+                await asyncio.sleep(0)
+            GitPolicyFetcher.compared_heads.setdefault(source_id, {})[branch] = head
+
+    def _owes_every_directory(self, scope_id: str) -> bool:
+        """Whether a scope's clients are owed a repoint's notice of every directory (_told)."""
+        record = self._told.get(scope_id)
+        return record is not None and record[1] is None
 
     def _note_told(self, scope_id: str, source_id: str, owed_number: int | None) -> None:
         """Take a scope off the owed list: its sync told its clients, or found no branch to tell of.
@@ -811,7 +917,7 @@ class ScopesService:
         Logged above DEBUG once for each clone and reason: what keeps one scope's notice from
         going out mostly keeps every scope's on the clone, at every try.
         """
-        self.owed.failed(scope.scope_id, source_id)
+        self.owed.failed(scope.scope_id, source_id, rank=self.branches.rank(scope.scope_id))
         case = (source_id, err.reason)
         if case in self._logged_not_sent:
             level = "DEBUG"
@@ -859,6 +965,7 @@ class ScopesService:
 
     async def _tell_owed_scopes_of(self, source_id: str) -> None:
         """One clone's run: sync its due scopes until none is left, or nobody can be told."""
+        started = time.monotonic()
         told = 0
 
         async def lane() -> None:
@@ -875,8 +982,9 @@ class ScopesService:
             self.owed.run_ended(source_id, nobody_reached=frozen)
         if told:
             logger.info(
-                "Told the clients of {count} scope(s) of a change whose notice had not gone out",
+                "Told the clients of {count} owed scope(s) in {seconds:.1f}s",
                 count=told,
+                seconds=time.monotonic() - started,
             )
 
     async def _sync_owed_scope(self, scope_id: str, source_id: str) -> bool:
@@ -1165,32 +1273,28 @@ class ScopesService:
         if self._local_purges:
             await asyncio.gather(*list(self._local_purges), return_exceptions=True)
 
-    @staticmethod
-    def _forget_unstored_scope_branches(
-        scopes_with_ids: list[tuple[Scope, str]],
-    ) -> None:
-        """Drop the GitPolicyFetcher.scope_branches entry of every scope not stored on its source.
+    def _forget_unstored_scopes(self) -> None:
+        """Drop what this process keeps of every scope that is not stored any more.
 
-        Drop the GitPolicyFetcher.scope_branches entry of every scope that
-        is not stored on that source: a deleted scope, and a repointed scope
-        under its old clone.
+        Drop the _told record of a deleted scope, and the
+        GitPolicyFetcher.scope_branches and told_heads entries of a scope
+        that is not stored on that source: a deleted scope, and a repointed
+        scope under its old clone.
 
         forget_fetches drops a whole source, and only once no scope uses it,
         so without this a deleted scope that shared its clone kept its entry
-        for the life of the process. A scope stored or repointed after the
-        pass read the scopes may lose its entry too; its next sync then
-        reports no rewritten history, as a scope's first sync in a process
-        does.
-
-        Args:
-            scopes_with_ids: every stored scope, each with its source id.
+        for the life of the process. Called once the ``branches`` index took
+        over a read of every scope: a scope stored or repointed while that
+        read ran is in the index, and keeps its entries.
         """
-        stored = {(src_id, scope.scope_id) for scope, src_id in scopes_with_ids}
-        for src_id, by_scope in list(GitPolicyFetcher.scope_branches.items()):
-            for scope_id in [s for s in by_scope if (src_id, s) not in stored]:
-                del by_scope[scope_id]
-            if not by_scope:
-                del GitPolicyFetcher.scope_branches[src_id]
+        for scope_id in [s for s in self._told if self.branches.source_of(s) is None]:
+            del self._told[scope_id]
+        for kept in (GitPolicyFetcher.scope_branches, GitPolicyFetcher.told_heads):
+            for src_id, by_scope in list(kept.items()):
+                for scope_id in [s for s in by_scope if self.branches.source_of(s) != src_id]:
+                    del by_scope[scope_id]
+                if not by_scope:
+                    del kept[src_id]
 
     async def sync_scopes(
         self,
@@ -1221,10 +1325,8 @@ class ScopesService:
         pass runs what the preload marked.
         """
         with tracer.trace("scopes_service.sync_scopes"):
+            before_the_read = self.branches.mark()
             scopes = await self._scopes.all()
-            stored = {scope.scope_id for scope in scopes}
-            for scope_id in self._told.keys() - stored:
-                del self._told[scope_id]
             warn_unmatched_required_repos(scopes)
             # Emitted before the poll-updates filter below, so this is always the
             # true total rather than flapping with the caller's filter.
@@ -1237,7 +1339,14 @@ class ScopesService:
                 (scope, GitPolicyFetcher.source_id(scope.policy)) for scope in scopes
             ]
             live_source_ids = {src_id for _, src_id in scopes_with_ids}
-            self._forget_unstored_scope_branches(scopes_with_ids)
+            self.branches.replace(
+                (
+                    (scope.scope_id, src_id, scope.policy.branch)
+                    for scope, src_id in scopes_with_ids
+                ),
+                since=before_the_read,
+            )
+            self._forget_unstored_scopes()
             # The clones readiness waits for (SCOPES_READY_REQUIRED_REPOS): a
             # URL alone does not name the clone of a source with credentials.
             required_clones.note_stored_sources(scopes_with_ids)
@@ -1283,7 +1392,10 @@ class ScopesService:
             # meanwhile (see GitPolicyFetcher.sync_pass), this pass's own
             # included.
             started = time.monotonic()
-            with GitPolicyFetcher.sync_pass(tracked_branches) as sync_pass:
+            with (
+                self._full_pass(every_scope=not only_poll_updates),
+                GitPolicyFetcher.sync_pass(tracked_branches) as sync_pass,
+            ):
                 # Phase 1 clones/fetches every distinct repo; phase 2 then checks the
                 # duplicates against those now-present repos.
                 #
@@ -1356,11 +1468,26 @@ class ScopesService:
                     seconds=time.monotonic() - started,
                 )
 
+            if notify_on_changes:
+                await self._tell_after_pass(
+                    {src_id: scope.policy.url for scope, src_id in scopes_with_ids},
+                    every_scope=not only_poll_updates,
+                )
+
             # Last, after both phases' notifications: a repack holds its
             # clone's lock_source for seconds to minutes, and run inside the
             # fetching sync in phase 1 it held up every phase-2 scope.
             if run_due_repacks:
                 await GitPolicyFetcher.run_due_repacks(live_source_ids)
+
+    @contextmanager
+    def _full_pass(self, *, every_scope: bool) -> Generator[None]:
+        """Count a pass of every scope as running (_owe_scopes_behind); any other is not."""
+        self._full_passes += every_scope
+        try:
+            yield
+        finally:
+            self._full_passes -= every_scope
 
     async def _sync_scopes_concurrently(
         self,

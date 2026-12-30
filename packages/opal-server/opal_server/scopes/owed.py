@@ -4,6 +4,8 @@ A scope's clients are told of a new commit once. When that notice does not go ou
 backbone gap, a publish that fails, a clone that cannot be read), nothing else would tell them
 before the branch's next commit, so the scope goes on this list and is tried again until its
 clients were told. A try tells them the head the clone has by then, not the one that was lost.
+
+A scope whose branch a fetch for another scope moved goes on it too, due at once.
 """
 
 import asyncio
@@ -34,6 +36,8 @@ class _Owed:
     """One scope on the list."""
 
     source_id: str
+    # Of a clone's due scopes the lowest rank is tried first.
+    rank: int = 0
     # Grows each time the scope is owed again: see OwedScopes.number.
     number: int = 0
     failures: int = 0
@@ -46,7 +50,8 @@ class _Owed:
 class _Clone:
     """The scopes of one clone that are due, and the run that tries them."""
 
-    due: deque[tuple[int, str]] = field(default_factory=deque)
+    # A heap of (rank, place, scope id).
+    due: list[tuple[int, int, str]] = field(default_factory=list)
     running: bool = False
     failures_in_a_row: int = 0
     # Runs in a row that ended because nobody could be told.
@@ -56,11 +61,11 @@ class _Clone:
 class OwedScopes:
     """The scopes whose clients were not told of a change, each with the time of its next try.
 
-    A sync reports to the list: ``number`` as it starts, then ``told`` or ``failed``. One reader
-    takes the clones that have due scopes (``next_clone``) and tries each clone's scopes
-    (``next_on``, ``tried``) until its run ends (``run_ended``). A scope is on the list once,
-    however often it is owed, and leaves it only when it was told or is no longer stored
-    (``drop``).
+    A sync reports to the list: ``number`` as it starts, then ``told`` or ``failed``. ``owe`` puts
+    a scope on it that no sync looked at yet. One reader takes the clones that have due scopes
+    (``next_clone``) and tries each clone's scopes (``next_on``, ``tried``) until its run ends
+    (``run_ended``). A scope is on the list once, however often it is owed, and leaves it only
+    when it was told or is no longer stored (``drop``).
 
     Used on one event loop, by one reader; no method but ``next_clone`` waits.
     """
@@ -104,12 +109,27 @@ class OwedScopes:
         if number is not None and self.number(scope_id) == number:
             del self._scopes[scope_id]
 
-    def failed(self, scope_id: str, source_id: str) -> None:
+    def owe(self, scope_id: str, source_id: str, *, rank: int = 0) -> None:
+        """Put a scope on the list whose clients are to be told of a change, due at once.
+
+        One that waits for a try already keeps its turn: what kept its clients from being told
+        a moment ago may still do.
+
+        Args:
+            scope_id: The scope.
+            source_id: Its clone's.
+            rank: Its place among the clone's due scopes, the lowest first.
+        """
+        owed = self._owe(scope_id, source_id, rank)
+        if owed.place is None:
+            self._hand_over(scope_id, owed)
+
+    def failed(self, scope_id: str, source_id: str, *, rank: int = 0) -> None:
         """Note that the scope's clients were not told of a change: it is tried again later.
 
-        One that waits for a try already keeps its turn.
+        One that waits for a try already keeps its turn. The arguments are ``owe``'s.
         """
-        owed = self._owe(scope_id, source_id)
+        owed = self._owe(scope_id, source_id, rank)
         if owed.place is None:
             self._put_off(scope_id, owed)
 
@@ -156,7 +176,7 @@ class OwedScopes:
         if clone.failures_in_a_row >= _FAILURES_THAT_END_A_RUN:
             return None
         while clone.due:
-            place, scope_id = clone.due.popleft()
+            _, place, scope_id = heapq.heappop(clone.due)
             owed = self._scopes.get(scope_id)
             if owed is not None and owed.place == place:
                 owed.place = None
@@ -195,11 +215,11 @@ class OwedScopes:
         clone.failures_in_a_row = 0
         self._note_due(source_id)
 
-    def _owe(self, scope_id: str, source_id: str) -> _Owed:
+    def _owe(self, scope_id: str, source_id: str, rank: int) -> _Owed:
         owed = self._scopes.get(scope_id)
         if owed is None:
             owed = self._scopes[scope_id] = _Owed(source_id)
-        owed.source_id = source_id
+        owed.source_id, owed.rank = source_id, rank
         owed.number = next(self._numbers)
         return owed
 
@@ -225,9 +245,15 @@ class OwedScopes:
                 return False
             owed = self._scopes.get(scope_id)
             if owed is not None and owed.place == place:
-                self._clones.setdefault(owed.source_id, _Clone()).due.append((place, scope_id))
-                self._note_due(owed.source_id)
+                self._hand_over(scope_id, owed)
         return True
+
+    def _hand_over(self, scope_id: str, owed: _Owed) -> None:
+        """Give a scope, which is due, to its clone."""
+        owed.place = next(self._numbers)
+        due = self._clones.setdefault(owed.source_id, _Clone()).due
+        heapq.heappush(due, (owed.rank, owed.place, scope_id))
+        self._note_due(owed.source_id)
 
     def _resume(self, source_id: str) -> None:
         del self._paused[source_id]

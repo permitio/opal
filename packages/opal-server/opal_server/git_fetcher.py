@@ -98,6 +98,7 @@ if TYPE_CHECKING:
         AsyncGenerator,
         Awaitable,
         Callable,
+        Collection,
         Generator,
         Iterable,
         Mapping,
@@ -4538,6 +4539,31 @@ def remote_branch_commit(repo: Repository, remote: str, branch: str) -> pygit2.C
     return ref.peel(pygit2.Commit)
 
 
+def _local_branch_of(scope_id: str) -> str:
+    """The branch of a scope's own in its clone: GitPolicyFetcher.local_branch_name."""
+    name = f"scopes/{scope_id}"
+    return name if reference_is_valid_name(name) else f"scopes-hex/{scope_id.encode().hex()}"
+
+
+def _told_head(repo: Repository, scope_id: str) -> str | None:
+    """The head a scope's clients were last told, as its local branch says; None without one."""
+    try:
+        local_branch = RepoInterface.get_local_branch(repo, _local_branch_of(scope_id))
+    except pygit2.GitError, ValueError:
+        # One that cannot be read counts as none: the scope's sync meets the same error, and
+        # reports it.
+        return None
+    return None if local_branch is None else str(local_branch.target)
+
+
+class ComparedBranch(NamedTuple):
+    """A branch of a clone, and the scopes on it whose clients were not told of its head."""
+
+    branch: str
+    head: str
+    behind: list[str]
+
+
 class RepoInterface:
     """Manages a git repo with pygit2."""
 
@@ -4935,6 +4961,15 @@ class GitPolicyFetcher(PolicyFetcher):
     # goes to a head of another history. Per process: a scope's first sync in
     # it reports no rewrite.
     scope_branches: ClassVar[dict[str, dict[str, str]]] = {}
+    # source id -> scope id -> the head the scope's clients were last told, as
+    # its local branch says too, so that comparing the scopes on a branch
+    # (scopes_behind) reads no ref for each of them. Set where that branch is
+    # made or moved (_notify_on_changes).
+    told_heads: ClassVar[dict[str, dict[str, str]]] = {}
+    # source id -> branch -> the head the scopes on it were last compared with
+    # (scopes_behind): a fetch that did not move the branch since causes no
+    # comparison.
+    compared_heads: ClassVar[dict[str, dict[str, str]]] = {}
     # (source id, branch) -> its head, and the earlier heads that were checked
     # for a rewritten history against it (_report_rewritten_history).
     history_checked: ClassVar[dict[tuple[str, str], tuple[str, set[str]]]] = {}
@@ -4963,6 +4998,9 @@ class GitPolicyFetcher(PolicyFetcher):
         # Whether the sync's last look at the clone found it without the
         # scope's branch: there is no head to tell the scope's clients of.
         self.branch_missing = False
+        # The branches a fetch of this sync brought: those it asked for, None
+        # for every branch, and empty when it did not fetch.
+        self.fetched: frozenset[str] | None = frozenset()
         # The failed fetch this fetcher raised last whose source had a failure
         # logged at ERROR already (repeats_logged_failure).
         self._repeated_failure: BaseException | None = None
@@ -5509,13 +5547,16 @@ class GitPolicyFetcher(PolicyFetcher):
 
         Forget what this process knows of a source's fetches: when it was
         last fetched or cloned whole, the branches waiting for its next fetch,
-        each branch's last attempt, and the branch each scope's local branch
-        last followed.
+        each branch's last attempt, the branch each scope's local branch
+        last followed and the head it was moved to, and the heads the
+        branches were compared at.
         """
         GitPolicyFetcher.repos_last_fetched.pop(source_id, None)
         GitPolicyFetcher.pending_branches.pop(source_id, None)
         GitPolicyFetcher.branch_attempts.pop(source_id, None)
         GitPolicyFetcher.scope_branches.pop(source_id, None)
+        GitPolicyFetcher.told_heads.pop(source_id, None)
+        GitPolicyFetcher.compared_heads.pop(source_id, None)
         for checked in [c for c in GitPolicyFetcher.history_checked if c[0] == source_id]:
             del GitPolicyFetcher.history_checked[checked]
 
@@ -6232,6 +6273,7 @@ class GitPolicyFetcher(PolicyFetcher):
             if requested is None:
                 GitPolicyFetcher.repos_last_fetched[self._source_id] = fetch_started
             self._clear_source_backoff()
+            self.fetched = requested
             logger.debug("Fetch completed: {}", redact_url(self._source.url))
             return _SyncFetch.FETCHED
         finally:
@@ -7539,6 +7581,7 @@ class GitPolicyFetcher(PolicyFetcher):
         # _fetched_after() doesn't force a redundant fetch next cycle.
         GitPolicyFetcher.repos_last_fetched[self._source_id] = clone_started
         await self._record_fetch(None, frozenset(), clone_started, _FetchOutcome.SUCCEEDED)
+        self.fetched = None
         try:
             await self._notify_on_changes(repo)
         finally:
@@ -7785,10 +7828,59 @@ class GitPolicyFetcher(PolicyFetcher):
         apart, or, for a scope id that cannot be in a ref name, scopes-hex/
         and the id's hex, which no scope id's own form can be.
         """
-        branch_name_unescaped = f"scopes/{self._scope_id}"
-        if reference_is_valid_name(branch_name_unescaped):
-            return branch_name_unescaped
-        return f"scopes-hex/{self._scope_id.encode().hex()}"
+        return _local_branch_of(self._scope_id)
+
+    @staticmethod
+    async def scopes_behind(
+        clone: Path,
+        tracked: Mapping[str, Collection[str]],
+        *,
+        owes: Callable[[str], bool],
+        only_moved: bool,
+        remote: str = "origin",
+    ) -> list[ComparedBranch]:
+        """Compare the scopes on some branches of a clone with the branches' heads there.
+
+        Without the clone's lock_source, on a handle of its own, off the event loop: one read of
+        each branch, and of a scope's local branch only when told_heads does not know the scope.
+
+        Args:
+            clone: The clone's directory, named by its source id.
+            tracked: The branches, each with the ids of the scopes on it.
+            owes: Whether a scope's clients are to be told whatever its local branch says.
+            only_moved: Leave out a branch whose head is the one it was last compared at.
+            remote: The clone's remote.
+
+        Returns:
+            The compared branches, those with the fewest scopes first. A branch the clone does not
+            have is left out, and so is every branch of a clone that is not there.
+        """
+        source_id = clone.name
+        compared = GitPolicyFetcher.compared_heads.get(source_id, {})
+        told = GitPolicyFetcher.told_heads.get(source_id, {})
+
+        def _compare() -> list[ComparedBranch]:
+            if not clone.exists():
+                return []
+            repo = Repository(str(clone))
+            try:
+                found = []
+                for branch, scope_ids in sorted(tracked.items(), key=lambda item: len(item[1])):
+                    head = RepoInterface.get_commit_hash(repo, branch, remote)
+                    if head is None or (only_moved and compared.get(branch) == head):
+                        continue
+                    behind = [
+                        scope_id
+                        for scope_id in tuple(scope_ids)
+                        if owes(scope_id)
+                        or (told.get(scope_id) or _told_head(repo, scope_id)) != head
+                    ]
+                    found.append(ComparedBranch(branch, head, behind))
+                return found
+            finally:
+                repo.free()
+
+        return await run_sync(_compare)
 
     async def _notify_on_changes(self, repo: Repository, *, remote_read: bool = True) -> None:
         """Tell the scope's callbacks of a new head of its branch in ``repo``.
@@ -7831,6 +7923,7 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher.scope_branches.setdefault(self._source_id, {})[self._scope_id] = (
             self._source.branch
         )
+        GitPolicyFetcher.told_heads.setdefault(self._source_id, {})[self._scope_id] = new_revision
 
     def _report_rewritten_history(
         self, repo: Repository, old_revision: str, new_revision: str
@@ -8376,6 +8469,8 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher.failures_logged.clear()
         GitPolicyFetcher.missing_branches.clear()
         GitPolicyFetcher.history_checked.clear()
+        GitPolicyFetcher.told_heads.clear()
+        GitPolicyFetcher.compared_heads.clear()
 
 
 # --- the server user's known_hosts, for the log of a refused host key ----------

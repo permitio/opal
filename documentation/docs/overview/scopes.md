@@ -1231,7 +1231,16 @@ broadcast backbone reconnects, `POST /scopes/refresh`, the periodic one)
 fetches every branch the stored scopes track, in one fetch per clone, or
 every branch of the repository when they are more than
 [`OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES`](/getting-started/configuration#opal_scopes_git_cli_narrow_fetch_max_branches)
-(1,000 by default). A policy request with no `base_hash` (a client that holds
+(1,000 by default).
+
+The scopes on one branch share what a fetch brings: when a fetch for one of
+them moves the branch, the clients of all of them are told, those of the scope
+that asked first. A commit on a branch that several scopes use therefore
+reaches all their clients with the next fetch of that branch, whichever scope
+it was for. A scope with a branch of its own doesn't wait for the scopes of a
+branch that many share.
+
+A policy request with no `base_hash` (a client that holds
 no policy yet) first asks every server to fetch the scope's branch, and waits
 up to
 [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds)
@@ -1361,9 +1370,9 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS
   is still refused. A server that starts with an empty `OPAL_BASE_DIR`, such as
   a pod on an `emptyDir`, has nothing to carry over.
 - A fetch no longer brings every branch: a clone that missed a refresh of a
-  scope catches up at that scope's next refresh, the next sync pass, or when a
-  client with no policy starts on that scope, not at a fetch for another
-  scope. `FETCH_HEAD`'s age is still that of the clone's
+  scope catches up at the next fetch of that scope's branch, for any scope on
+  it, or at the next sync pass, not at a fetch of another branch.
+  `FETCH_HEAD`'s age is still that of the clone's
   last fetch that succeeded, of whatever branches.
   `OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES=0` makes every fetch fetch
   every branch, as earlier releases did.

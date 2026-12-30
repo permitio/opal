@@ -1,0 +1,335 @@
+"""A fetch tells every scope whose branch it moved, not only the scope that asked for it.
+
+A clone is shared by the scopes on its repository, and a fetch for one of them moves the branch
+for all of them. The others were told only by a sync of their own: one more refresh each, or the
+next sync pass.
+"""
+
+import asyncio
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, Never
+
+import pygit2
+import pytest
+from opal_common.monitoring import metrics
+from opal_common.schemas.scopes import Scope
+from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.loop_clock import LoopClock, loop_turns
+from opal_server.config import opal_server_config
+from opal_server.git_fetcher import ComparedBranch, GitPolicyFetcher
+from opal_server.scopes.owed import RETRY_PACE
+from opal_server.tests.conftest import GitOrigin
+from opal_server.tests.scope_fakes import git_scope
+from opal_server.tests.scope_leader import Leader
+from opal_server.tests.scope_policy_clone_wait_test import until
+
+TELLING = "Telling "
+
+
+@pytest.fixture(autouse=True)
+def _clean_fetcher_state() -> Iterator[None]:
+    GitPolicyFetcher.reset_caches()
+    yield
+    GitPolicyFetcher.reset_caches()
+
+
+@pytest.fixture
+def fetches(monkeypatch: pytest.MonkeyPatch) -> list[frozenset[str] | None]:
+    """The branches each fetch asked for; None for every branch."""
+    made: list[frozenset[str] | None] = []
+    fetch = GitPolicyFetcher._fetch
+
+    async def _fetch(
+        self: GitPolicyFetcher, repo: pygit2.Repository, branches: frozenset[str] | None = None
+    ) -> None:
+        made.append(branches)
+        await fetch(self, repo, branches)
+
+    monkeypatch.setattr(GitPolicyFetcher, "_fetch", _fetch)
+    return made
+
+
+@pytest.fixture
+def compared(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The branches whose scopes were compared with their head, in order."""
+    branches: list[str] = []
+    compare = GitPolicyFetcher.scopes_behind
+
+    async def _compare(*args: Any, **options: Any) -> list[ComparedBranch]:
+        found = await compare(*args, **options)
+        branches.extend(branch.branch for branch in found)
+        return found
+
+    monkeypatch.setattr(GitPolicyFetcher, "scopes_behind", staticmethod(_compare))
+    return branches
+
+
+def _polled(scope: Scope) -> Scope:
+    return scope.model_copy(
+        update={"policy": scope.policy.model_copy(update={"poll_updates": True})}
+    )
+
+
+async def _started(leader: Leader) -> None:
+    """The leader's first pass; its notices are forgotten."""
+    await leader.service.sync_scopes()
+    del leader.clients.notices[:]
+
+
+async def _all_told(leader: Leader) -> None:
+    async with leader.telling_owed_scopes():
+        await until(lambda: not leader.service.owed)
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_of_one_scope_tells_every_scope_on_its_branch_with_one_fetch(
+    tmp_path: Path,
+    git_origin: GitOrigin,
+    monkeypatch: pytest.MonkeyPatch,
+    fetches: list[frozenset[str] | None],
+) -> None:
+    """A server that missed a commit: without the change only the scope that asked is told."""
+    counted: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        metrics,
+        "increment",
+        lambda metric, tags=None, value=1: counted.append((metric, value)),  # noqa: ARG005  # the facade's signature
+    )
+    scope_ids = [f"s{n}" for n in range(100)]
+    leader = Leader(tmp_path / "base", [git_scope(s, git_origin.url, "master") for s in scope_ids])
+    await _started(leader)
+    del fetches[:]
+    pushed = git_origin.commit()
+
+    with capture_records() as logs:
+        await leader.refresh("s7")
+        assert leader.clients.notices == [("s7", pushed)], "the scope that asked is told first"
+        await _all_told(leader)
+
+    assert fetches == [frozenset({"master"})]
+    assert sorted(leader.clients.notices) == sorted((s, pushed) for s in scope_ids)
+    assert {leader.told_ref(s) for s in scope_ids} == {pushed}
+    [line] = starting_with(logs.deployed, TELLING)
+    assert line["message"].startswith("Telling 99 more scopes on 1 branches of ")
+    assert ("opal_server.scopes.siblings_told", 99) in counted
+    assert len(starting_with(logs.deployed, "Triggering policy update for scope")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_branch_that_only_the_fetch_s_pattern_matched_is_compared_too(
+    tmp_path: Path, git_origin: GitOrigin, compared: list[str]
+) -> None:
+    """A fetch for ``release`` brings ``release-2``; ``dev`` it does not bring."""
+    for branch in ("release", "release-2"):
+        git_origin.branch(branch)
+    leader = Leader(
+        tmp_path / "base",
+        [git_scope(branch, git_origin.url, branch) for branch in ("release", "release-2", "dev")],
+    )
+    await _started(leader)
+    del compared[:]
+    pushed = {branch: git_origin.commit(branch) for branch in ("release", "release-2", "dev")}
+
+    await leader.refresh("release")
+    await _all_told(leader)
+
+    assert compared == ["release", "release-2"]
+    assert leader.clients.notices == [(b, pushed[b]) for b in ("release", "release-2")]
+
+
+@pytest.mark.asyncio
+async def test_a_poll_pass_tells_the_scopes_on_the_branch_that_are_not_polled(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    leader = Leader(
+        tmp_path / "base",
+        [
+            _polled(git_scope("polled", git_origin.url, "master")),
+            git_scope("not-polled", git_origin.url, "master"),
+        ],
+    )
+    await _started(leader)
+    pushed = git_origin.commit()
+
+    await leader.service.sync_scopes(only_poll_updates=True)
+    assert leader.clients.notices == [("polled", pushed)]
+    await _all_told(leader)
+
+    assert leader.clients.notices == [("polled", pushed), ("not-polled", pushed)]
+
+
+@pytest.mark.asyncio
+async def test_a_new_scope_a_move_and_a_repeated_refresh_compare_nothing(
+    tmp_path: Path, git_origin: GitOrigin, compared: list[str]
+) -> None:
+    """None of them moves a branch: compared each time, a branch of many scopes costs a lot."""
+    leader = Leader(
+        tmp_path / "base",
+        [
+            git_scope("s", git_origin.url, "master"),
+            git_scope("moving", git_origin.url, "dev"),
+        ],
+    )
+    await _started(leader)
+    assert sorted(compared) == ["dev", "master"], "the first pass looks at every branch"
+    del compared[:]
+
+    await leader.store.put(git_scope("new", git_origin.url, "master"))
+    await leader.refresh("new", repointed=True)
+    await leader.store.put(git_scope("moving", git_origin.url, "master"))
+    await leader.refresh("moving", repointed=True)
+    await leader.refresh("s")
+
+    assert compared == []
+    assert not leader.service.owed
+
+
+@pytest.mark.asyncio
+async def test_a_scope_with_a_branch_of_its_own_is_told_before_the_many(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One fetch moved both branches; in the order of the list the own one would be last.
+
+    A clone's scopes are synced eight at once, so it is among the first eight.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 0)
+    shared = [git_scope(f"s{n}", git_origin.url, "master") for n in range(30)]
+    leader = Leader(tmp_path / "base", [*shared, git_scope("own", git_origin.url, "dev")])
+    await _started(leader)
+    git_origin.commit()
+    own = git_origin.commit("dev")
+
+    await leader.refresh("s0")
+    await _all_told(leader)
+
+    assert len(leader.clients.notices) == 31
+    assert ("own", own) in leader.clients.notices[1:9]
+
+
+@pytest.mark.asyncio
+async def test_a_newer_commit_during_the_run_reaches_every_scope(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scopes told of the older commit already are owed the newer one."""
+    scope_ids = [f"s{n}" for n in range(30)]
+    leader = Leader(tmp_path / "base", [git_scope(s, git_origin.url, "master") for s in scope_ids])
+    await _started(leader)
+    git_origin.commit()
+    newest: list[str] = []
+    refreshed = asyncio.Event()
+    publish = leader.clients.publish
+
+    async def _publish(topics: list[str], data: object = None) -> None:
+        await publish(topics, data)
+        if len(leader.clients.notices) == 12:
+            newest.append(git_origin.commit())
+            refreshed.set()
+
+    monkeypatch.setattr(leader.clients, "publish", _publish)
+    await leader.refresh("s0")
+    async with leader.telling_owed_scopes():
+        await refreshed.wait()
+        await leader.refresh("s0")
+        await until(lambda: not leader.service.owed)
+
+    assert {leader.clients.told(s)[-1] for s in scope_ids} == set(newest)
+    assert {leader.told_ref(s) for s in scope_ids} == set(newest)
+    assert all(len(leader.clients.told(s)) <= 2 for s in scope_ids), "a commit was told twice"
+
+
+@pytest.mark.asyncio
+async def test_one_scope_that_cannot_be_told_does_not_hold_up_the_others(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    clock = LoopClock()
+    scope_ids = [f"s{n}" for n in range(20)]
+    leader = Leader(tmp_path / "base", [git_scope(s, git_origin.url, "master") for s in scope_ids])
+    await _started(leader)
+    pushed = git_origin.commit()
+    leader.clients.refuses = lambda scope_id: scope_id == "s3"
+
+    await leader.refresh("s0")
+    async with leader.telling_owed_scopes():
+        await until(lambda: len(leader.service.owed) == 1)
+        assert "s3" in leader.service.owed
+        leader.clients.refuses = lambda _scope_id: False
+        await loop_turns()
+        clock.advance(RETRY_PACE[0])
+        await until(lambda: not leader.service.owed)
+
+    assert sorted(leader.clients.notices) == sorted((s, pushed) for s in scope_ids)
+
+
+@pytest.mark.asyncio
+async def test_a_new_leader_tells_what_the_last_one_owed_while_git_is_down(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its first pass cannot fetch the clone, and skips the clone's scopes for that reason."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 60)
+    scope_ids = ["s0", "s1", "s2"]
+    last = Leader(tmp_path / "base", [git_scope(s, git_origin.url, "master") for s in scope_ids])
+    await _started(last)
+    pushed = git_origin.commit()
+    await last.refresh("s0")
+    assert last.clients.notices == [("s0", pushed)]
+
+    GitPolicyFetcher.reset_caches()
+    git_origin.path.rename(git_origin.path.with_name("gone.git"))
+    leader = Leader(last.base_dir, store=last.store)
+    await leader.service.sync_scopes()
+    await _all_told(leader)
+
+    assert sorted(leader.clients.notices) == [("s1", pushed), ("s2", pushed)]
+
+
+@pytest.mark.asyncio
+async def test_a_comparison_that_failed_is_logged_and_made_again_after_the_next_fetch(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    leader = Leader(
+        tmp_path / "base", [git_scope(s, git_origin.url, "master") for s in ("s0", "s1")]
+    )
+    await _started(leader)
+    pushed = git_origin.commit()
+
+    async def unreadable(*_args: object, **_options: object) -> Never:
+        msg = "too many open files"
+        raise OSError(msg)
+
+    with monkeypatch.context() as patched, capture_records() as logs:
+        patched.setattr(GitPolicyFetcher, "scopes_behind", unreadable)
+        await leader.refresh("s0")
+    [line] = starting_with(logs.deployed, "Could not find which scopes of ")
+    assert line["level"].name == "WARNING"
+    assert not leader.service.owed
+
+    await leader.refresh("s0")
+    await _all_told(leader)
+    assert leader.clients.notices == [("s0", pushed), ("s1", pushed)]
+
+
+@pytest.mark.asyncio
+async def test_a_scope_stored_while_a_pass_reads_the_store_is_told_of_the_next_commit(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass's list lacks it: dropped for that, it would miss the next commit on its branch."""
+    leader = Leader(tmp_path / "base", [git_scope("s", git_origin.url, "master")])
+    read = leader.store.all
+
+    async def _read_and_store() -> list[Scope]:
+        listed = await read()
+        await leader.store.put(git_scope("new", git_origin.url, "master"))
+        await leader.refresh("new", repointed=True)
+        return listed
+
+    with monkeypatch.context() as patched:
+        patched.setattr(leader.store, "all", _read_and_store)
+        await _started(leader)
+    source_id = GitPolicyFetcher.source_id(leader.store.scopes["new"].policy)
+    assert GitPolicyFetcher.scope_branches[source_id] == {"new": "master", "s": "master"}
+
+    pushed = git_origin.commit()
+    await leader.refresh("s")
+    await _all_told(leader)
+    assert leader.clients.notices == [("s", pushed), ("new", pushed)]
