@@ -923,6 +923,16 @@ opal_common.schemas.scopes:Scope.model_config attribute
 opal_common.schemas.scopes:Scope.policy attribute required
 opal_common.schemas.scopes:Scope.revision attribute
 opal_common.schemas.scopes:Scope.scope_id attribute required
+opal_common.schemas.scopes:ScopeSummary class (opal_common.schemas.policy.BaseSchema)
+opal_common.schemas.scopes:ScopeSummary.branch attribute required
+opal_common.schemas.scopes:ScopeSummary.commit attribute required
+opal_common.schemas.scopes:ScopeSummary.revision attribute
+opal_common.schemas.scopes:ScopeSummary.scope_id attribute required
+opal_common.schemas.scopes:ScopeSummary.url attribute required
+opal_common.schemas.scopes:ScopeSummaryPage class (opal_common.schemas.policy.BaseSchema)
+opal_common.schemas.scopes:ScopeSummaryPage.next attribute required
+opal_common.schemas.scopes:ScopeSummaryPage.scopes attribute required
+opal_common.schemas.scopes:ScopeSummaryPage.unreadable attribute required
 opal_common.schemas.scopes:scope_id_refusal function (scope_id)
 opal_common.schemas.security module
 opal_common.schemas.security:AccessToken class (opal_common.logging_utils.redaction.RedactedReprMixin, pydantic.BaseModel)

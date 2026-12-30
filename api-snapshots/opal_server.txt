@@ -639,6 +639,11 @@ opal_server.scopes.scope_repository:ResealPlan.unopened attribute
 opal_server.scopes.scope_repository:ScopeNotFoundError class (Exception)
 opal_server.scopes.scope_repository:ScopeNotFoundError.__init__ function (scope_id)
 opal_server.scopes.scope_repository:ScopeNotFoundError.__str__ function ()
+opal_server.scopes.scope_repository:ScopePage class ()
+opal_server.scopes.scope_repository:ScopePage.__init__ function (scopes, unreadable, next)
+opal_server.scopes.scope_repository:ScopePage.next attribute
+opal_server.scopes.scope_repository:ScopePage.scopes attribute
+opal_server.scopes.scope_repository:ScopePage.unreadable attribute
 opal_server.scopes.scope_repository:ScopeRepository class ()
 opal_server.scopes.scope_repository:ScopeRepository.__init__ function (redis_db)
 opal_server.scopes.scope_repository:ScopeRepository.all async function ()
@@ -650,6 +655,7 @@ opal_server.scopes.scope_repository:ScopeRepository.get async function (scope_id
 opal_server.scopes.scope_repository:ScopeRepository.get_many async function (scope_ids)
 opal_server.scopes.scope_repository:ScopeRepository.ids async function ()
 opal_server.scopes.scope_repository:ScopeRepository.open_record async function (scope_id, record)
+opal_server.scopes.scope_repository:ScopeRepository.page async function (after, limit, allowed=...)
 opal_server.scopes.scope_repository:ScopeRepository.plan_reseal async function ()
 opal_server.scopes.scope_repository:ScopeRepository.put async function (scope)
 opal_server.scopes.scope_repository:ScopeRepository.put_over async function (scope, record)
@@ -708,6 +714,9 @@ opal_server.scopes.source_url:pinned_http_addresses function (url, resolved=...)
 opal_server.scopes.source_url:source_host function (url)
 opal_server.scopes.source_url:source_url_refusal function (url)
 opal_server.scopes.source_url:validate_source_url_settings function ()
+opal_server.scopes.summary module
+opal_server.scopes.summary:SUMMARY_PAGE_SIZE attribute
+opal_server.scopes.summary:summarize function (page, base_dir)
 opal_server.scopes.task module
 opal_server.scopes.task:ScopesPolicyWatcherTask class (opal_server.policy.watcher.task.BasePolicyWatcherTask)
 opal_server.scopes.task:ScopesPolicyWatcherTask.__init__ function (*args, **kwargs)

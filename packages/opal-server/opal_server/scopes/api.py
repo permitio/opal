@@ -50,7 +50,7 @@ from opal_common.schemas.data import (
 )
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
-from opal_common.schemas.scopes import Scope
+from opal_common.schemas.scopes import Scope, ScopeSummaryPage
 from opal_common.schemas.security import PeerType
 from opal_common.topics.publisher import ServerSideTopicPublisher
 from opal_server.config import opal_server_config
@@ -87,6 +87,7 @@ from opal_server.scopes.missing_scope import (
 from opal_server.scopes.purge import ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.source_url import is_policy_repo_url, source_url_refusal
+from opal_server.scopes.summary import SUMMARY_PAGE_SIZE, summarize
 from opal_server.shared_builds import SharedBuilds
 
 if TYPE_CHECKING:
@@ -2297,6 +2298,41 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             for scope_id in await scopes.ids()
             if allowed_scopes is None or scope_id in allowed_scopes
         ]
+
+    # Ahead of GET /{scope_id}, as /ids is.
+    @router.get("/summary", response_model=ScopeSummaryPage)
+    async def get_scope_summaries(
+        *,
+        after: Annotated[
+            str | None,
+            Query(description="List the scopes after this id: the last answer's next"),
+        ] = None,
+        limit: Annotated[
+            int, Query(ge=1, le=SUMMARY_PAGE_SIZE, description="How many scopes to list")
+        ] = SUMMARY_PAGE_SIZE,
+        claims: Annotated[JWTClaims, Depends(authenticator)],
+    ) -> ScopeSummaryPage:
+        """The stored scopes in short, a page at a time, sorted by id.
+
+        Each with its source's URL and branch, its revision when it has one,
+        and the commit this server's clone has of the branch. For a token
+        with an allowed_scopes claim, its scopes only, as GET /scopes lists
+        them.
+        """
+        try:
+            require_peer_type(authenticator, claims, PeerType.datasource)
+        except Unauthorized as ex:
+            logger.error("Unauthorized to get scope summaries: {!r}", ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
+            raise
+
+        allowed_scopes = _token_allowed_scopes(claims)
+        allowed = (
+            None
+            if allowed_scopes is None
+            else {scope_id for scope_id in allowed_scopes if isinstance(scope_id, str)}
+        )
+        page = await scopes.page(after, limit, allowed)
+        return await run_sync(summarize, page, pathlib.Path(opal_server_config.BASE_DIR))
 
     @router.get(
         "/{scope_id}",

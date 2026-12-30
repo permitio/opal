@@ -311,6 +311,69 @@ whose id is `ids` cannot be read with `GET /scopes/<scope_id>`; its other
 routes are not affected. A `datasource` token with an `allowed_scopes` claim
 gets the ids of its scopes only, as `GET /scopes` lists them.
 
+### List the scopes with their commits {#scopes-summary}
+
+`GET /scopes/summary` lists every stored scope in short, sorted by id, for a
+writer that checks what is stored against what it wrote:
+
+```json
+{
+  "scopes": [
+    {
+      "scope_id": "internal",
+      "url": "https://github.com/company/policy",
+      "branch": "main",
+      "revision": 42,
+      "commit": "6dcb09b5b57875f334f61aebed695e2e4193db5e"
+    }
+  ],
+  "unreadable": [],
+  "next": null
+}
+```
+
+- `url` is the source's URL with any credentials in it masked. The answer holds
+  no other credentials, and no data entries.
+- `revision` is the scope's [revision](#scope-revision), left out when it has
+  none.
+- `commit` is the head of the scope's branch in the clone of the server that
+  answers: what it makes the scope's bundles of. The server fetches nothing for
+  the answer, so the git host can be ahead of it, and a branch deleted there
+  can still have a commit here. `null` means that this server has no commit of
+  the branch now: the clone is not there yet, or the branch is not in it. The
+  scope's policy route and the server's log tell why. It is not by itself a
+  reason to store the scope again.
+- `unreadable` holds the ids of the scopes whose stored record this server
+  cannot read, such as one encrypted with a key it does not have. The server
+  logs an ERROR with the reason. A `PUT /scopes` of the scope replaces the
+  record.
+- `next` is the last id the page looked at, or `null` on the last page.
+
+An answer holds up to 1,000 scopes, or fewer with `limit`. Ask for the next page
+with `after` set to `next`, until `next` is `null`:
+
+```sh
+curl -H "Authorization: Bearer $DATASOURCE_TOKEN" \
+  "$OPAL_SERVER_URL/scopes/summary?limit=500&after=internal"
+```
+
+Go by `next`, not by the number of scopes: a page can hold fewer than `limit`
+when a scope is deleted meanwhile or cannot be read.
+
+- Each page reads the names of all the scopes' keys, and the records of its own
+  scopes. That suits a check every few minutes, not one every second.
+- A scope stored or deleted while you read the pages can be in them or not.
+  Before you act on a scope that is not listed, ask for it with
+  `GET /scopes/<scope_id>`.
+- Each server answers for its own clones, and behind a load balancer each page
+  can come from another server. To compare servers, ask each one directly.
+- A server of an earlier release has no such route, and takes `summary` for a
+  scope's id: it answers 404, or 403 to a token limited to some scopes. That
+  does not mean that no scope is stored.
+
+The route takes the tokens `GET /scopes` takes. A scope whose id is `summary`
+cannot be read with `GET /scopes/<scope_id>`; its other routes are not affected.
+
 ### A scope's source URL
 
 A scope's `policy.url` is the URL of a remote git repository:
@@ -790,8 +853,8 @@ claim to the same list:
   holds `:data:` or `:policy:` itself, such as `other:data:policy_data`.
   `PUT /scopes` answers 403 for a data entry with such a topic, and stores
   nothing.
-- `GET /scopes` lists only the stored scopes the claim lists, and
-  `GET /scopes/ids` only their ids.
+- `GET /scopes` and `GET /scopes/summary` list only the stored scopes the claim
+  lists, and `GET /scopes/ids` only their ids.
 - `POST /scopes/refresh` answers 403, since it syncs every scope. Refresh each
   of the token's scopes with `POST /scopes/<scope_id>/refresh`.
 - `POST /data/config` publishes the token's update only when every topic of

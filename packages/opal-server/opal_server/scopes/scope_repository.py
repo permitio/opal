@@ -1,6 +1,8 @@
+from bisect import bisect_right
 from collections import defaultdict
 from contextlib import aclosing
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import TYPE_CHECKING, override
 
 from opal_common.async_utils import run_sync
@@ -19,7 +21,7 @@ from opal_server.scopes.record_encryption import (
 from pydantic import ValidationError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Container, Sequence
 
     from opal_server.redis_utils import RedisDB, Replacement
 
@@ -108,6 +110,18 @@ def _parse_found(keys: RecordKeys, records: Sequence[tuple[str, bytes]]) -> dict
     A record that does not open or parse raises, as _parse_scope does.
     """
     return {scope_id: _parse_scope(keys, scope_id, value) for scope_id, value in records}
+
+
+@dataclass(frozen=True)
+class ScopePage:
+    """Some of the stored scopes, sorted by id."""
+
+    scopes: list[Scope]
+    #: The ids between them whose record does not open or is not a scope.
+    unreadable: list[str]
+    #: The last id looked at, which the next page starts after; None when
+    #: there is no next page.
+    next: str | None
 
 
 @dataclass
@@ -324,6 +338,56 @@ class ScopeRepository:
         async for key in self._redis_db.scan_keys(f"{prefix}*", _IDS_SCAN_COUNT):
             found.add(key.decode()[len(prefix) :])
         return sorted(found)
+
+    async def page(
+        self, after: str | None, limit: int, allowed: Container[str] | None = None
+    ) -> ScopePage:
+        """Up to ``limit`` stored scopes, sorted by id, from the first id after ``after``.
+
+        The ids come from the names of the keys (``ids()``), and only the
+        records of the page are read. One that cannot be read is named in
+        the page, with an ERROR that says why.
+
+        Args:
+            after: The id the page starts after, stored or not, or None for the first page.
+            limit: How many ids to look at.
+            allowed: The ids to keep to, or None for every stored scope.
+
+        Returns:
+            The page. A scope deleted while it is read is in neither list.
+        """
+        stored = await self.ids()
+        start = 0 if after is None else bisect_right(stored, after)
+        wanted = (
+            scope_id
+            for scope_id in islice(stored, start, None)
+            if allowed is None or scope_id in allowed
+        )
+        # One more than the page holds, to know whether there is a next one.
+        scope_ids = list(islice(wanted, limit + 1))
+        is_last = len(scope_ids) <= limit
+        scope_ids = scope_ids[:limit]
+
+        values = await self._redis_db.get_many([self._redis_key(i) for i in scope_ids])
+        records = [
+            (scope_id, value)
+            for scope_id, value in zip(scope_ids, values, strict=True)
+            if value is not None and value != b""
+        ]
+        scopes, unread = await run_sync(_parse_readable, self._keys, records)
+        if unread:
+            logger.error(
+                "{count} stored scope record(s) cannot be read, and are listed as "
+                "unreadable; the first: {error}",
+                count=len(unread),
+                error=str(unread[0]),
+            )
+        await compute_clone_ids(scope.policy for scope in scopes)
+        return ScopePage(
+            scopes=scopes,
+            unreadable=[error.scope_id for error in unread],
+            next=None if is_last else scope_ids[-1],
+        )
 
     async def get(self, scope_id: str) -> Scope:
         """The stored scope ``scope_id``, opened when sealed.

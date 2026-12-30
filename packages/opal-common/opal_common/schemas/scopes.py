@@ -71,3 +71,36 @@ class Scope(BaseSchema):
         if refusal is not None:
             raise ValueError(refusal)
         return scope_id
+
+
+class ScopeSummary(BaseSchema):
+    """A scope as GET /scopes/summary lists it, without its data entries and credentials."""
+
+    scope_id: str = Field(..., description="Scope ID")
+    url: str = Field(..., description="The policy source's URL, with the credentials in it masked")
+    branch: str = Field(..., description="The branch the scope follows")
+    revision: int | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="The scope's revision, left out when it has none",
+    )
+    commit: str | None = Field(
+        ...,
+        description="The head of the branch in the clone of the server that answers, "
+        "or null when that server has none",
+    )
+
+
+class ScopeSummaryPage(BaseSchema):
+    """An answer of GET /scopes/summary: some of the stored scopes, sorted by id."""
+
+    scopes: list[ScopeSummary] = Field(..., description="The scopes, sorted by id")
+    unreadable: list[str] = Field(
+        ...,
+        description="The ids between them whose stored record the server cannot read, sorted",
+    )
+    next: str | None = Field(
+        ...,
+        description="The last id looked at, to ask for the scopes after it, or null when "
+        "there are no more",
+    )
