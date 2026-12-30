@@ -56,6 +56,7 @@ from opal_server.pubsub import PubSub
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.loader import load_scopes
+from opal_server.scopes.missing_scope import MissingScopeMode, missing_scope_mode
 from opal_server.scopes.purge import subscribe_worker_purge_handler
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
@@ -139,6 +140,19 @@ def _log_statistics_failure(task: asyncio.Task[None]) -> None:
             "restarts: {err}",
             err=describe_error(error),
         )
+
+
+def _redirects_missing_scopes() -> bool:
+    """Whether ``GET /scopes/{scope_id}/data`` redirects for a scope that is not stored.
+
+    It redirects to the external data config source, with the caller's token in the URL.
+    """
+    return (
+        bool(opal_server_config.DATA_CONFIG_SOURCES.external_source_url)
+        and not opal_server_config.DATA_CONFIG_EXTERNAL_SOURCE_FETCH
+        and not opal_server_config.SCOPES_MISSING_SCOPE_DATA_NOT_FOUND
+        and missing_scope_mode() is not MissingScopeMode.not_found
+    )
 
 
 class OpalServer:
@@ -432,6 +446,16 @@ class OpalServer:
                 "whoever can write a scope can have the server connect to any "
                 "of them. Set OPAL_SCOPES_GIT_ALLOWED_HOSTS to the hosts of your "
                 "git servers when scope writers are not fully trusted."
+            )
+        if self.signer.enabled and _redirects_missing_scopes():
+            logger.warning(
+                "OPAL_DATA_CONFIG_SOURCES has an external_source_url: a client that asks for "
+                "the data of a scope that is not stored is redirected there with its token in "
+                "the URL, where proxy and access logs record it. Set "
+                "OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND=true or "
+                "OPAL_SCOPES_MISSING_SCOPE=not_found to answer 404 instead, or "
+                "OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=true to have the server fetch the "
+                "config itself, with the token in a header."
             )
         if not self._init_policy_watcher:
             # The flag's name reads as "single-repo watcher", but in scopes

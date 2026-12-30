@@ -53,6 +53,7 @@ from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
 from opal_common.schemas.scopes import Scope, ScopeSummaryPage
 from opal_common.schemas.security import PeerType
+from opal_common.schemas.store import JSONPatchAction
 from opal_common.topics.publisher import ServerSideTopicPublisher
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import (
@@ -1475,7 +1476,8 @@ _MASK = "***"
 def _masked_strings(value: object) -> object:
     """``value`` with every string in it, at any depth, replaced by the mask.
 
-    Dict keys, list order and non-string values are kept.
+    Dict keys, list order and non-string values are kept. Of a JSON patch action only its
+    ``value`` is masked: the operation and its paths are kept.
     """
     if isinstance(value, str):
         return _MASK
@@ -1483,6 +1485,8 @@ def _masked_strings(value: object) -> object:
         return {key: _masked_strings(item) for key, item in value.items()}
     if isinstance(value, list):
         return [_masked_strings(item) for item in value]
+    if isinstance(value, JSONPatchAction):
+        return value.model_copy(update={"value": _masked_strings(value.value)})
     return value
 
 
@@ -1504,7 +1508,7 @@ def _scope_for_response(scope: Scope) -> Scope:
     """A copy of ``scope`` for GET /scopes and GET /scopes/{scope_id}.
 
     The policy URL and each data entry's URL go through ``redact_url``, and
-    the string values of each entry's fetcher config are masked.
+    the string values of each entry's fetcher config and inline ``data`` are masked.
     ``policy.auth`` is left to the routes' ``response_model_exclude``. The
     stored scope, and the data config scoped clients fetch from
     GET /scopes/{scope_id}/data, keep the real values.
@@ -1514,6 +1518,7 @@ def _scope_for_response(scope: Scope) -> Scope:
             update={
                 "url": redact_url(entry.url),
                 "config": _masked_entry_config(entry.config),
+                "data": _masked_strings(entry.data),
             }
         )
         for entry in scope.data.entries
@@ -2212,7 +2217,9 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         """The claims of a caller GET /scopes/{scope_id}/policy and /data serve.
 
         GET /scopes/{scope_id}/policy and /data: with authentication on,
-        only a token whose allowed_scopes claim lists the scope is served.
+        only a token whose allowed_scopes claim lists the scope is served. A
+        listener token is for an opal-client's own API and is refused, as
+        ``/ws``, GET /policy and GET /data/config refuse it.
 
         Clients poll these routes, so a refusal is logged at DEBUG: a
         misconfigured client would otherwise log a WARNING on every
@@ -2221,6 +2228,14 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         """
         if not authenticator.enabled:
             return {}
+        if claims.get("peer_type") == PeerType.listener:
+            _refuse_scope(
+                scope_id,
+                "serve",
+                "a listener token is for an opal-client's own API; use a client or "
+                "datasource token",
+                level="DEBUG",
+            )
         if "allowed_scopes" not in claims:
             _refuse_scope(
                 scope_id,

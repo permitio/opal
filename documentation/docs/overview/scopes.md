@@ -159,12 +159,13 @@ with the repository or not) is never served in its place.
 `GET /scopes` and `GET /scopes/<scope_id>` return scopes without their git
 `auth`, with any credentials in the policy URL and in each data entry's URL
 masked (`https://***@git.example.com/...`, `?token=***`), and every string value
-in an entry's `config`, at any depth, replaced by `***` (headers, a connection
-string, a nested token). The keys and the structure of `config` stay, and so do
-its non-string values and its top-level `fetcher`, the fetch provider's name. A
-scope read from them and sent back with `PUT /scopes` stores those masked
-values; the stored scope, and the entries `GET /scopes/<scope_id>/data` serves
-its clients, keep the real ones.
+in an entry's `config` and inline `data`, at any depth, replaced by `***`
+(headers, a connection string, a nested token). The keys and the structure of
+both stay, and so do their non-string values, the top-level `fetcher` of
+`config`, the fetch provider's name, and the `op`, `path` and `from` of a JSON
+patch. A scope read from them and sent back with `PUT /scopes` stores those
+masked values; the stored scope, and the entries `GET /scopes/<scope_id>/data`
+serves its clients, keep the real ones.
 
 ### Keep an older version of a scope from replacing a newer one {#scope-revision}
 
@@ -255,7 +256,10 @@ an `Authorization: Bearer` header (none for a request without one). With
 [`OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND`](/getting-started/configuration#opal_scopes_missing_scope_data_not_found)`=true`
 it answers 404 instead, with no fetch or redirect: the server's own data
 sources, and the client's token, then never reach a client of a scope that is
-not stored.
+not stored. `OPAL_SCOPES_MISSING_SCOPE=not_found` answers 404 too (see
+[A missing scope](#a-missing-scope)). With authentication on, a server whose
+settings make it redirect such a client with its token logs a WARNING at start
+that names these three settings.
 
 ### A missing scope
 
@@ -842,8 +846,8 @@ over, which delays a removal and never hastens one.
 With authentication on, a token can carry an `allowed_scopes` claim: a list of
 scope ids. `GET /scopes/<scope_id>/policy` and `GET /scopes/<scope_id>/data`
 serve a token only the scopes its claim lists, and refuse a token without the
-claim. Clients poll these two routes, so the server logs their refusals at
-DEBUG.
+claim, and a `listener` token, which is for opal-client's own API. Clients poll
+these two routes, so the server logs their refusals at DEBUG.
 
 The routes that manage scopes hold a `datasource` token that carries the
 claim to the same list:

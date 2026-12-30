@@ -169,8 +169,8 @@ and each fetch to the sources it is meant for.
   [`OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE`](/getting-started/configuration#opal_ws_client_publish_in_own_scope)
   off, such a token may publish only its statistics. See
   [Triggering Data Updates](/tutorials/trigger_data_updates#first-you-need-to-obtain-a-data-source-identity-token-jwt).
-- **`listener` tokens are refused on `/ws`**, and `GET /data/config` and `GET /policy` answer
-  them 403.
+- **`listener` tokens are refused on `/ws`**, and `GET /data/config`, `GET /policy`,
+  `GET /scopes/<scope_id>/data` and `GET /scopes/<scope_id>/policy` answer them 403.
 - **A token's `allowed_scopes` claim limits it to the scopes it lists**: their policy and data,
   their topics on `/ws`, and, for a `datasource` token, managing them. `GET /data/config` and
   `GET /policy`, which serve the server-wide data sources and policy, answer such a token 403.
@@ -260,7 +260,9 @@ and each fetch to the sources it is meant for.
   0.9 did. For a source that reads the `Authorization` header, set
   [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=true`:
   the server then fetches the config itself, with the token in an `Authorization: Bearer`
-  header, and the token stays out of URLs.
+  header, and the token stays out of URLs. In scopes mode the clients of a scope that is not
+  stored are redirected there too, and the server logs a WARNING at start that names the settings
+  that avoid it. See [A scope's data sources](/overview/scopes#a-scopes-data-sources).
 
 ### The inline policy engine
 
