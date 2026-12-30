@@ -42,6 +42,12 @@ API (`/scopes`)
 > ([`OPAL_SCOPES_GIT_MIN_FREE_BYTES`](/getting-started/configuration#opal_scopes_git_min_free_bytes))
 > reads the free space of the filesystem, which for such a volume is the node
 > disk's, and cannot see the volume's limit.
+>
+> A damaged clone is replaced: it stays until its new clone is complete, and its
+> scopes on the branches that can still be read are served from it meanwhile.
+> Both take room for that time. When these limits leave no room for both, the
+> damaged one is deleted first, with a WARNING (`Deleting invalid repo`), and
+> its scopes have no policy until the new one is there.
 
 ### Use a REST API call to create or change a scope
 
@@ -1574,9 +1580,9 @@ A server that finds at least one usable clone of a stored scope in
   `OPAL_SCOPES_READY_REQUIRED_REPOS` set it does so only for the repositories
   listed there, and the scopes leader clones the others once the workers run.
   Without a list, a missing clone on a host that does not answer holds the
-  start for up to `OPAL_SCOPES_GIT_CLONE_TIMEOUT`. A damaged clone is deleted
-  before it is cloned again, so all of its scopes have no policy until its host
-  answers, also those on a branch that the damage did not reach.
+  start for up to `OPAL_SCOPES_GIT_CLONE_TIMEOUT`. A damaged clone stays until
+  its new clone is complete, so while its host does not answer, its scopes on
+  the branches that the damage did not reach are served.
 - The leader's first sync pass fetches every clone and tells the clients what
   changed. A clone whose host does not answer is tried again until that works,
   as after every sync pass of every scope.

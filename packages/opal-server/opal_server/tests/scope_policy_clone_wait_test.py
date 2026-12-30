@@ -29,6 +29,7 @@ import json
 import math
 import re
 import selectors
+import shutil
 import time
 from collections.abc import (
     AsyncIterator,
@@ -970,6 +971,7 @@ class _CliClone:
             branch="master",
             auth=NoAuthData(auth_type="none"),
         )
+        self._origin = origin
         self.scope = Scope(scope_id="live", policy=source, data={"entries": []})
         self.fetcher = GitPolicyFetcher(Path(base_dir), "live", source)
         self.repo_path = GitPolicyFetcher.repo_clone_path(Path(base_dir), source)
@@ -981,12 +983,26 @@ class _CliClone:
         self._lock = take_clone_lock(self.repo_path)
         assert self._lock is not None
 
+    def follows_a_damaged_one(self) -> None:
+        """The clone that it is to replace is still there, without the scope's commit."""
+        git_clone(self._origin.url, self.repo_path)
+        write_clone_id_marker(self.repo_path / ".git", self.repo_path.name)
+        ref = self.repo_path / ".git" / "refs" / "remotes" / "origin" / "master"
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        ref.write_text(f"{'1' * 40}\n")
+
     def put_in_place(self) -> None:
         """Rename the clone into place, then release the clone's lock.
 
-        That is what git_cli does once the clone is complete.
+        That is what git_cli does once the clone is complete. A damaged one that is there goes
+        out of its way first, and is removed.
         """
+        replaced = self.beside.with_name(self.beside.name.replace("0" * 16, "1" * 16))
+        if self.repo_path.exists():
+            self.repo_path.rename(replaced)
         self.beside.rename(self.repo_path)
+        if replaced.exists():
+            shutil.rmtree(replaced)
         self.release()
 
     def release(self) -> None:
@@ -1014,11 +1030,13 @@ def cli_clone(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("after_scan", [False, True], ids=["before-the-scan", "after-the-scan"])
 @pytest.mark.parametrize("lands_at", [1, 2], ids=["first-attempt", "first-poll"])
+@pytest.mark.parametrize("damaged", [False, True], ids=["no-clone-yet", "damaged-clone"])
 async def test_a_cli_clone_put_in_place_mid_check_is_served(
     cli_clone: _CliClone,
     monkeypatch: pytest.MonkeyPatch,
     emitted: Emitted,
     *,
+    damaged: bool,
     lands_at: int,
     after_scan: bool,
 ) -> None:
@@ -1027,13 +1045,17 @@ async def test_a_cli_clone_put_in_place_mid_check_is_served(
     The rename can land after make_bundle found no clone and before clone_under_way lists the
     directory beside it, or after that and before the lock is tried: then no check sees a clone
     under way. The request is served the clone now in place, on the first attempt or at a poll of a
-    held request, rather than answered 503 the moment its clone becomes servable.
+    held request, rather than answered 503 the moment its clone becomes servable. So is one for a
+    branch that a damaged clone cannot serve, once the new clone took its place.
 
     Mutation: dropping the second look at the clone's path in _make_bundle
     re-raises NoSuchPathError and fails every case; taking that look only
     when no directory was seen beside the path fails the after-the-scan
-    ones.
+    ones. Raising a damaged clone's error without looking whether another
+    clone is there now fails the damaged ones.
     """
+    if damaged:
+        cli_clone.follows_a_damaged_one()
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5.0)
     monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", 0.02)
     real_clone_under_way = scopes_api.clone_under_way
@@ -1058,8 +1080,9 @@ async def test_a_cli_clone_put_in_place_mid_check_is_served(
     assert _wait_outcomes(emitted) == ([] if lands_at == 1 else ["served"])
 
 
+@pytest.mark.parametrize("damaged", [False, True], ids=["no-clone", "damaged-clone"])
 def test_a_dead_cli_clones_directory_holds_no_request(
-    bed: Bed, cli_clone: _CliClone, emitted: Emitted, sleeps: list[float]
+    bed: Bed, cli_clone: _CliClone, emitted: Emitted, sleeps: list[float], *, damaged: bool
 ) -> None:
     """A clone directory left by a dead git process gets the 503 of no clone at once.
 
@@ -1072,6 +1095,8 @@ def test_a_dead_cli_clones_directory_holds_no_request(
     Mutation: taking the directory alone for a clone under way, without
     trying the clone's lock, holds the request and fails here.
     """
+    if damaged:
+        cli_clone.follows_a_damaged_one()
     cli_clone.release()
 
     resp = bed.client(cli_clone.scope).get("/scopes/live/policy")

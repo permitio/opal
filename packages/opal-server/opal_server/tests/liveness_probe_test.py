@@ -51,7 +51,7 @@ async def _run_with_clone_recorder(
 ) -> list[bool]:
     clones: list[bool] = []
 
-    async def fake_clone(_self: GitPolicyFetcher) -> None:
+    async def fake_clone(_self: GitPolicyFetcher, _damaged: str | None) -> None:
         clones.append(True)
 
     monkeypatch.setattr(GitPolicyFetcher, "_clone", fake_clone)
@@ -101,7 +101,7 @@ async def _sync_with_clone_recorder(
 ) -> list[bool]:
     clones: list[bool] = []
 
-    async def fake_clone(_self: GitPolicyFetcher) -> None:
+    async def fake_clone(_self: GitPolicyFetcher, _damaged: str | None) -> None:
         clones.append(True)
 
     monkeypatch.setattr(GitPolicyFetcher, "_clone", fake_clone)
@@ -175,7 +175,7 @@ async def _drain_local_purges(svc: ScopesService) -> None:
 def _record_clones(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     clones: list[str] = []
 
-    async def fake_clone(self: GitPolicyFetcher) -> None:
+    async def fake_clone(self: GitPolicyFetcher, _damaged: str | None) -> None:
         clones.append(self._source_id)
 
     monkeypatch.setattr(GitPolicyFetcher, "_clone", fake_clone)

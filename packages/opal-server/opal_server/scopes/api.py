@@ -617,8 +617,8 @@ async def _request_clone_repair(
     """Ask for a sync that clones again a clone without the commit its branch names.
 
     The clone has the scope's branch ref but not the commit it names: ask
-    for a sync of the scope, which finds the commit gone, deletes the clone and
-    clones it again. The request itself is answered at once (a 503).
+    for a sync of the scope, which finds the commit gone and puts a new clone
+    in its place. The request itself is answered at once (a 503).
 
     Asked as the branch wait asks (_branch_wait_claim): once per ``key`` and
     SCOPES_POLICY_BRANCH_REFRESH_INTERVAL on this worker, never with the
@@ -1321,11 +1321,20 @@ def _make_bundle(
     taken for a clone not populated yet.
 
     That clone is made in a directory beside the clone's path and
-    renamed into place once complete, so the path is not there
-    meanwhile.
+    renamed into place once complete. Until then the path is not there, or
+    a damaged clone is, which serves what can be read from it: for the
+    rest the new one is waited for too.
     """
+    was_read = _inode(fetcher.clone_path)
     try:
         return fetcher.make_bundle(base_hash, head=head)
+    except (pygit2.GitError, InvalidGitRepositoryError) as exc:
+        if _cli_clone_running(fetcher.clone_path):
+            msg = f"The clone at {fetcher.clone_path} is damaged, and a new one is under way"
+            raise CloneNotPopulatedError(msg) from exc
+        # As below: the new clone can have taken its place since it was read.
+        if _inode(fetcher.clone_path) == was_read:
+            raise
     except NoSuchPathError as exc:
         # GitPython's NoSuchPathError holds the path it did not find.
         path = pathlib.Path(str(exc))
@@ -1386,6 +1395,14 @@ async def _build_bundle(
     """``_make_bundle`` of ``head`` on a thread, in one of the worker's _MAX_BUNDLE_BUILDS turns."""
     async with _bundle_build_slots:
         return await run_sync(_make_bundle, fetcher, base_hash, head)
+
+
+def _inode(path: pathlib.Path) -> int | None:
+    """The inode of what is at ``path``, another one once a clone took its place."""
+    try:
+        return path.stat().st_ino
+    except OSError:
+        return None
 
 
 def _cli_clone_running(repo_path: pathlib.Path) -> bool:
@@ -3433,12 +3450,11 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 )
         except CloneNotPopulatedError as exc:
             # The clone has no refs/remotes/<remote>/* at all, or is not there
-            # while a clone of it is under way (_make_bundle), so it is being
-            # populated right now — _clone() removes the destination and git
-            # renames the new clone into place once complete, so this window
-            # is the whole clone. Telling a client its configuration is
-            # permanently wrong during the recovery that fixes it is the
-            # opposite of the truth.
+            # or damaged while a clone of it is under way (_make_bundle), so it
+            # is being populated right now — the new clone is renamed into
+            # place once complete, so this window is the whole clone. Telling
+            # a client its configuration is permanently wrong during the
+            # recovery that fixes it is the opposite of the truth.
             #
             # Derived from disk, NOT from the in-flight marker: that marker is a
             # per-process global written only by the leader's sync, while this

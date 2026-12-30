@@ -1,9 +1,8 @@
 """A sync that cannot open its scope clone.
 
 Re-cloning a clone of a repository with tens of thousands of branches
-takes minutes, during which every scope on it answers 503 or 409. So a
-clone is deleted and cloned again only when opening it says it is not a
-repository or is corrupt (pygit2.GitError, a missing head object). An
+takes minutes. So a clone is cloned again only when opening it says it is
+not a repository or is corrupt (pygit2.GitError, a missing head object). An
 error of the server's own side while opening it (too many open files, a
 permission, any OSError) is logged with the clone's path, the sync is
 skipped, and the clone is kept for the next sync to retry. libgit2 reads an
@@ -153,9 +152,10 @@ async def test_an_unreadable_object_store_keeps_the_clone_and_skips_the_sync(
 async def test_a_delete_that_leaves_files_behind_is_not_followed_by_a_clone(
     tmp_path: Path, emitted: list[tuple[str, dict[str, str] | None]]
 ) -> None:
-    """A corrupt clone whose delete cannot finish is not cloned again into what is left.
+    """A clone deleted first whose delete cannot finish is not cloned again into what is left.
 
-    The delete cannot finish (a directory in it this
+    It has no CLONE_ID_MARKER, so nobody is served from it, and it goes
+    before its source is cloned. The delete cannot finish (a directory in it this
     server cannot read): the next clone would fail into a directory that is
     still there, and back the source off for a fault of this server's. It is
     not attempted; an ERROR names the path, and the clone not made counts
@@ -167,7 +167,7 @@ async def test_a_delete_that_leaves_files_behind_is_not_followed_by_a_clone(
     """
     _origin, fetcher = await _cloned(tmp_path)
     git_dir = fetcher._repo_path / ".git"
-    (git_dir / "config").write_text("[core\nbroken")
+    (git_dir / git_cli.CLONE_ID_MARKER).unlink()
     stuck = git_dir / "info"
     stuck.mkdir(exist_ok=True)
     (stuck / "kept").write_text("")
@@ -496,12 +496,12 @@ async def test_a_head_object_found_on_a_second_read_keeps_the_clone(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_a_clone_that_is_not_a_repository_is_deleted_and_cloned_again(
+async def test_a_clone_that_is_not_a_repository_is_replaced_and_counted(
     tmp_path: Path, emitted: list[tuple[str, dict[str, str] | None]]
 ) -> None:
     """A config git cannot parse: pygit2 says the repository is unusable (GitError).
 
-    The clone is deleted, counted with its reason, and cloned again.
+    A new clone takes its place, and it is counted with its reason.
     """
     origin, fetcher = await _cloned(tmp_path)
     (fetcher._repo_path / ".git" / "config").write_text("[core\nbroken")
@@ -520,7 +520,7 @@ async def test_a_clone_that_is_not_a_repository_is_deleted_and_cloned_again(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_missing_its_head_object_is_deleted_and_counted(
+async def test_a_clone_missing_its_head_object_is_replaced_and_counted(
     tmp_path: Path, emitted: list[tuple[str, dict[str, str] | None]]
 ) -> None:
     """Refs intact, the object the branch names gone: corrupt beyond use."""
@@ -546,13 +546,13 @@ async def test_a_clone_missing_its_head_object_is_deleted_and_counted(
 async def test_a_deletion_is_counted_only_once_it_happened(
     tmp_path: Path, emitted: list[tuple[str, dict[str, str] | None]]
 ) -> None:
-    """A corrupt clone is counted as deleted only once a sync deleted it.
+    """A corrupt clone is counted as deleted only once a new clone took its place.
 
-    A corrupt clone another process's git op holds the lock of is not
-    deleted, and not counted; once the lock is free the next sync deletes it,
-    counts it once and clones it again.
+    A corrupt clone another process's git op holds the lock of stays, and
+    is not counted; once the lock is free the next sync replaces it, and
+    counts it once.
 
-    Mutation: counting before the delete counts the skipped one too.
+    Mutation: counting before the clone counts the skipped one too.
     """
     _origin, fetcher = await _cloned(tmp_path)
     (fetcher._repo_path / ".git" / "config").write_text("[core\nbroken")

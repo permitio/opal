@@ -28,7 +28,7 @@ from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError, GitCliLocalError, GitCliTimeoutError
-from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.git_fetcher import BranchHeadObjectMissingError, GitPolicyFetcher
 from opal_server.scopes import last_policy
 from opal_server.scopes.last_policy import look_at_clones
 from opal_server.scopes.owed import RETRY_PACE
@@ -205,6 +205,13 @@ def _gut(clone: Path) -> None:
     objects = clone / ".git" / "objects"
     shutil.rmtree(objects)
     (objects / "pack").mkdir(parents=True)
+
+
+def _lose_the_head_of_dev(clone: Path) -> None:
+    """The clone's ref of ``dev`` names a commit that it does not have."""
+    dev = clone / ".git" / "refs" / "remotes" / "origin" / "dev"
+    dev.parent.mkdir(parents=True, exist_ok=True)
+    dev.write_text(f"{'1' * 40}\n")
 
 
 def _leave_half_made(clone: Path) -> None:
@@ -482,15 +489,61 @@ def test_a_clone_that_lost_the_head_of_one_of_its_scopes_branches_is_made_again(
         git_scope("s2", damaged.url, "dev"),
     )
     head = server.serves("s2")
-    dev = server.clone("s2") / ".git" / "refs" / "remotes" / "origin" / "dev"
-    dev.parent.mkdir(parents=True, exist_ok=True)
-    dev.write_text(f"{'1' * 40}\n")
+    _lose_the_head_of_dev(server.clone("s2"))
 
     server.starts()
 
     assert git.clones == [damaged.url]
     assert git.fetches == []
     assert server.serves("s2") == head
+
+
+@an_outage
+@pytest.mark.parametrize("alone", [False, True], ids=["beside a whole clone", "the only clone"])
+def test_during_an_outage_a_clone_that_lost_one_branch_s_head_serves_the_others(
+    server: _Server,
+    git: _Git,
+    tmp_path: Path,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    alone: bool,
+    outage: Exception,
+) -> None:
+    """The server is ready with it, and keeps it through its first pass.
+
+    Mutation: the clone is deleted before it is made again, and the server serves none of its
+    scopes and does not get ready before the host is back.
+    """
+    damaged, kept = (make_origin(tmp_path / name) for name in ("damaged", "kept"))
+    scopes = [git_scope("s0", damaged.url, "master"), git_scope("s1", damaged.url, "dev")]
+    if not alone:
+        scopes.append(git_scope("s2", kept.url, "master"))
+    server.ran_before(*scopes)
+    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [damaged.url])
+    head = server.serves("s0")
+    _lose_the_head_of_dev(server.clone("s1"))
+    git.down = {damaged.url: outage, kept.url: outage}
+
+    leader = server.starts()
+
+    # Alone, it is fetched first for s0, whose failure can back its host off.
+    assert alone or git.clones == [damaged.url]
+    assert required_clones.missing(server.base_dir) == []
+    assert server.serves("s0") == head
+
+    asyncio.run(leader.runs_pass())
+
+    assert server.serves("s0") == head
+    with pytest.raises(BranchHeadObjectMissingError):
+        server.serves("s1")
+
+    git.down.clear()
+    asyncio.run(leader.refresh("s1"))
+
+    assert {server.serves("s0"), server.serves("s1")} == {
+        str(damaged.repo.references[f"refs/heads/{branch}"].target) for branch in ("master", "dev")
+    }
 
 
 def test_what_a_killed_git_left_in_a_clone_does_not_keep_it_from_being_served(

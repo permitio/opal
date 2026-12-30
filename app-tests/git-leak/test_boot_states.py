@@ -74,7 +74,7 @@ def test_corrupt_clone_recovers_without_clone_loop(opal: OpalServerClient) -> No
     opal.put_scope("dirty", gitea_repo_url(repo))
     assert wait_until(lambda: opal.get_scope_policy("dirty").status_code == 200, timeout=300)
 
-    invalid_before = server_log_count("Deleting invalid repo")
+    invalid_before = server_log_count("Replacing invalid repo")
 
     # empty the object store's CONTENTS in place, keeping the objects/ dir
     # itself so discover_repository still resolves the repo; the server keeps
@@ -92,7 +92,7 @@ def test_corrupt_clone_recovers_without_clone_loop(opal: OpalServerClient) -> No
     opal.refresh_all()
 
     assert wait_until(
-        lambda: server_log_count("Deleting invalid repo") > invalid_before, timeout=300
+        lambda: server_log_count("Replacing invalid repo") > invalid_before, timeout=300
     ), (
         "recovery did not take the invalid-repo (warm cached handle) branch — "
         "the corruption failed to exercise the Bug A path"

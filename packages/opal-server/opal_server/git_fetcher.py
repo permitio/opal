@@ -67,6 +67,7 @@ from opal_server.git_cli import (
     GitCliLocalError,
     GitCliLookupError,
     GitCliRefusedSourceError,
+    LowDiskSpaceError,
     RepackMode,
     cli_clone,
     cli_fetch,
@@ -77,6 +78,8 @@ from opal_server.git_cli import (
     known_hosts_file,
     max_clone_bytes,
     measure_clone,
+    no_room_beside,
+    no_room_without,
     refuse_low_disk,
     ssh_host_port,
     stored_remote_url,
@@ -173,11 +176,12 @@ class CloneNotPopulatedError(ValueError):
     Distinct from BranchHeadNotFoundError, which means a populated clone
     lacks the configured branch: a misconfiguration, or a branch pushed after
     the clone's last fetch (see that class). This is transient by
-    construction: _clone() removes the destination, and git clones into a
-    ``.<source id>.clone-*`` directory beside the final path and renames it
-    into place once complete, so the final path does not exist meanwhile:
-    the bundle route raises this for a missing final path while such a
-    directory sits beside it (git_cli.clone_under_way). A clone an earlier
+    construction: git clones into a ``.<source id>.clone-*`` directory
+    beside the final path, which is renamed into place once complete. Until
+    then the final path does not exist, or a damaged clone is there: the
+    bundle route raises this for a missing final path, and for what cannot
+    be read from the damaged clone, while such a directory sits beside it
+    (git_cli.clone_under_way). A clone an earlier
     release made in place with libgit2 had no remote refs, then some of
     them, written one at a time, until it ended.
 
@@ -204,9 +208,10 @@ class CloneNotPopulatedError(ValueError):
 
 
 class _InvalidCloneError(Exception):
-    """The clone is not a repository, or is corrupt beyond use: delete it and clone again.
+    """The clone is not a repository, is corrupt, or is not to be served: clone it again.
 
-    ``reason`` tags opal_server.scopes.clone_deletions.
+    ``reason`` tags opal_server.scopes.clone_deletions. With ``unknown_id`` nobody may be served
+    from it. With any other the scopes on its branches that can be read still are.
     """
 
     def __init__(self, reason: str) -> None:
@@ -282,8 +287,8 @@ class BranchHeadObjectMissingError(pygit2.GitError):
     names: an object store gutted under it (a crash mid-gc, a corrupt disk).
 
     A pygit2.GitError, so the bundle route answers the retryable 503. A sync
-    of the scope finds the commit gone, deletes the clone and clones it
-    again, which the route asks for (scopes/api.py).
+    of the scope finds the commit gone and puts a new clone in the place of
+    this one, which the route asks for (scopes/api.py).
     """
 
 
@@ -336,7 +341,7 @@ class GitRepackIncompleteError(RuntimeError):
     update succeeds because they are still on disk. Without ``-k`` git
     deletes that pack and with it the only copy of the commit the ref now
     names: the clone is left with a dangling ref, ``_get_valid_repo`` finds
-    the head object missing, and the whole clone is deleted and cloned
+    the head object missing, and the whole repository is cloned
     again. With ``-k`` such objects are copied into the new pack, so a
     repack never deletes an object, and git still leaves a single pack. A
     geometric repack copies every object of the packs it merges, whatever
@@ -6224,26 +6229,45 @@ class GitPolicyFetcher(PolicyFetcher):
                 "git_policy_fetcher.fetch_and_notify_on_changes",
                 resource=self._scope_id,
             ):
+                damaged: str | None = None
                 if self._discover_repository(self._repo_path):
                     logger.debug("Repo found at {path}", path=self._repo_path)
-                    synced = await self._sync_found_clone(
-                        hinted_hash,
-                        force_fetch=force_fetch,
-                        req_time=req_time,
-                        honor_backoff=honor_backoff,
-                        fresh_within=fresh_within,
-                    )
-                    if synced is not None:
-                        return synced
+                    try:
+                        return await self._sync_found_clone(
+                            hinted_hash,
+                            force_fetch=force_fetch,
+                            req_time=req_time,
+                            honor_backoff=honor_backoff,
+                            fresh_within=fresh_within,
+                        )
+                    except _InvalidCloneError as invalid:
+                        damaged = invalid.reason
                 else:
                     logger.info("Repo not found at {path}", path=self._repo_path)
-
-                # fallthrough to clean clone
-                if not minted_lock and not await self._scope_still_on_source():
-                    return False
-                if not self._left_to_a_try_again():
-                    await self._clone()
+                await self._clone_for_sync(damaged, minted_lock=minted_lock)
                 return False
+
+    async def _clone_for_sync(self, damaged: str | None, *, minted_lock: bool) -> None:
+        """Clone the source for a sync that found no clone it can use, if it still is to.
+
+        Args:
+            damaged: Why the clone it found is invalid (_InvalidCloneError.reason); None when it
+                found none.
+            minted_lock: Whether the sync minted the clone's lock, and looked then whether its
+                scope is still stored on this source.
+        """
+        if damaged is not None and self._tried_earlier_in_pass("clone"):
+            return
+        if damaged == "unknown_id":
+            # Nobody may be served from it: gone before anything else is tried,
+            # and whatever comes of that.
+            if not await self._delete_invalid_clone(damaged):
+                return
+            damaged = None
+        if not minted_lock and not await self._scope_still_on_source():
+            return
+        if not self._left_to_a_try_again():
+            await self._clone(damaged)
 
     def _left_to_a_try_again(self) -> bool:
         """Whether this sync leaves a clone or fetch it needs to what tries the source again.
@@ -6342,20 +6366,20 @@ class GitPolicyFetcher(PolicyFetcher):
         req_time: dt.datetime | None,
         honor_backoff: bool,
         fresh_within: float | None,
-    ) -> bool | _SyncAgain | None:
-        """Sync the clone found on disk, or delete it when it is invalid.
+    ) -> bool | _SyncAgain:
+        """Sync the clone found on disk.
 
         Returns:
-            What _sync_under_lock returns; None when the invalid clone was
-            deleted, or was gone, and the sync goes on to clone the source.
+            What _sync_under_lock returns.
+
+        Raises:
+            _InvalidCloneError: the source is to be cloned again.
         """
         # The probe opens/parses a fresh Repository handle from
         # disk — off the event loop so a slow disk can't stall
         # every other request being served on this worker.
         try:
             repo = await run_sync(self._get_valid_repo)
-        except _InvalidCloneError as invalid:
-            invalid_reason = invalid.reason
         except OSError as e:
             # The server's side, not the clone's: a re-clone
             # would cost minutes and fix none of it.
@@ -6370,30 +6394,28 @@ class GitPolicyFetcher(PolicyFetcher):
             )
             self._note_trouble(TroubleKind.UNREACHABLE)
             return False
-        else:
-            return await self._sync_valid_clone(
-                repo,
-                hinted_hash,
-                force_fetch=force_fetch,
-                req_time=req_time,
-                honor_backoff=honor_backoff,
-                fresh_within=fresh_within,
-            )
-        if self._tried_earlier_in_pass("clone"):
-            return False
-        # repo dir exists but invalid -> drop the cached handle
-        # FIRST (it is the thing judging the dir invalid; kept,
-        # it would re-invalidate the fresh clone on every sync
-        # -> infinite re-clone loop), then delete the directory.
-        logger.warning("Deleting invalid repo: {path}", path=self._repo_path)
+        return await self._sync_valid_clone(
+            repo,
+            hinted_hash,
+            force_fetch=force_fetch,
+            req_time=req_time,
+            honor_backoff=honor_backoff,
+            fresh_within=fresh_within,
+        )
+
+    async def _delete_invalid_clone(self, reason: str, why: str = "") -> bool:
+        """Delete an invalid clone before its source is cloned again; whether the sync goes on.
+
+        Args:
+            reason: Why it is invalid (_InvalidCloneError.reason).
+            why: Why it is not kept until then, for the log line.
+        """
+        logger.warning("Deleting invalid repo: {path}{why}", path=self._repo_path, why=why)
         GitPolicyFetcher.forget_repo(str(self._repo_path))
         try:
             removed = await run_sync(_rmtree_unless_locked, str(self._repo_path))
             if removed:
-                metrics.increment(
-                    "opal_server.scopes.clone_deletions",
-                    tags={"reason": invalid_reason},
-                )
+                self._count_invalid_clone_gone(reason)
         except FileNotFoundError:
             removed = True  # already gone — the intended end state
         except OSError as e:
@@ -6405,8 +6427,12 @@ class GitPolicyFetcher(PolicyFetcher):
         if not removed:
             self._tried_in_this_pass("clone")
             self._skip_locked_delete()
-            return False
-        return None
+        return removed
+
+    @staticmethod
+    def _count_invalid_clone_gone(reason: str) -> None:
+        """Count an invalid clone that was deleted, or that a new one took the place of."""
+        metrics.increment("opal_server.scopes.clone_deletions", tags={"reason": reason})
 
     async def _sync_valid_clone(
         self,
@@ -7611,22 +7637,23 @@ class GitPolicyFetcher(PolicyFetcher):
                 hosts=self._network_hosts(resolved),
             )
 
-    async def _clone_measured(self) -> Repository:
+    async def _clone_measured(self, *, replace: bool = False) -> Repository:
         """Clone the source with git, then measure it; return a handle on the clone.
 
         Clone the source to the clone path with git, then measure it
-        (_measure_clone); a handle on the clone.
+        (_measure_clone); a handle on the clone. With ``replace``, in the place
+        of the clone there, which is what is measured when the new one fails.
 
         Raises:
             ScopeSourceRefusedError: the source's URL is one this server's
                 settings refuse (_check_source_allowed); nothing ran.
         """
         try:
-            return await self._clone_unmeasured()
+            return await self._clone_unmeasured(replace=replace)
         finally:
             await self._measure_clone()
 
-    async def _clone_unmeasured(self) -> Repository:
+    async def _clone_unmeasured(self, *, replace: bool = False) -> Repository:
         """Clone the source within SCOPES_GIT_CLONE_TIMEOUT, the source's check included.
 
         _clone_measured's clone itself, within SCOPES_GIT_CLONE_TIMEOUT,
@@ -7658,6 +7685,7 @@ class GitPolicyFetcher(PolicyFetcher):
                     timeout=timeout,
                     resolved=resolved,
                     check_hop=partial(check_source_off_loop, redirected=True),
+                    replace=replace,
                 ),
                 timeout=timeout,
                 busy_key=self._source_id,
@@ -7879,7 +7907,13 @@ class GitPolicyFetcher(PolicyFetcher):
             scope=self._scope_id,
         )
 
-    async def _clone(self) -> None:
+    async def _clone(self, damaged: str | None = None) -> None:
+        """Clone the source, and tell the scope's clients of what came.
+
+        Args:
+            damaged: Why the clone that is there is invalid, for one that stays until the new one
+                takes its place (_clone_in_place_of). None: what is there goes first.
+        """
         if self._tried_earlier_in_pass("clone"):
             return
         self._refuse_if_scope_busy()
@@ -7887,11 +7921,15 @@ class GitPolicyFetcher(PolicyFetcher):
         # A failed/interrupted clone leaves a partial dir;
         # a clone cannot be renamed onto a non-empty directory, which would
         # wedge every retry for this source.
-        if self._repo_path.exists() and not await self._clone_path_cleared():
+        if damaged is None and self._repo_path.exists() and not await self._clone_path_cleared():
             return
         # The scopes' local branches went with the clone that was here, whatever
         # took it away, so the new one says that nobody was told yet. Here, not
         # once it is kept: one that lands after its sync gave up on it is not.
+        # So does the cached handle, which judged the damaged clone: it would find
+        # the new one invalid too, in every sync. For a damaged clone that stays,
+        # because the new one failed, all of it is read from the clone again.
+        GitPolicyFetcher.forget_repo(str(self._repo_path))
         GitPolicyFetcher.told_heads.pop(self._source_id, None)
         GitPolicyFetcher.compared_heads.pop(self._source_id, None)
         logger.info(
@@ -7904,7 +7942,7 @@ class GitPolicyFetcher(PolicyFetcher):
         # timestamp req_time comparisons need.
         clone_started = dt.datetime.now(dt.UTC)
         try:
-            repo = await self._clone_measured()
+            repo = await self._clone_in_place_of(damaged)
         except (ScopeSourceRefusedError, GitCliLocalError) as exc:
             self._count_not_reached("clone", exc)
         except GitCliHostKeyError as exc:
@@ -7936,7 +7974,48 @@ class GitPolicyFetcher(PolicyFetcher):
                 err=repr(exc),
             )
         else:
-            await self._keep_clone(repo, clone_started)
+            if repo is not None:
+                await self._keep_clone(repo, clone_started)
+
+    async def _clone_in_place_of(self, damaged: str | None) -> Repository | None:
+        """Clone the source (_clone_measured), in the place of a damaged clone if there is one.
+
+        The scopes on the branches of a damaged clone that can be read are served from it until
+        the new clone is complete, and go on so when that fails. Where the disk has no room for
+        both (no_room_beside), or git is stopped because it has not, the damaged one goes first.
+
+        Args:
+            damaged: Why the clone that is there is invalid; None when there is none.
+
+        Returns:
+            A handle on the new clone; None when the damaged one had to go, and did not.
+
+        Raises:
+            LowDiskSpaceError: the disk has no room for a clone, with the damaged one gone either,
+                which therefore stays.
+        """
+        if damaged is not None:
+            no_room = await run_sync(no_room_beside, self._repo_path)
+            if no_room is None:
+                logger.info(
+                    "Replacing invalid repo: {path} stays until its new clone is complete",
+                    path=self._repo_path,
+                )
+                try:
+                    repo = await self._clone_measured(replace=True)
+                except LowDiskSpaceError as e:
+                    no_room = str(e)
+                else:
+                    self._count_invalid_clone_gone(damaged)
+                    return repo
+            if (full := await run_sync(no_room_without, self._repo_path)) is not None:
+                raise LowDiskSpaceError(full)
+            why = f", as the disk has no room for a second clone beside it: {no_room}"
+            if not await self._delete_invalid_clone(damaged, why):
+                return None
+            if self._repo_path.exists() and not await self._clone_path_cleared():
+                return None
+        return await self._clone_measured()
 
     async def _clone_path_cleared(self) -> bool:
         """Delete what is left at the clone path for a clone; whether the clone may go on.
@@ -7999,6 +8078,10 @@ class GitPolicyFetcher(PolicyFetcher):
         # Cache the fresh handle so the next sync's _get_repo() reuses it
         # instead of reopening (or hitting a stale predecessor).
         GitPolicyFetcher.repos[str(self._repo_path)] = repo
+        # A damaged clone was there until now, and its scopes may have been compared
+        # with it (scopes_behind). Those it could not serve wait for a notice of a
+        # head that has not moved.
+        GitPolicyFetcher.compared_heads.pop(self._source_id, None)
         await self._record_clone_landed()
         # A reclone just downloaded current remote state — record it so
         # _fetched_after() doesn't force a redundant fetch next cycle.
@@ -8708,6 +8791,11 @@ class GitPolicyFetcher(PolicyFetcher):
     def clone_source_id(self) -> str:
         """The source id of this fetcher's source: the clone it reads."""
         return self._source_id
+
+    @property
+    def clone_path(self) -> Path:
+        """Where the clone of this fetcher's source is, or goes."""
+        return self._repo_path
 
     @property
     def source(self) -> GitPolicyScopeSource:

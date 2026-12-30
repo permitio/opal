@@ -608,12 +608,13 @@ def free_bytes(path: Path) -> int:
     return usage.f_bavail * usage.f_frsize
 
 
-def low_disk_problem(clones_dir: Path) -> str | None:
+def low_disk_problem(clones_dir: Path, adding: int = 0) -> str | None:
     """Return why no clone or fetch may run into ``clones_dir`` for want of free space.
 
-    Why no clone or fetch may run into ``clones_dir`` now: its filesystem
-    has less free space than SCOPES_GIT_MIN_FREE_BYTES; None when it has
-    enough, the floor is off, or the free space cannot be read.
+    Why no clone or fetch may run into ``clones_dir`` now: its filesystem,
+    with ``adding`` more bytes on it, has less free space than
+    SCOPES_GIT_MIN_FREE_BYTES; None when it has enough, the floor is off, or
+    the free space cannot be read.
     """
     floor = min_free_bytes(clones_dir)
     if not floor:
@@ -623,10 +624,11 @@ def low_disk_problem(clones_dir: Path) -> str | None:
     except OSError as e:
         logger.warning("Could not read the free space of {path}: {err!r}", path=clones_dir, err=e)
         return None
-    if free >= floor:
+    if free - adding >= floor:
         return None
+    left = f" ({free - adding} with {adding:+} in use)" if adding else ""
     return (
-        f"the filesystem of {clones_dir} has {free} bytes free, below "
+        f"the filesystem of {clones_dir} has {free} bytes free{left}, below "
         f"SCOPES_GIT_MIN_FREE_BYTES ({floor} bytes); free some space or lower "
         "OPAL_SCOPES_GIT_MIN_FREE_BYTES"
     )
@@ -850,13 +852,18 @@ def _note_in_total(repo_path: Path, size: int) -> None:
 
 
 def forget_clone_size(repo_path: Path) -> None:
-    """Forget what measure_clone noted for the next op on a clone that was removed.
+    """Forget what measure_clone noted of a clone that was removed.
+
+    For the next op on it, and for clones_total once nothing of it is left: a clone made again
+    at once has the room of the one it follows.
 
     Args:
         repo_path: The clone.
     """
     with _clone_sizes_lock:
         _apart_from_objects.pop(_absolute_path(Path(repo_path) / ".git"), None)
+    if not os.path.lexists(repo_path):
+        _note_in_total(Path(repo_path), 0)
 
 
 def total_problem(clones_dir: Path, adding: int = 0) -> str | None:
@@ -888,6 +895,36 @@ def total_problem(clones_dir: Path, adding: int = 0) -> str | None:
         f"SCOPES_GIT_MAX_TOTAL_CLONE_BYTES ({limit} bytes); remove clones or raise "
         "OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES"
     )
+
+
+def no_room_beside(repo_path: Path) -> str | None:
+    """Return why a second clone of the size of the one at ``repo_path`` has no room beside it.
+
+    A limit that two of them would pass (SCOPES_GIT_MIN_FREE_BYTES,
+    SCOPES_GIT_MAX_TOTAL_CLONE_BYTES); None when they pass neither. A damaged clone can be smaller
+    than a new one of its source: what git downloads is held to the limits all the same
+    (_DiskWatch).
+
+    Off the event loop: it walks the clone.
+    """
+    return _limit_passed_with(repo_path, 1)
+
+
+def no_room_without(repo_path: Path) -> str | None:
+    """Return why no clone may run even with the one at ``repo_path`` gone; None when one may.
+
+    Off the event loop: it walks the clone.
+    """
+    return _limit_passed_with(repo_path, -1)
+
+
+def _limit_passed_with(repo_path: Path, more: int) -> str | None:
+    """The limit on the clones' disk that is passed with ``more`` clones like this one, or None."""
+    if floor_off() and not max_total_clone_bytes():
+        return None
+    clones_dir = Path(repo_path).parent
+    adding = more * git_dir_bytes(Path(repo_path) / ".git")
+    return low_disk_problem(clones_dir, adding) or total_problem(clones_dir, adding)
 
 
 def _files_bytes(directory: str) -> int:
@@ -2333,6 +2370,7 @@ async def cli_clone(
     resolved: ResolvedHosts | None = None,
     check_hop: CheckHop | None = None,
     on_started: Callable[[], None] | None = None,
+    replace: bool = False,
 ) -> None:
     """Clone ``url`` to ``repo_path`` with ``git clone``.
 
@@ -2348,7 +2386,7 @@ async def cli_clone(
 
     Args:
         url: The remote's URL.
-        repo_path: Where the clone goes. It must not exist, or be empty.
+        repo_path: Where the clone goes. It must not exist, or be empty, without ``replace``.
         source: The scope source, for its credentials.
         remote: The remote's name in the clone.
         timeout: As for cli_fetch.
@@ -2356,6 +2394,8 @@ async def cli_clone(
         resolved: As for cli_fetch.
         check_hop: As for cli_fetch.
         on_started: As for cli_fetch.
+        replace: Whether there is a clone at ``repo_path``. It stays as it is until the new one
+            is complete, then makes room for it and is removed; a clone that fails leaves it.
 
     Raises:
         GitCliTimeoutError: git ran past ``timeout`` and was stopped; the
@@ -2363,15 +2403,17 @@ async def cli_clone(
             TimeoutError.
         GitCliBusyError: another op holds the clone's lock.
         GitCliLocalError: the op failed locally, ``repo_path`` exists and
-            is not empty included.
+            is not empty included, without ``replace``.
         CloneTooLargeError: what git downloaded passed
-            SCOPES_GIT_MAX_CLONE_BYTES, and git was stopped; the new directory
+            SCOPES_GIT_MAX_CLONE_BYTES, and git was stopped, or, with
+            ``replace``, the complete clone is past it; the new directory
             is removed.
         GitCliError: git exited non-zero; the new directory is removed.
         ValueError: ``remote`` cannot be given to git.
     """
     repo_path = Path(repo_path)
-    new_dir = repo_path.parent / (f".{repo_path.name}{_CLONE_DIR_MARK}{secrets.token_hex(8)}")
+    new_dir = _name_beside(repo_path)
+    make_dir = new_dir.mkdir if replace else functools.partial(_make_clone_dir, repo_path, new_dir)
     op = _Op(
         f"clone into {repo_path}",
         repo_path,
@@ -2386,7 +2428,7 @@ async def cli_clone(
         remote_for_git = _remote_for_git(url, source)
         await _run_local(_make_parent, repo_path)
         await op.start()
-        await op.make_ready(functools.partial(_make_clone_dir, repo_path, new_dir))
+        await op.make_ready(make_dir)
     except BaseException:
         await op.not_started()
         raise
@@ -2409,10 +2451,13 @@ async def cli_clone(
         check_hop=check_hop,
         on_started=on_started,
     )
-    await op.finish(
-        succeeded=True,
-        then=lambda: _place_clone(new_dir, repo_path, remote, url, op.remove_left),
-    )
+
+    def _put_in_place() -> None:
+        replaced = _place_clone(new_dir, repo_path, remote, url, op.remove_left, replace=replace)
+        if replaced is not None and not remove_tree(replaced):
+            op.left_behind = True
+
+    await op.finish(succeeded=True, then=_put_in_place)
 
 
 class _ListFile:
@@ -2621,6 +2666,14 @@ async def _run_local[T](func: Callable[..., T], *args: Any) -> T:
 
 def _make_parent(repo_path: Path) -> None:
     repo_path.parent.mkdir(parents=True, exist_ok=True)
+
+
+def _name_beside(repo_path: Path) -> Path:
+    """A new name for a directory of the clone at ``repo_path``, which a sweep removes.
+
+    _remove_clone_dirs finds it, should this process die.
+    """
+    return repo_path.parent / f".{repo_path.name}{_CLONE_DIR_MARK}{secrets.token_hex(8)}"
 
 
 def _make_clone_dir(repo_path: Path, new_dir: Path) -> None:
@@ -3540,13 +3593,28 @@ def _place_clone(
     remote: str,
     url: str,
     remove: Callable[[int | None], None],
-) -> None:
+    *,
+    replace: bool = False,
+) -> Path | None:
     """Put the filled clone in place with its remote's URL and its markers.
 
     Give the filled clone its remote's URL (stored_remote_url: no
     credential), an empty FETCH_HEAD and its CLONE_ID_MARKER, and rename it
     into place; on failure, ``remove`` it.
+
+    Returns:
+        With ``replace``, where the clone that was there is now (_swap_in); else None.
+
+    Raises:
+        GitCliLocalError: it could not be put in place.
+        CloneTooLargeError: with ``replace``, it is past SCOPES_GIT_MAX_CLONE_BYTES. Without, the
+            caller finds out: there is no other clone to keep in its place.
     """
+    limit = max_clone_bytes() if replace else 0
+    if limit and (size := git_dir_bytes(new_dir / ".git")) > limit:
+        remove(None)
+        msg = f"the new clone takes {size} bytes, past SCOPES_GIT_MAX_CLONE_BYTES ({limit} bytes)"
+        raise CloneTooLargeError(msg)
     try:
         repo = pygit2.Repository(os.fspath(new_dir))
         try:
@@ -3555,12 +3623,41 @@ def _place_clone(
             repo.free()
         (new_dir / ".git" / "FETCH_HEAD").touch()
         write_clone_id_marker(new_dir / ".git", repo_path.name)
+        if replace:
+            return _swap_in(new_dir, repo_path)
         new_dir.rename(repo_path)
     except (OSError, pygit2.GitError) as e:
         remove(None)
         raise GitCliLocalError(
             128, f"fatal: could not put the clone in place at '{repo_path}': {e}"
         ) from None
+    return None
+
+
+def _swap_in(new_dir: Path, repo_path: Path) -> Path | None:
+    """Rename ``new_dir`` to ``repo_path``, and the clone there out of its way; return where to.
+
+    None when no clone was there any more.
+
+    That name is one of a clone being made: a policy request that comes between the two renames is
+    held as for any clone under way (clone_under_way), and the sweep removes the old clone if this
+    process dies.
+
+    Raises:
+        OSError: one of them could not be renamed; the clone that was there is there again.
+    """
+    replaced = _name_beside(repo_path)
+    try:
+        repo_path.rename(replaced)
+    except FileNotFoundError:
+        new_dir.rename(repo_path)
+        return None
+    try:
+        new_dir.rename(repo_path)
+    except OSError:
+        replaced.rename(repo_path)
+        raise
+    return replaced
 
 
 def remove_tree(path: Path) -> bool:

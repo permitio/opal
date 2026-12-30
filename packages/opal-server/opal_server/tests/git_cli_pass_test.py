@@ -308,14 +308,13 @@ async def test_a_pass_clones_each_clone_once_whatever_the_clone_ends_in(
 
 @pytest.mark.parametrize("what", ["invalid clone", "not a clone"])
 @pytest.mark.asyncio
-async def test_a_pass_tries_once_to_delete_a_clone_a_git_op_holds(
+async def test_a_pass_tries_once_to_clone_again_what_a_git_op_holds(
     what: str, tmp_path: Path, emitted: list[tuple[str, dict[str, str] | None]]
 ) -> None:
-    """A delete skipped while a git op holds the clone is tried once a pass.
+    """A clone, or the delete before it, skipped while a git op holds the clone, is tried once.
 
-    The delete before a clone (an invalid clone's, or what is in the way of
-    one), skipped while a git op holds the clone, is tried once a pass, not
-    once for each scope of the source.
+    Once a pass, not once for each scope of the source: the clone that is to
+    take an invalid one's place, or the delete of what is in the way of one.
     """
     origin = _origin(tmp_path / "origin")
     svc = _service(tmp_path, _scopes(origin, 6, 0))
@@ -347,9 +346,12 @@ async def test_a_pass_tries_once_to_delete_a_clone_a_git_op_holds(
 
     assert clone.exists()
     assert [t for _, t in emitted if t == {"reason": "clone_busy"}] == [{"reason": "clone_busy"}]
-    assert [r["message"] for r in records.deployed if r["message"].startswith("Not deleting")] == [
-        f"Not deleting {clone} for scope m0: a git op of another process holds its lock"
-    ]
+    [skipped] = [r["message"] for r in records.deployed if r["message"].startswith("Not ")]
+    assert skipped.startswith(
+        f"Not syncing {_worktree(origin)} with the remote for scope m0: "
+        if what == "invalid clone"
+        else f"Not deleting {clone} for scope m0: a git op of another process holds its lock"
+    )
 
 
 def _overwrite_object(clone: Path, oid: str, with_oid: str) -> None:
@@ -391,8 +393,8 @@ async def test_a_pass_re_clones_a_clone_only_a_phase_2_scope_finds_invalid(tmp_p
 
     Phase 1's scope of the clone reads its branch, and phase 1 fetches the
     clone; the phase-2 scope whose branch head cannot be read finds the clone
-    invalid. That fetch is not the pass's clone of it: the scope deletes the
-    clone and clones it again, in the same pass.
+    invalid. That fetch is not the pass's clone of it: the scope clones it
+    again, in the same pass.
 
     Mutation: one record of the sources a pass fetched or cloned, as
     before, leaves the clone invalid pass after pass.
@@ -418,8 +420,8 @@ async def test_a_pass_re_clones_a_clone_only_a_phase_2_scope_finds_invalid(tmp_p
         await svc.sync_scopes()
 
     assert _readable(clone, on_other)
-    assert [r["message"] for r in records.deployed if r["message"].startswith("Deleting")] == [
-        f"Deleting invalid repo: {clone}"
+    assert [r["message"] for r in records.deployed if "invalid repo" in r["message"]] == [
+        f"Replacing invalid repo: {clone} stays until its new clone is complete"
     ]
 
 

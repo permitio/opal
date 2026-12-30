@@ -8,8 +8,8 @@ for the URL's sources without credentials, so after an upgrade on a
 persistent BASE_DIR a clone that one scope's credentials made would be
 served to any scope with that URL and no credentials. Each clone made
 now holds CLONE_ID_MARKER; one without it (with
-SCOPES_GIT_CLONE_PER_CREDENTIALS on) is removed and cloned again, as an
-invalid clone is, and the policy route answers as for a clone not made
+SCOPES_GIT_CLONE_PER_CREDENTIALS on) is removed and cloned again, and the
+policy route answers as for a clone not made
 yet.
 """
 

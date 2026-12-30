@@ -374,10 +374,12 @@ async def test_a_comparison_in_a_clone_that_is_made_again_meanwhile_does_not_cou
             await go_on.wait()
         return compared
 
-    async def _clone_measured(self: GitPolicyFetcher) -> pygit2.Repository:
+    async def _clone_measured(
+        self: GitPolicyFetcher, *, replace: bool = False
+    ) -> pygit2.Repository:
         go_on.set()
         await before
-        return await make_clone(self)
+        return await make_clone(self, replace=replace)
 
     monkeypatch.setattr(GitPolicyFetcher, "scopes_behind", staticmethod(_compare))
     monkeypatch.setattr(GitPolicyFetcher, "_clone_measured", _clone_measured)
