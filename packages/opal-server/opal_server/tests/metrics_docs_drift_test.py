@@ -63,10 +63,10 @@ def _parameters(function: str) -> list[str]:
 # checks this entry against what the function sends.
 _BUILT_AT_RUN_TIME = {
     "opal_server/git_fetcher.py:_emit_repack_attempt": {
-        "opal_server.scopes.git_repack": ("count", frozenset({"outcome"})),
+        "opal_server.scopes.git_repack": ("count", frozenset({"outcome", "mode"})),
         "opal_server.scopes.git_repack_seconds": (
             "distribution",
-            frozenset({"outcome"}),
+            frozenset({"outcome", "mode"}),
         ),
         "opal_server.scopes.git_pack_refs": ("count", frozenset({"outcome"})),
         "opal_server.scopes.git_pack_refs_seconds": (

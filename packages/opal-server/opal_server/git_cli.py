@@ -74,6 +74,7 @@ from collections.abc import (
 )
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from enum import StrEnum
 from http import HTTPStatus
 from pathlib import Path
 from typing import (
@@ -125,6 +126,13 @@ from opal_server.scopes.source_url import (
     local_source_allowed,
     pinned_http_addresses,
 )
+
+
+class RepackMode(StrEnum):
+    """How a repack merges a scope clone's packs: all into one, or the small ones only."""
+
+    full = "full"
+    geometric = "geometric"
 
 
 class GitCliError(RuntimeError):
@@ -255,6 +263,21 @@ _STDERR_TAIL_CHARS = 2000
 MIN_GIT_VERSION = (2, 32)
 # http.curloptResolve needs 2.37; an older git takes the key and ignores it.
 PIN_GIT_VERSION = (2, 37)
+# git repack --geometric is older (2.32). This is the last release that fixed
+# what a scope clone's repack depends on: 2.37 no longer corrupts a repository
+# with a pack size limit, 2.39 no longer deletes a pack marked .keep when an
+# operator's repack.packKeptObjects is on, and 2.42 lists the packs the same
+# way throughout (one can land meanwhile) and removes an old pack's .idx before
+# its .pack, so that a run killed in between leaves no index without its pack.
+# Later fixes are for partial clones, alternates and multi-pack indexes, which
+# no scope clone has.
+GEOMETRIC_GIT_VERSION = (2, 42)
+# The lowest SCOPES_GIT_REPACK_PACK_LIMIT for geometric repacks. A geometric
+# repack leaves packs that each hold at least twice the objects of the next
+# smaller one, so 32 of them would hold over four billion objects: a repack
+# always ends below this many packs, and many fetches below the limit. With a
+# lower limit it could end at the limit, and run again after every fetch.
+GEOMETRIC_MIN_PACK_LIMIT = 32
 # The only variables git inherits, as for the repack: OPAL's own secrets have no
 # business in git's environment, and an inherited GIT_DIR or GIT_WORK_TREE
 # would point git at some other repository. Proxy variables are dropped: a
@@ -1012,8 +1035,9 @@ def validate_git_cli_settings() -> None:
     git op, and needs no git. A uid with no entry in the user database,
     which ssh refuses to run under, is logged as an ERROR: only SSH sources
     fail. SCOPES_GIT_CLONE_PER_CREDENTIALS off, SCOPES_GIT_FETCH_TIMEOUT not
-    positive and a setting of the libgit2 backend the environment still sets
-    (_warn_removed_settings) are logged at WARNING. Each line is logged once
+    positive, a SCOPES_GIT_REPACK_MODE this server cannot follow
+    (_check_repack_mode) and a setting of the libgit2 backend the environment
+    still sets (_warn_removed_settings) are logged at WARNING. Each line is logged once
     per process; every refusal is raised on every call.
 
     Raises:
@@ -1055,6 +1079,7 @@ def validate_git_cli_settings() -> None:
         raise ValueError(msg)
     _check_git_version()
     _check_git_pins()
+    _check_repack_mode()
     if not os.access(SH, os.X_OK):
         msg = f"{SH} is not executable: git runs under it, and scope sources are fetched with git"
         raise ValueError(msg)
@@ -1290,6 +1315,54 @@ def _git_pins() -> bool:
             needed=".".join(map(str, PIN_GIT_VERSION)),
         )
     return False
+
+
+def repack_mode() -> RepackMode:
+    """SCOPES_GIT_REPACK_MODE, which the settings load reads as one of the modes."""
+    return RepackMode(opal_server_config.SCOPES_GIT_REPACK_MODE)
+
+
+def geometric_repack_problem() -> str | None:
+    """Return why this server cannot repack geometrically, None when it can.
+
+    SCOPES_GIT_REPACK_PACK_LIMIT is below GEOMETRIC_MIN_PACK_LIMIT, or the git on
+    PATH is older than GEOMETRIC_GIT_VERSION or does not say its version.
+
+    Blocking: the first call for a git runs ``git --version``.
+    """
+    limit = opal_server_config.SCOPES_GIT_REPACK_PACK_LIMIT
+    if limit < GEOMETRIC_MIN_PACK_LIMIT:
+        return (
+            f"it needs SCOPES_GIT_REPACK_PACK_LIMIT at {GEOMETRIC_MIN_PACK_LIMIT} or more, "
+            f"and it is {limit}"
+        )
+    git = shutil.which("git")
+    if git is None:
+        return "there is no git on PATH"
+    version = _git_version(git)
+    if version is None or version < GEOMETRIC_GIT_VERSION:
+        found = ".".join(map(str, version)) if version is not None else "of an unknown version"
+        needed = ".".join(map(str, GEOMETRIC_GIT_VERSION))
+        return f"it needs git {needed} or later, and {git} is git {found}"
+    return None
+
+
+def _check_repack_mode() -> None:
+    """Warn, once per process, when geometric repacks are asked for and cannot run.
+
+    Not with SCOPES_GIT_REPACK_PACK_LIMIT at 0 or less: nothing is repacked then.
+    """
+    if repack_mode() is not RepackMode.geometric or (
+        opal_server_config.SCOPES_GIT_REPACK_PACK_LIMIT <= 0
+    ):
+        return
+    problem = geometric_repack_problem()
+    if problem is not None and _first_time_in_process("no geometric repacks"):
+        logger.warning(
+            "SCOPES_GIT_REPACK_MODE=geometric has no effect: {problem}. Every repack of a "
+            "scope clone is a full one",
+            problem=problem,
+        )
 
 
 @functools.lru_cache(maxsize=8)

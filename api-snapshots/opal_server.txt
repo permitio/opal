@@ -124,6 +124,7 @@ opal_server.config:OpalServerConfig.SCOPES_GIT_MAX_ZOMBIES attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_MIN_FREE_BYTES attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_RECLONE_HUNG_ON_START attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_REPACK_MODE attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_REPACK_PACK_LIMIT attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_REPACK_TIMEOUT attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_SSH_KNOWN_HOSTS attribute
@@ -194,6 +195,8 @@ opal_server.git_cli module
 opal_server.git_cli:CLONE_ID_MARKER attribute
 opal_server.git_cli:CheckHop attribute
 opal_server.git_cli:CloneTooLargeError class (RuntimeError)
+opal_server.git_cli:GEOMETRIC_GIT_VERSION attribute
+opal_server.git_cli:GEOMETRIC_MIN_PACK_LIMIT attribute
 opal_server.git_cli:GitCliBusyError class (opal_server.git_cli.GitCliLocalError)
 opal_server.git_cli:GitCliError class (RuntimeError)
 opal_server.git_cli:GitCliError.__init__ function (returncode, stderr_tail)
@@ -213,6 +216,9 @@ opal_server.git_cli:MIN_GIT_VERSION attribute
 opal_server.git_cli:OnGone attribute
 opal_server.git_cli:PIN_GIT_VERSION attribute
 opal_server.git_cli:REFLOGS_SET_ASIDE attribute
+opal_server.git_cli:RepackMode class (enum.StrEnum)
+opal_server.git_cli:RepackMode.full attribute
+opal_server.git_cli:RepackMode.geometric attribute
 opal_server.git_cli:background_ops function ()
 opal_server.git_cli:cli_clone async function (url, repo_path, source, *, remote, timeout, on_gone=..., resolved=..., check_hop=..., on_started=...)
 opal_server.git_cli:cli_fetch async function (repo_path, remote, source, *, prune, timeout, on_gone=..., resolved=..., check_hop=..., refspecs=..., negotiation_tips=..., on_started=...)
@@ -227,6 +233,7 @@ opal_server.git_cli:filesystem_bytes function (path)
 opal_server.git_cli:first_try_seconds function (timeout)
 opal_server.git_cli:floor_off function ()
 opal_server.git_cli:free_bytes function (path)
+opal_server.git_cli:geometric_repack_problem function ()
 opal_server.git_cli:git_dir_bytes function (git_dir)
 opal_server.git_cli:host_key_record function (clones_dir, host, port)
 opal_server.git_cli:kill_grace_seconds function ()
@@ -245,6 +252,7 @@ opal_server.git_cli:refuse_low_disk function (clones_dir)
 opal_server.git_cli:remove_dead_key_dirs function ()
 opal_server.git_cli:remove_dead_op_leftovers function (repo_path)
 opal_server.git_cli:remove_tree function (path)
+opal_server.git_cli:repack_mode function ()
 opal_server.git_cli:scope_clones_dir function ()
 opal_server.git_cli:source_auth_problem function (url, auth)
 opal_server.git_cli:source_refusal function (source)
@@ -311,7 +319,8 @@ opal_server.git_fetcher:GitRepackError.__init__ function (returncode, stderr_tai
 opal_server.git_fetcher:GitRepackError.returncode attribute
 opal_server.git_fetcher:GitRepackError.stderr_tail attribute
 opal_server.git_fetcher:GitRepackIncompleteError class (RuntimeError)
-opal_server.git_fetcher:GitRepackIncompleteError.__init__ function (packs)
+opal_server.git_fetcher:GitRepackIncompleteError.__init__ function (packs, *, loose=...)
+opal_server.git_fetcher:GitRepackIncompleteError.loose attribute
 opal_server.git_fetcher:GitRepackIncompleteError.packs attribute
 opal_server.git_fetcher:GitScopeOpInFlightError class (opal_server.git_fetcher.GitConcurrencyLimitExceededError)
 opal_server.git_fetcher:HELD_COMMIT_SECONDS attribute

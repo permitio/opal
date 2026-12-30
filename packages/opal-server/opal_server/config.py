@@ -945,7 +945,8 @@ class OpalServerConfig(Confi):
         "successful fetch leaves the clone holding at least this many pack files, "
         "git repack -a -d -k runs on it at the end of the sync pass, after the "
         "pass has sent its notifications, merging them into a single pack and "
-        "dropping the duplicate objects. A clone that gathers loose objects instead, "
+        "dropping the duplicate objects (SCOPES_GIT_REPACK_MODE=geometric merges the "
+        "small packs only). A clone that gathers loose objects instead, "
         "as a fetch over git's dumb HTTP transport writes them, is repacked the same "
         "way, whatever its pack count, once git's own estimate of them (gc.auto's: "
         "the loose objects in objects/17, times 256) reaches 6,700, gc.auto's default. "
@@ -1019,6 +1020,34 @@ class OpalServerConfig(Confi):
         "pass_in_flight. Raise the "
         "limit to repack less often; 0 or negative disables repacking, and 1 "
         "counts as 2, since a clone always holds a pack after a fetch.",
+    )
+    SCOPES_GIT_REPACK_MODE = confi.choice(
+        "SCOPES_GIT_REPACK_MODE",
+        ("full", "geometric"),
+        "full",
+        description="How a scope clone is repacked once it reaches "
+        "SCOPES_GIT_REPACK_PACK_LIMIT: full (the default) or geometric. full merges "
+        "every pack into one (git repack -a -d -k), so each repack reads and writes "
+        "the whole clone, however little the fetches since the last one brought. "
+        "geometric (git repack --geometric=2 -d) merges only the small packs and the "
+        "loose objects, and keeps each larger pack that holds at least twice the "
+        "objects of the next smaller one: on a clone with a long history and small "
+        "fetches a repack takes a fraction of the time, disk writes and memory of a "
+        "full one, and holds the clone's sync lock that much shorter. The clone keeps "
+        "a few packs instead of one, and an object that two of them hold stays there "
+        "twice until they are merged, so it can take somewhat more disk. A merge of "
+        "everything still comes by itself, rarely: once the merged small packs would "
+        "hold more than half as many objects as the largest pack, git merges that one "
+        "too, which takes as long, and as much memory and disk, as a full repack. So "
+        "keep SCOPES_GIT_REPACK_TIMEOUT, the container's memory limit and "
+        "the volume sized for a full repack. geometric needs git 2.42 or later (the "
+        "official images ship a later one) and SCOPES_GIT_REPACK_PACK_LIMIT at 32 or "
+        "more; without either every repack is a full one, and a WARNING at start says "
+        "why. After a geometric repack that failed, or never finished because its "
+        "process died, the clone's next repack, once its hour is over, is a full one. "
+        "opal_server.scopes.git_repack and git_repack_seconds are tagged by mode with "
+        "the mode that ran, and the log line of a geometric repack names it. Another "
+        "value stops the server at start.",
     )
     SCOPES_GIT_REPACK_TIMEOUT = confi.float(
         "SCOPES_GIT_REPACK_TIMEOUT",

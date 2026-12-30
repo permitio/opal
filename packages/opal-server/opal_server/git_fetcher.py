@@ -65,6 +65,7 @@ from opal_server.git_cli import (
     GitCliHostKeyError,
     GitCliLocalError,
     GitCliRefusedSourceError,
+    RepackMode,
     cli_clone,
     cli_fetch,
     clone_id_problem,
@@ -304,12 +305,17 @@ class GitRepackError(RuntimeError):
 
 
 class GitRepackIncompleteError(RuntimeError):
-    """Raised when git repack exited 0 but left more than one of the clone's earlier packs.
+    """Raised when git repack exited 0 but did not merge the clone's earlier packs.
 
-    ``git repack -a -d`` exited 0, yet more than one of the packs the clone
-    held before it started is still there.
+    A full repack (``git repack -a -d``) exited 0, yet more than one of the
+    packs the clone held before it started is still there; or a geometric one
+    did (``git repack --geometric``, which keeps the large packs), yet what is
+    still there of the packs and loose objects from before it would mark the
+    clone due again: SCOPES_GIT_REPACK_PACK_LIMIT packs, or
+    _LOOSE_OBJECTS_REPACK_LIMIT loose objects.
 
-    Git replaces every pack it started with by one, so the exit status is
+    A full repack replaces every pack it started with by one, and a
+    geometric one leaves fewer than its limit, so the exit status is
     not to be believed: a ``waitpid(-1)`` elsewhere in this process (a
     SIGCHLD reaper) reaps git first, and subprocess then reads exit 0 for
     whatever git really did. Treated as a failed repack. Only packs that
@@ -329,12 +335,16 @@ class GitRepackIncompleteError(RuntimeError):
     names: the clone is left with a dangling ref, ``_get_valid_repo`` finds
     the head object missing, and the whole clone is deleted and cloned
     again. With ``-k`` such objects are copied into the new pack, so a
-    repack never deletes an object, and git still leaves a single pack.
+    repack never deletes an object, and git still leaves a single pack. A
+    geometric repack copies every object of the packs it merges, whatever
+    reaches them, and leaves the other packs as they are.
     """
 
-    def __init__(self, packs: int) -> None:
-        super().__init__(f"git repack exited 0 but {packs} packs remain")
+    def __init__(self, packs: int, *, loose: int = 0) -> None:
+        remain = f"{packs} packs" + (f" and about {loose} loose objects" if loose else "")
+        super().__init__(f"git repack exited 0 but {remain} remain")
         self.packs = packs
+        self.loose = loose
 
 
 class GitNotFoundError(FileNotFoundError):
@@ -2400,6 +2410,10 @@ _ORPHAN_INDEX_MIN_AGE_SECONDS = 60.0
 # outlives the process that recorded it: a new leader, a restarted worker, or a
 # container OOM-killed mid-repack. git ignores files it does not know in .git.
 _REPACK_FAILED_MARKER = "opal-repack-failed"
+# What that file holds when that repack was a geometric one, so that the clone's
+# next repack is a full one; it is empty after any other. Whoever reads only its
+# mtime (an earlier release's server) finds the same cooldown either way.
+_GEOMETRIC_REPACK_FAILED = b"geometric\n"
 # Reflogs are off in every scope clone: nothing in OPAL reads one, and git keeps
 # a file per ref for them. Set in a clone's own config when it is made
 # (git_cli's clone), and by every repack for clones made before.
@@ -2411,8 +2425,9 @@ _REF_STEPS_TIMEOUT_SHARE = 0.5
 # A scope clone whose loose objects reach this, by git's own estimate of them
 # (_loose_objects_estimate), is repacked whatever its pack count: a fetch over
 # git's dumb HTTP transport writes every object it downloads as a loose object,
-# and no pack. git repack -a -d -k packs them all, unreachable ones included,
-# and removes them. gc.auto's default, at which git gc --auto would pack them.
+# and no pack. git repack, full or geometric, packs them all, unreachable ones
+# included, and removes them. gc.auto's default, at which git gc --auto would
+# pack them.
 _LOOSE_OBJECTS_REPACK_LIMIT = 6700
 
 # The repack lock: an flock on the directory that holds the clones
@@ -2485,21 +2500,49 @@ def _count_pack_files(repo_path: str | os.PathLike[str]) -> int:
 _LOOSE_OBJECT_NAME = re.compile(r"[0-9a-f]{38}|[0-9a-f]{62}")
 
 
+# How many directories the first two digits of an object id spread loose
+# objects over.
+_LOOSE_OBJECT_DIRS = 256
+
+
+def _loose_objects_sample(repo_path: str | os.PathLike[str]) -> frozenset[str]:
+    """The names of a scope clone's loose objects in objects/17, empty without it.
+
+    Only object files, not a dumb HTTP download's ``.temp``, say.
+    """
+    try:
+        with os.scandir(Path(repo_path) / ".git" / "objects" / "17") as entries:
+            return frozenset(e.name for e in entries if _LOOSE_OBJECT_NAME.fullmatch(e.name))
+    except FileNotFoundError:
+        return frozenset()
+
+
 def _loose_objects_estimate(repo_path: str | os.PathLike[str]) -> int:
     """About how many loose objects a scope clone holds, 0 without objects/17.
 
     git's own estimate (gc.auto's): the object files in objects/17, one of
     the 256 directories that the first two digits of an object id spread
     loose objects over, times 256. One directory listing, however many
-    objects the clone holds. Only an object file counts, as in git's: not
-    a dumb HTTP download's ``.temp``, say.
+    objects the clone holds. Only an object file counts, as in git's.
+    """
+    return len(_loose_objects_sample(repo_path)) * _LOOSE_OBJECT_DIRS
+
+
+def _loose_objects_listed(repo_path: str | os.PathLike[str]) -> frozenset[str]:
+    """``_loose_objects_sample``, or empty (logged) when it cannot be listed.
+
+    For the check after a repack: a listing that fails says nothing about
+    the repack, and must not count as its failure.
     """
     try:
-        with os.scandir(Path(repo_path) / ".git" / "objects" / "17") as entries:
-            objects = sum(1 for e in entries if _LOOSE_OBJECT_NAME.fullmatch(e.name))
-    except FileNotFoundError:
-        return 0
-    return objects * 256
+        return _loose_objects_sample(repo_path)
+    except OSError as e:
+        logger.warning(
+            "Could not list the loose objects of {path}: {err!r}",
+            path=os.fspath(repo_path),
+            err=e,
+        )
+        return frozenset()
 
 
 def _pack_dir_names(pack_dir: Path) -> frozenset[str] | None:
@@ -3022,16 +3065,20 @@ def _repack_clone(
     timeout: float,
     *,
     term_grace: float = _REPACK_TERM_GRACE_SECONDS,
+    mode: RepackMode = RepackMode.full,
 ) -> bool:
-    """Merge every pack of a scope clone into one.
+    """Merge every pack of a scope clone into one, or its small ones only.
 
     Merge every pack of a scope clone into one: ``git repack -a -d -k``,
-    after packing its refs and removing its reflogs (``_tidy_refs``).
+    after packing its refs and removing its reflogs (``_tidy_refs``). With
+    ``mode`` geometric, merge only its small packs and its loose objects:
+    ``git repack --geometric=2 -d`` (see ``_repack_argv``).
 
     Blocking; run it off the event loop. ``-a -d -k`` writes one pack
     holding every object of the clone, reachable from a ref or reflog or
     not (``-k``, see ``GitRepackIncompleteError``), deletes the packs it
-    replaced, and (via prune-packed) the loose objects now in it. Readers
+    replaced, and (via prune-packed) the loose objects now in it;
+    ``--geometric=2 -d`` does the same with the packs it merges. Readers
     are safe meanwhile: git and libgit2 both treat an object missing from
     the packs they loaded as a miss, re-scan the pack dir and retry, so even
     a pygit2 handle opened before the repack keeps finding everything.
@@ -3066,11 +3113,13 @@ def _repack_clone(
         GitCliBusyError: a git op holds the clone's lock; nothing ran.
         TimeoutError: the repack ran past ``timeout``.
         GitRepackError: git exited non-zero; carries the tail of its stderr.
-        GitRepackIncompleteError: git exited 0 but more than one pack is left.
+        GitRepackIncompleteError: git exited 0 but did not merge the packs.
         GitNotFoundError: there is no ``git`` on PATH.
         OSError: the repack lock could not be taken (its directory is gone).
     """
-    return _repack_under_locks(repo_path, timeout, term_grace=term_grace, refs_only=False)
+    return _repack_under_locks(
+        repo_path, timeout, term_grace=term_grace, refs_only=False, mode=mode
+    )
 
 
 def _pack_clone_refs(
@@ -3099,6 +3148,7 @@ def _repack_under_locks(
     *,
     term_grace: float,
     refs_only: bool,
+    mode: RepackMode = RepackMode.full,
 ) -> bool:
     """``_repack_clone`` and ``_pack_clone_refs``: their locks, then ``_run_repack``."""
     timeout = _repack_timeout_or_default(timeout)
@@ -3133,7 +3183,7 @@ def _repack_under_locks(
             # left to record the failure. The restarted server then waits out
             # the cooldown instead of repacking the same clone straight into
             # the same OOM.
-            _record_repack_failure(repo_path)
+            _record_repack_failure(repo_path, mode)
             # The watchdog's pipe (see _watched_argv): this process holds its
             # write end until every git of the repack is done, so a worker
             # that dies (SIGKILL, an OOM kill) takes its git with it, rather
@@ -3149,6 +3199,7 @@ def _repack_under_locks(
                 clone_lock_fd=clone_fd,
                 stdin=watchdog_pipe[0],
                 refs_only=refs_only,
+                mode=mode,
             )
             _clear_repack_failure(repo_path)
         finally:
@@ -3174,6 +3225,7 @@ def _run_repack(
     clone_lock_fd: int,
     stdin: int,
     refs_only: bool,
+    mode: RepackMode,
 ) -> None:
     """Run a repack, or its ref steps alone, under the repack lock and the clone's.
 
@@ -3209,7 +3261,7 @@ def _run_repack(
         stdin=stdin,
     )
     try:
-        _repack_steps(git, repo_path, step, refs_only=refs_only, unfinished=unfinished)
+        _repack_steps(git, repo_path, step, refs_only=refs_only, unfinished=unfinished, mode=mode)
     finally:
         if step.left_behind:
             logger.warning(
@@ -3229,6 +3281,7 @@ def _repack_steps(
     *,
     refs_only: bool,
     unfinished: bool,
+    mode: RepackMode,
 ) -> None:
     """Run the ref steps and git repack, after removing what dead ones left.
 
@@ -3265,18 +3318,21 @@ def _repack_steps(
 
     # -k: objects of the old packs that no ref reaches go into the new pack
     # instead of being deleted with it, so a repack never removes an object
-    # (see GitRepackIncompleteError for the fetch that needs it).
+    # (see GitRepackIncompleteError for the fetch that needs it). A geometric
+    # repack needs no -k for that: it never looks at the refs.
     # -n: no update-server-info. Nothing serves a scope clone over dumb HTTP,
     # and on a repository with many branches .git/info/refs is large (7 MB
     # per clone of a 61k-branch one), rewritten on every repack.
-    # The success check below counts only the packs that are here now.
+    # The success check below counts only what is here now.
     before = _indexed_packs(_pack_dir_names(pack_dir) or frozenset())
+    geometric = mode is RepackMode.geometric
+    loose_before = _loose_objects_listed(repo_path) if geometric else frozenset()
     # A git that outlived its SIGKILL may still be renaming files in the pack
     # dir: a sweep then could delete a .pack whose .idx lands after it, so
     # _clean_up runs only once the group is gone. The next repack sweeps,
     # once the lock says git is gone.
     returncode, stderr = step.run(
-        _repack_argv(git, repo_path),
+        _repack_argv(git, repo_path, mode),
         what=f"git repack of {os.fspath(repo_path)}",
         after_stop=_clean_up,
     )
@@ -3287,9 +3343,21 @@ def _repack_steps(
         raise GitRepackError(returncode, _stderr_tail(stderr))
     names = _pack_dir_names(pack_dir)
     packs = len(_indexed_packs(names) & before) if names is not None else 0
-    if packs > 1:
+    loose = 0
+    if geometric:
+        # A good run keeps a few large packs, always fewer than the limit
+        # (see git_cli.GEOMETRIC_MIN_PACK_LIMIT), and no loose object. So it
+        # counts as good when what is left from before it would not mark the
+        # clone due again. A git that did nothing and still reads as exit 0
+        # leaves all of it: without the failure and its cooldown the clone
+        # would be repacked after every fetch.
+        loose = len(loose_before & _loose_objects_listed(repo_path)) * _LOOSE_OBJECT_DIRS
+        incomplete = packs >= _repack_pack_limit() or loose >= _LOOSE_OBJECTS_REPACK_LIMIT
+    else:
+        incomplete = packs > 1
+    if incomplete:
         _clean_up()
-        raise GitRepackIncompleteError(packs)
+        raise GitRepackIncompleteError(packs, loose=loose)
 
 
 @dataclass
@@ -3712,12 +3780,21 @@ def _watched_argv(argv: list[str]) -> list[str]:
     return watched_argv(argv, prelude=oom)
 
 
-def _repack_argv(git: str, repo_path: str | os.PathLike[str]) -> list[str]:
+def _repack_argv(
+    git: str, repo_path: str | os.PathLike[str], mode: RepackMode = RepackMode.full
+) -> list[str]:
     """The command ``_run_repack`` runs: git repack under the watchdog (_watched_argv).
 
     ``pack.packSizeLimit=0``: an operator's global git config must not
     split the merged pack, which would read as an incomplete repack every
     time.
+
+    ``--geometric=2``: git merges the smallest packs, with every object in
+    them and every loose one, whether a ref reaches it or not, so that each
+    pack left holds at least twice the objects of the next smaller one. It
+    takes neither ``-a`` nor ``-k``. ``repack.writeBitmaps=false``: git
+    refuses a geometric repack that is to write bitmaps, which an operator's
+    global git config can turn on.
     """
     argv = [
         git,
@@ -3727,13 +3804,11 @@ def _repack_argv(git: str, repo_path: str | os.PathLike[str]) -> list[str]:
         "pack.threads=1",
         "-c",
         "pack.packSizeLimit=0",
-        "repack",
-        "-a",
-        "-d",
-        "-k",
-        "-n",
-        "-q",
     ]
+    if mode is RepackMode.geometric:
+        argv += ["-c", "repack.writeBitmaps=false", "repack", "--geometric=2", "-d", "-n", "-q"]
+    else:
+        argv += ["repack", "-a", "-d", "-k", "-n", "-q"]
     return _watched_argv(argv)
 
 
@@ -4158,11 +4233,18 @@ def _repack_failed_marker(repo_path: str | os.PathLike[str]) -> Path:
     return Path(repo_path) / ".git" / _REPACK_FAILED_MARKER
 
 
-def _record_repack_failure(repo_path: str | os.PathLike[str]) -> None:
-    """Stamp the clone's failure marker with now; never raises."""
+def _record_repack_failure(
+    repo_path: str | os.PathLike[str], mode: RepackMode = RepackMode.full
+) -> None:
+    """Stamp the clone's failure marker with now, and the repack's ``mode``; never raises."""
     marker = _repack_failed_marker(repo_path)
+    content = _GEOMETRIC_REPACK_FAILED if mode is RepackMode.geometric else b""
     try:
         marker.touch()
+        # Written only when it changes: on a full disk, which fails repacks,
+        # the write would empty the file and then fail.
+        if marker.read_bytes() != content:
+            marker.write_bytes(content)
     except OSError as e:
         logger.debug("Could not write {path}: {err!r}", path=marker, err=e)
 
@@ -4176,6 +4258,30 @@ def _clear_repack_failure(repo_path: str | os.PathLike[str]) -> None:
         pass
     except OSError as e:
         logger.debug("Could not remove {path}: {err!r}", path=marker, err=e)
+
+
+def _next_repack_mode(repo_path: str | os.PathLike[str]) -> RepackMode:
+    """The mode the clone's next repack runs in.
+
+    Geometric when SCOPES_GIT_REPACK_MODE says so and this server can
+    (git_cli.geometric_repack_problem), unless the clone's last repack was a
+    geometric one that did not finish, by its failure marker: what geometric
+    repacks keep failing on, a full one may get past. A full one that fails
+    is followed by a geometric one again, so a clone too large for a full
+    repack is not left with that alone.
+
+    Blocking.
+    """
+    if (
+        git_cli.repack_mode() is not RepackMode.geometric
+        or git_cli.geometric_repack_problem() is not None
+    ):
+        return RepackMode.full
+    try:
+        geometric_failed = _repack_failed_marker(repo_path).read_bytes() == _GEOMETRIC_REPACK_FAILED
+    except OSError:
+        geometric_failed = False
+    return RepackMode.full if geometric_failed else RepackMode.geometric
 
 
 def _repack_failed_recently(repo_path: str | os.PathLike[str]) -> bool:
@@ -4307,12 +4413,16 @@ def _pack_dir_bytes(repo_path: str | os.PathLike[str]) -> int:
 
 
 def _repack_clone_exclusive(
-    repo_path: str | os.PathLike[str], timeout: float, *, refs_only: bool = False
+    repo_path: str | os.PathLike[str],
+    timeout: float,
+    *,
+    refs_only: bool = False,
+    mode: RepackMode = RepackMode.full,
 ) -> _RepackSizes | None:
     """Run a repack, or its ref steps alone, under the process-wide single-flight lock.
 
-    ``_repack_clone``, or ``_pack_clone_refs`` when ``refs_only``, under the
-    process-wide single-flight lock.
+    ``_repack_clone`` in ``mode``, or ``_pack_clone_refs`` when
+    ``refs_only``, under the process-wide single-flight lock.
 
     Blocking; runs on the git-executor thread. Returns None, having done
     nothing, when another repack is running: in this process (the
@@ -4326,8 +4436,11 @@ def _repack_clone_exclusive(
         return None
     try:
         bytes_before = _pack_dir_bytes(repo_path)
-        run = _pack_clone_refs if refs_only else _repack_clone
-        if not run(repo_path, timeout):
+        if refs_only:
+            ran = _pack_clone_refs(repo_path, timeout)
+        else:
+            ran = _repack_clone(repo_path, timeout, mode=mode)
+        if not ran:
             return None
         return _RepackSizes(
             bytes_before=bytes_before,
@@ -4339,19 +4452,26 @@ def _repack_clone_exclusive(
 
 
 def _emit_repack_attempt(
-    outcome: str, seconds: float | None = None, *, refs_only: bool = False
+    outcome: str,
+    seconds: float | None = None,
+    *,
+    refs_only: bool = False,
+    mode: RepackMode = RepackMode.full,
 ) -> None:
     # The counter is per attempt, never per skip: a skip happens on every
-    # fetch of a clone below the limit. Tagged by outcome only, never by
-    # scope or source, to keep the cardinality fixed. The duration is a
-    # distribution, not a gauge: a gauge keeps only the last value of each
-    # flush interval, and every repack's duration matters. A run of the ref
+    # fetch of a clone below the limit. Tagged by outcome, and a repack by the
+    # mode that ran, never by scope or source, to keep the cardinality fixed.
+    # The duration is a distribution, not a gauge: a gauge keeps only the last
+    # value of each flush interval, and every repack's duration matters. A run of the ref
     # steps alone has metrics of its own, git_pack_refs, so that git_repack's
     # counts and durations stay those of repacks.
     metric = "opal_server.scopes." + ("git_pack_refs" if refs_only else "git_repack")
-    metrics.increment(metric, tags={"outcome": outcome})
+    tags = {"outcome": outcome}
+    if not refs_only:
+        tags["mode"] = mode.value
+    metrics.increment(metric, tags=tags)
     if seconds is not None:
-        metrics.distribution(f"{metric}_seconds", seconds, tags={"outcome": outcome})
+        metrics.distribution(f"{metric}_seconds", seconds, tags=tags)
 
 
 def _emit_repack_skipped() -> None:
@@ -6606,10 +6726,12 @@ class GitPolicyFetcher(PolicyFetcher):
         """Repack a due clone, or run the repack's ref steps alone, and log how it went.
 
         The part of _repack_due_clone past its checks: every outcome is
-        logged and counted here.
+        logged and counted here. A repack runs in the mode _next_repack_mode
+        gives.
         """
         global _repack_git_missing  # noqa: PLW0603  # module state the tests use by name
         path = due.repo_path
+        mode = RepackMode.full if refs_only else await run_sync(_next_repack_mode, path)
         timeout = _repack_timeout_seconds()
         # Timed from here, a wait for a git-executor slot included: the
         # number that matters is how long the repack holds lock_source.
@@ -6630,11 +6752,14 @@ class GitPolicyFetcher(PolicyFetcher):
                 "git_policy_fetcher.pack_refs" if refs_only else "git_policy_fetcher.repack",
                 resource=due.scope_id,
             ) as span:
+                if not refs_only:
+                    span.set_tag("mode", mode.value)
                 sizes = await run_in_git_executor(
                     _repack_clone_exclusive,
                     path,
                     timeout,
                     refs_only=refs_only,
+                    mode=mode,
                     timeout=timeout + _REPACK_EXECUTOR_SLACK_SECONDS,
                     busy_key=due.source_id,
                 )
@@ -6664,7 +6789,7 @@ class GitPolicyFetcher(PolicyFetcher):
         except GitNotFoundError as e:
             if not _repack_git_missing:
                 _repack_git_missing = True
-                _emit_repack_attempt("git_missing", refs_only=refs_only)
+                _emit_repack_attempt("git_missing", refs_only=refs_only, mode=mode)
                 logger.exception(
                     "Not repacking scope clones: git is not installed ({err}). "
                     "Their pack files keep piling up until this process "
@@ -6675,12 +6800,12 @@ class GitPolicyFetcher(PolicyFetcher):
             return
         except Exception as e:  # noqa: BLE001  # a repack never fails a sync: logged and counted
             GitPolicyFetcher._on_repack_failed(
-                due, e, time.monotonic() - started, refs_only=refs_only
+                due, e, time.monotonic() - started, refs_only=refs_only, mode=mode
             )
             # On disk too, for the other processes and the next leader (a
             # failure before git started has no attempt stamp of its own);
             # after the in-memory record, which a cancel here cannot undo.
-            await run_sync(_record_repack_failure, path)
+            await run_sync(_record_repack_failure, path, mode)
             return
         if sizes is None:
             _emit_repack_skipped()
@@ -6716,12 +6841,12 @@ class GitPolicyFetcher(PolicyFetcher):
                 **ref_sizes,
             )
             return
-        _emit_repack_attempt("ok", seconds)
+        _emit_repack_attempt("ok", seconds, mode=mode)
         # The loose objects too, which the pack dir's bytes leave out: a
         # repack of a clone of loose objects alone goes from 0 packs to 1.
         logger.info(
             "Repacked scope clone {path} ({url}) in {seconds:.1f}s: "
-            "{packs_before} packs ({bytes_before} bytes) -> "
+            "{how}{packs_before} packs ({bytes_before} bytes) -> "
             "{packs_after} ({bytes_after} bytes), with about {loose_before} "
             "loose objects (git's estimate); "
             "refs {refs_before} -> {refs_after} bytes on disk, reflogs "
@@ -6729,6 +6854,7 @@ class GitPolicyFetcher(PolicyFetcher):
             path=path,
             url=due.url,
             seconds=seconds,
+            how="geometric, " if mode is RepackMode.geometric else "",
             packs_before=packs_before,
             bytes_before=sizes.bytes_before,
             packs_after=sizes.packs_after,
@@ -6777,12 +6903,17 @@ class GitPolicyFetcher(PolicyFetcher):
 
     @staticmethod
     def _on_repack_failed(
-        due: _DueRepack, err: Exception, seconds: float, *, refs_only: bool = False
+        due: _DueRepack,
+        err: Exception,
+        seconds: float,
+        *,
+        refs_only: bool = False,
+        mode: RepackMode = RepackMode.full,
     ) -> None:
         """Count, log and cool down a repack that timed out or failed.
 
-        Count, log and cool down a repack, or a run of its ref steps alone
-        (``refs_only``), that timed out or failed.
+        Count, log and cool down a repack in ``mode``, or a run of its ref
+        steps alone (``refs_only``), that timed out or failed.
         """
         now = time.monotonic()
         # Expired entries go too, so the dict never outgrows the sources
@@ -6793,8 +6924,13 @@ class GitPolicyFetcher(PolicyFetcher):
         _repack_failed_at[due.source_id] = now
         outcome = "timeout" if isinstance(err, TimeoutError) else "error"
         still_running = GitPolicyFetcher._release_handle_after_repack(due)
-        _emit_repack_attempt(outcome, seconds, refs_only=refs_only)
-        what = "Packing the refs" if refs_only else "Repack"
+        _emit_repack_attempt(outcome, seconds, refs_only=refs_only, mode=mode)
+        if refs_only:
+            what = "Packing the refs"
+        elif mode is RepackMode.geometric:
+            what = "Geometric repack"
+        else:
+            what = "Repack"
         logger.warning(
             "{what} of scope clone {path} ({url}) failed after {seconds:.1f}s"
             "{detail}; not retrying it for {cooldown:.0f}s: {etype}: {err}",
