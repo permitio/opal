@@ -3544,6 +3544,8 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             InvalidGitRepositoryError,
             NoSuchPathError,
             pygit2.GitError,
+            # The default scope's record was not read.
+            RedisError,
             OSError,
             ValueError,
         ) as exc:

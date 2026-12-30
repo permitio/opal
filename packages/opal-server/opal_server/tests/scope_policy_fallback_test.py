@@ -145,6 +145,30 @@ def test_a_record_that_cannot_be_read_is_a_retryable_503(tmp_path: Path, fault: 
     assert "live" in resp.json()["detail"]
 
 
+def test_a_default_scope_whose_record_cannot_be_read_is_a_retryable_503(tmp_path: Path) -> None:
+    """Redis fails after it said that the scope asked for is not stored.
+
+    Mutation: without RedisError among the faults that pass, a 500 without Retry-After.
+    """
+
+    class _FailsNext(FakeScopeRepository):
+        @override
+        async def get(self, scope_id: str) -> Scope:
+            if scope_id == "default":
+                msg = "gone"
+                raise RedisConnectionError(msg)
+            return await super().get(scope_id)
+
+    repo = _FailsNext([_scope("default", "https://git/default.git")])
+    app, _ = _app(repo, tmp_path)
+
+    resp = TestClient(app, raise_server_exceptions=False).get("/scopes/ghost/policy")
+
+    assert resp.status_code == 503
+    assert resp.headers["retry-after"] == "5"
+    assert "ghost" in resp.json()["detail"]
+
+
 # --- F17/F7: _get_current_branch_head must distinguish a PERMANENT missing
 # branch (KeyError -> BranchHeadNotFoundError -> 409) from a TRANSIENT object-
 # store failure (pygit2.GitError -> propagates -> retryable 503). Previously
