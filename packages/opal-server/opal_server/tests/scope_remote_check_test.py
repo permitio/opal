@@ -420,6 +420,23 @@ async def test_a_branch_that_nobody_has_is_the_error_that_a_fetch_logs(
 
 
 @pytest.mark.asyncio
+async def test_a_scope_stored_on_head_is_on_no_lost_branch(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    """PUT refuses the name now; the clone has a commit for it, and no remote lists it."""
+    leader = await _leader(
+        tmp_path, *(git_scope(s, git_origin.url, b) for s, b in (("s0", "HEAD"), ("s1", "dev")))
+    )
+    with capture_records() as logs:
+        async with leader.checking() as check:
+            seen = await check.check_now(_source_id(leader))
+
+    assert seen is not None
+    assert (seen.lost, list(seen.present), seen.missing) == ({}, ["dev"], frozenset())
+    assert [r["message"] for r in logs.deployed if r["level"].name in {"WARNING", "ERROR"}] == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["deleted", "moved"])
 async def test_a_branch_whose_scope_went_unheard_is_no_loss(
     tmp_path: Path, git_origin: GitOrigin, change: str

@@ -293,6 +293,7 @@ opal_server.git_fetcher:ComparedBranch.behind attribute required
 opal_server.git_fetcher:ComparedBranch.branch attribute required
 opal_server.git_fetcher:ComparedBranch.complete attribute
 opal_server.git_fetcher:ComparedBranch.head attribute required
+opal_server.git_fetcher:DEFAULT_BRANCH attribute
 opal_server.git_fetcher:GitConcurrencyLimitExceededError class (RuntimeError)
 opal_server.git_fetcher:GitHostShareExceededError class (opal_server.git_fetcher.GitConcurrencyLimitExceededError)
 opal_server.git_fetcher:GitNotFoundError class (FileNotFoundError)

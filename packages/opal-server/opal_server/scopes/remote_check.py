@@ -35,7 +35,12 @@ from opal_server.git_cli import (
     GitCliRefusedSourceError,
     UnusableBranchListError,
 )
-from opal_server.git_fetcher import branch_list_key, git_op_in_flight, trouble_kind
+from opal_server.git_fetcher import (
+    DEFAULT_BRANCH,
+    branch_list_key,
+    git_op_in_flight,
+    trouble_kind,
+)
 from opal_server.scopes.source_url import ScopeSourceRefusedError, source_host
 from opal_server.source_trouble import TroubleKind
 
@@ -615,7 +620,8 @@ class RemoteCheckTask:
         clone = await self._stored.open_clone(source_id)
         if clone is None:
             return None
-        branches = frozenset(self._stored.branches_of(source_id))
+        # No remote lists DEFAULT_BRANCH, which is no loss.
+        branches = frozenset(self._stored.branches_of(source_id)) - {DEFAULT_BRANCH}
         before = await clone.commits_of(branches)
         try:
             listed = await clone.list_remote_branches(lane)

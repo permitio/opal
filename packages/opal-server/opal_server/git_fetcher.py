@@ -4054,7 +4054,7 @@ _REF_NAME_MAX_BYTES = 1024
 # The branch of a scope that follows the remote's default branch. PUT /scopes refuses it, and
 # scopes stored before it did are still served. In a clone it is a symbolic ref to the default
 # branch's own, and no remote has a branch of that name to fetch.
-_DEFAULT_BRANCH = "HEAD"
+DEFAULT_BRANCH = "HEAD"
 
 
 def _can_be_a_branch(name: str, remote: str) -> bool:
@@ -5614,7 +5614,7 @@ class GitPolicyFetcher(PolicyFetcher):
         (also_branches), and in a sync pass every branch the pass's scopes
         track on the clone. A name that cannot be a branch is
         left out. None with SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES at 0
-        or below the number of branches, with _DEFAULT_BRANCH among them,
+        or below the number of branches, with DEFAULT_BRANCH among them,
         which only a fetch of every branch brings, and in a pass with no name
         left; an empty set, nothing to fetch, outside a pass with none left.
         """
@@ -5626,7 +5626,7 @@ class GitPolicyFetcher(PolicyFetcher):
         sync_pass = _running_sync_pass()
         if sync_pass is not None:
             names.update(sync_pass.tracked_branches.get(self._source_id, ()))
-        if _DEFAULT_BRANCH in names:
+        if DEFAULT_BRANCH in names:
             return None
         branches = frozenset(name for name in names if _can_be_a_branch(name, self._remote))
         if len(branches) > most or (not branches and sync_pass is not None):
@@ -6662,8 +6662,8 @@ class GitPolicyFetcher(PolicyFetcher):
         sync_pass = _running_sync_pass()
         if sync_pass is not None:
             names |= set(sync_pass.tracked_branches.get(self.clone_source_id, ()))
-        if _DEFAULT_BRANCH in names:
-            return f"every branch (a scope is on {_DEFAULT_BRANCH})"
+        if DEFAULT_BRANCH in names:
+            return f"every branch (a scope is on {DEFAULT_BRANCH})"
         branches = [name for name in names if _can_be_a_branch(name, self._remote)]
         if not branches:
             return "every branch (no tracked branch can be a ref)"
