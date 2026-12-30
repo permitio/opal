@@ -247,7 +247,7 @@ differences between commits from then on, also when it connected again.
   the server logs one WARNING until it can read the times again. When Redis is
   emptied, the times are gone with the scopes: a client that was away during the
   change then gets a difference as well. A Redis user limited by an ACL needs
-  this key, and the commands `HSET`, `HGET`, `HSCAN` and `EVAL`.
+  this key, and the commands `HGET`, `HSCAN`, `HSET`, `HDEL` and `EVAL`.
 - A server of an earlier release stores no time and always sends the difference.
   So change these settings once every server runs 0.10.2. To make up for a change
   made earlier, delete the scope and create it again.
@@ -1033,7 +1033,9 @@ refused until they have the new token.
   accepts.
 - The cutoff stays when the scope is deleted, or stored again with
   `PUT /scopes`. The cutoffs are stored in a Redis hash of their own,
-  `permit.io/ScopeTokenCutoffs`, and are no part of a scope's record.
+  `permit.io/ScopeTokenCutoffs`, and are no part of a scope's record. A Redis
+  user limited by an ACL needs this key, and the commands `HGET`, `HSCAN`,
+  `HSET`, `HDEL` and `EVAL`.
 - Every server on that Redis must run 0.10.2 or later: an earlier one answers
   the two routes 404, and goes on accepting the older tokens.
 - opal-client's own API does not know the cutoffs. To end a `listener` token it
@@ -1509,8 +1511,8 @@ once, set
 OPAL_SCOPES_KEEP_LAST_POLICY=disk
 ```
 
-A server that finds at least one usable clone of a stored scope in `BASE_DIR`
-then fetches nothing before its workers start:
+A server that finds at least one usable clone of a stored scope in
+`OPAL_BASE_DIR` then fetches nothing before its workers start:
 
 - It serves what each clone holds. That is the policy as of the clone's last
   fetch, so it can be older than the repository. The server logs `Starting from
@@ -1533,8 +1535,8 @@ then fetches nothing before its workers start:
 - `OPAL_SCOPES_GIT_RECLONE_HUNG_ON_START` deletes nothing at such a start, and
   a WARNING says so.
 
-Keep `BASE_DIR` on storage that outlives the restart, and that no other running
-server uses. A container that restarts in place keeps its disk; one that is
+Keep `OPAL_BASE_DIR` on storage that outlives the restart, and that no other
+running server uses. A container that restarts in place keeps its disk; one that is
 replaced starts with an empty one, unless a volume of its own is mounted there.
 
 This does not help a server that has no clone yet. A new server, or one replaced
