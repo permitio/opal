@@ -78,7 +78,7 @@ from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthentic
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
 from opal_server.tests.scope_fakes import live_scope as _scope
 from starlette.requests import Request
-from starlette.types import ASGIApp, Receive, Send
+from starlette.types import ASGIApp, Message, Receive, Send
 from starlette.types import Scope as ASGIScope
 
 _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
@@ -399,9 +399,10 @@ def clean_module_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 class _AnsweredAt:
-    """Notes when each request was answered, by ``idle_clock``.
+    """Notes when each request's answer began, by ``idle_clock``.
 
-    The clock may go on before the client has the answer: a note of a refusal has a timer.
+    The clock may go on from then: the app waits for the client's thread to take the answer, and
+    a note of a refusal has a timer.
     """
 
     def __init__(self, app: ASGIApp, times: list[float]) -> None:
@@ -409,8 +410,12 @@ class _AnsweredAt:
         self._times = times
 
     async def __call__(self, scope: ASGIScope, receive: Receive, send: Send) -> None:
-        await self._app(scope, receive, send)
-        self._times.append(idle_clock.now)
+        async def _noted(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                self._times.append(idle_clock.now)
+            await send(message)
+
+        await self._app(scope, receive, _noted)
 
 
 class Bed:
