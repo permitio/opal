@@ -15,9 +15,9 @@ frozen publish counts ``opal_server.broadcast.frozen_publishes``, tagged
 one publish for each group of its topics that are sent the same entries,
 as each topic is sent only its own entries.
 
-PUT /scopes sends a scope's data entries too. It answers 503 when a gap froze
-them, with the scope stored: the same PUT again sends them, when it has a
-revision.
+PUT /scopes sends a scope's data entries too. When a gap froze them, the scope
+is stored, and a PUT with a revision answers 503: the same PUT again sends
+them. One without a revision answers 201 as before, as its repeat sends nothing.
 """
 
 from collections.abc import AsyncGenerator, Sequence
@@ -522,20 +522,33 @@ async def test_a_put_whose_data_update_was_frozen_answers_503_and_its_repeat_sen
 
 
 @pytest.mark.asyncio
-async def test_a_put_without_a_revision_whose_data_update_was_frozen_says_what_is_lost(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "stored",
+    [
+        pytest.param(None, id="new-scope"),
+        pytest.param(_numbered_scope(9, header="old"), id="over-a-numbered-scope"),
+    ],
+)
+async def test_a_put_without_a_revision_whose_data_update_was_frozen_answers_201_and_warns(
+    tmp_path: Path, stored: Scope | None
 ) -> None:
-    """Its repeat finds the data stored and sends nothing, as after any other failure."""
+    """Its repeat finds the data stored and sends nothing: a 503 would ask for it in vain.
+
+    What counts is the number the PUT carries, not the stored scope's.
+    """
     store = _Store()
+    if stored is not None:
+        await store.scopes.put(stored)
     scope = _numbered_scope(None, header="new")
     async with _worker(backbone="lost") as in_a_gap:
         with capture_records() as logs:
-            first, _, syncs = await _put(in_a_gap, store, scope, tmp_path)
+            first, first_data, syncs = await _put(in_a_gap, store, scope, tmp_path)
     async with _worker(backbone="held") as other:
         repeat, repeat_data, _ = await _put(other, store, scope, tmp_path)
 
-    assert first.status_code == 503
-    assert syncs == [_TELL_EVERYONE]
+    assert (first.status_code, first_data) == (201, [])
+    assert len(syncs) == 1
+    assert (await store.scopes.get("a")).data == scope.data
     [line] = starting_with(logs.deployed, "The data update of scope a was not published")
     assert line["level"].name == "WARNING"
     assert not starting_with(logs.emitted, "Repoint of scope a")

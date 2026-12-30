@@ -178,7 +178,9 @@ The routes still answer 200, and say that no client got the update:
 | `POST /data/config` | `{"status": "ok"}` | `{"status": "ok", "delivered": false}` |
 | `POST /scopes/{scope_id}/data/update` | `null` | `{"delivered": false}` |
 
-A `PUT /scopes` that has data entries to send stores the scope and, since 0.10.2, answers 503 with `Retry-After: 5` during a gap: send the same `PUT` again, with its [`revision`](/overview/scopes#scope-revision).
+During a gap, a `PUT /scopes` that has data entries to send stores the scope, and its entries reach no client either.
+One with a [`revision`](/overview/scopes#scope-revision) (since 0.10.2) answers 503 with `Retry-After: 5`: send the same `PUT` again, and it sends the entries again.
+One without a `revision` answers 201 and logs a WARNING: sent again, it publishes nothing, so clients that stay connected get the entries only when they next connect.
 
 After its reconnect, that worker's clients fetch their configured data sources again, so an update those sources cover reaches them then.
 The clients of a worker that kept its connection fetch nothing again, and nothing keeps the update for them.

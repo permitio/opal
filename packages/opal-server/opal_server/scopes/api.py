@@ -2435,12 +2435,16 @@ def _warn_of_what_a_retry_loses(scope_id: str, *, repointed: bool, unpublished: 
 
 
 def _data_reached_no_client(scope_id: str) -> HTTPException:
-    """The answer of a PUT whose scope is stored and whose data update a backbone gap froze."""
+    """The answer of a PUT with a revision whose data update a backbone gap froze.
+
+    The scope is stored. A PUT without a revision does not get it: its repeat finds
+    the data stored and sends nothing, so a failure would ask for it in vain.
+    """
     return HTTPException(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         detail=f"Scope {scope_id} is stored, but its data update reached no client: this server "
-        "has lost the broadcaster's backbone. Send the same PUT again: with a revision, it sends "
-        "the data entries again",
+        "has lost the broadcaster's backbone. Send the same PUT again: it sends the data "
+        "entries again",
         headers={"Retry-After": _RETRY_AFTER_BACKBONE_GAP},
     )
 
@@ -2707,9 +2711,9 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             },
             status.HTTP_503_SERVICE_UNAVAILABLE: {
                 "description": "Send the same PUT again. Either nothing was stored, as "
-                "other requests changed the scope at each try to store it, or the scope is "
-                "stored and its data update reached no client, as the server has lost the "
-                "broadcaster's backbone"
+                "other requests changed the scope at each try to store it, or, for a PUT with "
+                "a revision, the scope is stored and its data update reached no client, as "
+                "the server has lost the broadcaster's backbone"
             },
         },
     )
@@ -2839,8 +2843,8 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             again.
 
         Raises:
-            HTTPException: 503, when the scope was stored and no client got its
-                data entries.
+            HTTPException: 503, when the scope was stored, no client got its
+                data entries and the PUT has a revision: its repeat sends them.
         """
         previous = await _previous_record(scopes, scope_in)
         if (
@@ -2924,9 +2928,9 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             raise
 
         if publish_data and not data_published:
-            if scope_in.revision is None:
-                _warn_of_what_a_retry_loses(scope_in.scope_id, repointed=False, unpublished=True)
-            raise _data_reached_no_client(scope_in.scope_id)
+            if scope_in.revision is not None:
+                raise _data_reached_no_client(scope_in.scope_id)
+            _warn_of_what_a_retry_loses(scope_in.scope_id, repointed=False, unpublished=True)
         return Response(status_code=status.HTTP_201_CREATED)
 
     @router.get(
