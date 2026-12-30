@@ -18,6 +18,7 @@ against a stand-in that closes a connection on the command sent on it.
 """
 
 import asyncio
+import os
 import socket
 import tempfile
 import uuid
@@ -49,8 +50,9 @@ def _redis_answers() -> bool:
         return False
 
 
+# With TESTS_REQUIRE_REDIS=1, as in CI, the tests run and fail without one.
 requires_redis = pytest.mark.skipif(
-    not _redis_answers(),
+    os.environ.get("TESTS_REQUIRE_REDIS") != "1" and not _redis_answers(),
     reason=(
         f"no Redis answers PING on {REDIS_HOST}:{REDIS_PORT} without a password. "
         "Skipped rather than passed: without a Redis these assert nothing."

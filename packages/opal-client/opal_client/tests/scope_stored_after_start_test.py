@@ -94,8 +94,9 @@ def _redis_answers() -> bool:
 
 
 pytestmark = [
+    # With TESTS_REQUIRE_REDIS=1, as in CI, the tests run and fail without one.
     pytest.mark.skipif(
-        not _redis_answers(),
+        os.environ.get("TESTS_REQUIRE_REDIS") != "1" and not _redis_answers(),
         reason=(
             f"no Redis answers PING on {REDIS_HOST}:{REDIS_PORT} without a password: "
             "the scopes server stores its scopes there. Skipped rather than passed."

@@ -99,6 +99,9 @@ jobs:
         "$opa" version
         dirname -- "$opa" >>"$GITHUB_PATH"
     - name: Test with pytest
+      env:
+        # The tests that need the job's Redis fail without it, where they would skip.
+        TESTS_REQUIRE_REDIS: "1"
       run: uv run --locked pytest --junitxml="$RUNNER_TEMP/pytest-unit.xml"
     - name: Upload the unit test report
       if: ${{ !cancelled() }}

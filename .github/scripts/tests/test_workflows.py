@@ -3859,6 +3859,16 @@ class TestE2eRedis:
 
         assert [f"{port}:6379" for port in used] == strs_of(redis, "ports")
 
+    def test_the_unit_job_fails_without_its_redis(self, workflow: Workflow) -> None:
+        """The unit tests that need Redis would skip without it, and the job would pass."""
+        (step,) = [
+            step
+            for step in steps_of(jobs_of(workflow)["build"])
+            if step.get("name") == "Test with pytest"
+        ]
+
+        assert map_of(step, "env") == {"TESTS_REQUIRE_REDIS": "1"}
+
     def test_the_redis_override_puts_the_broadcast_channel_on_redis(self) -> None:
         """app-tests/docker-compose-redis.yml puts the E2E stack's broadcast channel on Redis.
 
