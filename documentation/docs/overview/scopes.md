@@ -1033,7 +1033,9 @@ refused until they have the new token.
   and stores nothing.
 - The worker that answers applies the cutoff before it answers. The server's
   other workers, and every other server on the same Redis, apply it within
-  about 10 seconds, with or without a broadcaster.
+  about 10 seconds, with or without a broadcaster. A server whose clock is more
+  than 60 seconds behind the cutoff logs an ERROR and applies it once its clock
+  gets there. Until then it keeps the scope's earlier cutoff, if it had read one.
 - Each worker that applies it then closes its open `/ws` connections whose token
   the cutoff refuses, with code 1008 and the reason `token cutoff`, up to 0.2
   seconds apart. The client connects again, which needs a token the cutoff

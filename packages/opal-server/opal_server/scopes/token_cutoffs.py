@@ -303,7 +303,8 @@ class TokenCutoffs:
     async def _read(self) -> tuple[dict[str, int], dict[str, int]]:
         """The stored cutoffs, by scope id: those to use, and those too late for this clock.
 
-        One that cannot be read is left out. An ERROR names the scopes of those not used.
+        A scope whose stored one cannot be used, unreadable or too late, keeps the one this
+        worker holds, if any. An ERROR names these scopes.
         """
         cutoffs: dict[str, int] = {}
         too_late: dict[str, int] = {}
@@ -324,7 +325,8 @@ class TokenCutoffs:
         if unreadable:
             logger.error(
                 "The stored token cutoffs of {count} scope(s) are not whole seconds since the "
-                "epoch, and are not in force: {scopes}. Set them again with PUT "
+                "epoch, and are not in force: {scopes}. For each of them this worker keeps "
+                "the one it had, if any. Set them again with PUT "
                 "/scopes/<scope_id>/token-cutoff",
                 count=len(unreadable),
                 scopes=_listed(unreadable),
@@ -333,12 +335,17 @@ class TokenCutoffs:
             logger.error(
                 "The stored token cutoffs of {count} scope(s) are more than {seconds} seconds "
                 "ahead of this server's clock, and are not in force until it reaches them: "
-                "{scopes}. Check the clock, or set them again with PUT "
+                "{scopes}. For each of them this worker keeps the one it had, if any. Check "
+                "the clock, or set them again with PUT "
                 "/scopes/<scope_id>/token-cutoff",
                 count=len(too_late),
                 seconds=_CLOCK_DIFFERENCE_SECONDS,
                 scopes=_listed(list(too_late)),
             )
+        for scope_id in (*unreadable, *too_late):
+            if scope_id in self._cutoffs:
+                # Not over a usable one: a field written meanwhile may come twice.
+                cutoffs.setdefault(scope_id, self._cutoffs[scope_id])
         return cutoffs, too_late
 
     def _note_nothing_stored(self) -> None:
@@ -354,7 +361,7 @@ class TokenCutoffs:
                 "Redis lost the token cutoffs of the scopes. This worker keeps the {count} it "
                 "read before until one is set or removed, and a worker that starts now has none. "
                 "Set each of them again with PUT /scopes/<scope_id>/token-cutoff",
-                count=len(self._cutoffs) + len(self._too_late),
+                count=len(self._cutoffs.keys() | self._too_late.keys()),
             )
 
     def _take_in_the_due(self) -> None:

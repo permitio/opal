@@ -11,7 +11,7 @@ The tests of the scripts that change the hash run on a stand-in and on the Redis
 import asyncio
 from collections.abc import AsyncIterator, Mapping
 from functools import partial
-from typing import Any, cast
+from typing import Any, cast, override
 from uuid import uuid4
 
 import pytest
@@ -426,6 +426,51 @@ async def test_a_cutoff_ahead_of_this_clock_comes_into_force_when_the_clock_gets
     assert store.calls.count("fields") == 1
 
 
+@pytest.mark.parametrize("unusable", [NOW + 61, "soon"], ids=["too far ahead", "no number"])
+@pytest.mark.asyncio
+async def test_a_stored_cutoff_a_worker_cannot_use_leaves_the_one_in_force(
+    clock: ManualTime, unusable: object
+) -> None:
+    """Without it the scope would have no cutoff until a usable one is stored."""
+    store = CutoffHash()
+    worker = await _holding(store, {"a": CUTOFF, "b": CUTOFF})
+    with capture_records() as logs:
+        for cutoff_of_b in (CUTOFF + 1, CUTOFF + 2):
+            store.write({"a": unusable, "b": cutoff_of_b})
+            await worker.refresh()
+            assert worker.refuses(OLD)
+            assert not worker.refuses(_claims(CUTOFF, "a"))
+            assert worker.refuses(_claims(cutoff_of_b - 1, "b"))
+    errors = _lines(logs, "ERROR")
+    assert len(errors) == 2
+    assert all("keeps the one it had" in error for error in errors)
+
+    clock.now += 1
+    await worker.refresh()
+    assert worker.refuses(_claims(NOW, "a")) is (unusable != "soon")
+    await worker.delete("a")
+    assert not worker.refuses(OLD)
+
+
+class _GivesAFieldTwice(CutoffHash):
+    """A hash that changes while it is read: HSCAN can give a field again, as it is by then."""
+
+    @override
+    async def hash_pages(self, _key: str) -> AsyncIterator[dict[bytes, bytes]]:
+        for cutoff in (NOW + 61, CUTOFF + 5):
+            yield {b"scope:a": str(cutoff).encode()}
+
+
+@pytest.mark.asyncio
+async def test_a_usable_cutoff_counts_before_the_one_a_worker_had() -> None:
+    store = _GivesAFieldTwice()
+    store.write({"a": CUTOFF + 5})
+    worker = cutoffs_of(store)
+    worker._cutoffs = {"a": CUTOFF}
+    await worker.refresh()
+    assert worker.refuses(_claims(CUTOFF + 4, "a"))
+
+
 @pytest.mark.asyncio
 async def test_each_change_of_the_cutoffs_in_force_is_told_once_it_applies(
     clock: ManualTime,
@@ -585,6 +630,19 @@ async def test_a_redis_that_lost_its_data_leaves_the_cutoffs_until_the_next_chan
     await worker.put("a", CUTOFF)
     assert worker.refuses(OLD)
     assert not worker.refuses(_claims(CUTOFF - 1, "b"))
+
+
+@pytest.mark.asyncio
+async def test_a_loss_counts_a_scope_with_a_later_cutoff_to_come_once() -> None:
+    store = CutoffHash()
+    worker = await _holding(store, {"a": CUTOFF})
+    store.write({"a": NOW + 61})
+    await worker.refresh()
+    store.fields.clear()
+    with capture_records() as logs:
+        await worker.refresh()
+    [error] = _lines(logs, "ERROR")
+    assert "keeps the 1 it read" in error
 
 
 @pytest.mark.asyncio
