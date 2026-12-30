@@ -268,6 +268,9 @@ no client gets that commit while the server can fetch a newer one:
   when that is longer. It does so whatever policy the client has, and with that
   setting at `0` as well. Once the branch is fetched, requests are answered at
   once again.
+- A branch that the server doesn't have at all when the fetch fails or takes longer
+  is a 503 with `Retry-After: 5`, never the policy of another branch. The scope's
+  clients are told to fetch the policy once the branch is there.
 - When the fetch fails or takes longer, or too many requests wait already
   ([`OPAL_SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT`](/getting-started/configuration#opal_scopes_policy_clone_wait_max_inflight)),
   the client gets the branch as the server has it, as before 0.10.2, and a WARNING
@@ -1349,9 +1352,22 @@ as for every client of a scope that a `PUT /scopes` has moved to another
 repository), and the client gets the full bundle. Otherwise it gets a 503 with
 Retry-After 5, and keeps the policy it has; a request that takes the fetch of
 an earlier ask on that worker, one that started before its commit was pushed,
-gets that 503 until the ask is older than the wait. With the wait off, such a
-request is served what the clone holds. The requests of a scope that was just
-[moved](#scope-moves) wait for a fetch too, whatever their `base_hash`.
+gets that 503 until the ask is older than the wait. Such a request waits for 10
+seconds when the setting is shorter. The requests of a scope that was just
+[created or moved](#scope-moves) wait for a fetch too, whatever their
+`base_hash`, and so do those of a scope whose branch the server's clone lacks. When
+no fetch brings the branch in time they get a 503 with Retry-After 5, and a 409 once
+a fetch has shown that the repository has no such branch.
+
+With the setting at `0` a client with no policy doesn't wait: the server asks for the
+fetch, at most once per 10 seconds for a branch, and serves what it has. A newer
+commit reaches the client with the notice that follows the fetch.
+
+A client asks for its policy a few times, and may then only wait for a notice. So a
+server that refused a scope its policy with such a 503 or 409 tells the scope's
+clients to fetch it as soon as it can serve it, also when it told them of the same
+commit before. When its leader stops in between, the next one doesn't know of the
+refusal, and the clients are told of the branch's next commit.
 
 ### Checking the repositories regularly {#remote-check}
 
@@ -1580,7 +1596,7 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS
   now waits up to `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS` (10 seconds)
   for this server's fetch of the scope's branch, and asks every server to
   fetch it; only a fetch that started after that ask counts. A server worker
-  asks at most once per scope, clone and branch per that time (a scope that a
+  asks at most once per clone and branch per that time (a scope that a
   `PUT /scopes` moves to another repository or branch asks again): a request
   within it of the worker's last ask takes that ask's fetch, so a commit
   pushed after that fetch started reaches such a client at the scope's next
@@ -1598,7 +1614,8 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS
   full bundle of the clone's older head, it now gets a 503 with Retry-After 5
   unless the fetch brings the commit, or a fetch shows that the branch does
   not hold it (then the full bundle, as before).
-  `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0` turns this off too.
+  Since 0.10.2 `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0` doesn't turn this
+  off.
 - A request for a missing scope's policy or data now counts
   `opal_server.scopes.missing_scope`, besides its WARNING (see
   [A missing scope](#a-missing-scope)). `OPAL_SCOPES_MISSING_SCOPE` is

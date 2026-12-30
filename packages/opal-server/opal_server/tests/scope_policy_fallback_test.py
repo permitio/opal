@@ -7,9 +7,10 @@ PR2-era regression lock).
 """
 
 import asyncio
+import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Never, cast
+from typing import Never, cast, override
 
 import httpx
 import pygit2
@@ -27,6 +28,7 @@ from opal_common.schemas.policy_source import (
     UserPassAuthData,
 )
 from opal_common.schemas.scopes import Scope
+from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import (
@@ -44,6 +46,7 @@ from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
 from opal_server.tests.scope_policy_clone_wait_test import until
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 type _Auth = NoAuthData | GitHubTokenAuthData | UserPassAuthData | SSHAuthData
 
@@ -122,6 +125,24 @@ def test_a_live_scope_whose_clone_fails_returns_retryable_503(
 
     assert resp.status_code == 503
     assert resp.headers["retry-after"] == "5"
+
+
+@pytest.mark.parametrize("fault", [RedisConnectionError("gone"), TimeoutError("slow")])
+def test_a_record_that_cannot_be_read_is_a_retryable_503(tmp_path: Path, fault: Exception) -> None:
+    """The client keeps what it has and asks again: no 500, and not the default bundle."""
+
+    class _Unreadable(FakeScopeRepository):
+        @override
+        async def get(self, scope_id: str) -> Scope:
+            raise fault
+
+    repo = _Unreadable([_scope("live", "https://git/live.git")])
+
+    resp = _client(repo, tmp_path).get("/scopes/live/policy")
+
+    assert resp.status_code == 503
+    assert resp.headers["retry-after"] == "5"
+    assert "live" in resp.json()["detail"]
 
 
 # --- F17/F7: _get_current_branch_head must distinguish a PERMANENT missing
@@ -463,13 +484,16 @@ async def test_a_finished_clone_lacking_the_branch_is_the_409(
 def test_route_answers_503_for_a_missing_branch_before_the_first_fetch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On a real clone, mid-clone is 503 Retry-After 30, and finished is the 409.
+    """On a real clone, mid-clone is 503 Retry-After 30, and the 409 comes after a fetch.
 
     End to end on a real clone whose origin lacks the scope's branch: as
     an earlier release left it mid-clone, the route answers 503 Retry-After
-    30; once it finished (its checkout written), the 409.
+    30; once it finished (its checkout written), 503 Retry-After 5, for the
+    branch may have been pushed since; and once a fetch from after that
+    request did not bring it, the 409.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0)
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     _local_origin(tmp_path / "origin", ["aaa"])
     live = _scope("live", str(tmp_path / "origin"), branch="main")
@@ -482,10 +506,16 @@ def test_route_answers_503_for_a_missing_branch_before_the_first_fetch(
     mid_clone = client.get("/scopes/live/policy")
     (git_dir / "index").write_bytes(b"")
     landed = client.get("/scopes/live/policy")
+    git_fetcher._write_fetch_marks(
+        git_dir / git_fetcher._FETCH_MARKS_DIR, [git_fetcher._FETCH_MARK_ALL], time.time()
+    )
+    fetched = client.get("/scopes/live/policy")
 
     assert mid_clone.status_code == 503, mid_clone.text
     assert mid_clone.headers["retry-after"] == "30"
-    assert landed.status_code == 409, landed.text
+    assert landed.status_code == 503, landed.text
+    assert landed.headers["retry-after"] == "5"
+    assert fetched.status_code == 409, fetched.text
 
 
 @pytest.mark.asyncio

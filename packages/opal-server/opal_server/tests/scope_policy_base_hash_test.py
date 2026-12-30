@@ -45,7 +45,7 @@ from opal_server.tests.scope_policy_fresh_fetch_test import (
     _age_claims,
     _Bed,
     _bed,
-    _claimed_scopes,
+    _claimed_branches,
     _cloned_an_hour_ago,
     _get,
     _get_held,
@@ -250,6 +250,7 @@ def _clone_head(bed: _Bed) -> str:
         repo.free()
 
 
+@pytest.mark.parametrize("wait", [0.0, 0.3])
 @pytest.mark.asyncio
 async def test_a_base_hash_ahead_of_the_clone_never_gets_an_older_bundle(
     tmp_path: Path,
@@ -257,28 +258,37 @@ async def test_a_base_hash_ahead_of_the_clone_never_gets_an_older_bundle(
     make_origin: Callable[[Path], GitOrigin],
     emitted: Emitted,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    wait: float,
 ) -> None:
     """A client ahead of this server's clone, which no fetch brings up, keeps its commit.
 
     The clone is at H1 and the origin at H2, a child of H1; the client
     holds H2, from a server whose clone was fetched later. No fetch on this
-    server brings H2 within the wait: the client keeps H2.
+    server brings H2 within the wait: the client keeps H2. The wait is 10
+    seconds with a shorter setting too, and with one of 0: that one is for
+    clients that can be served the older policy.
 
     Mutation: building the bundle without waiting serves the full bundle of
     H1, and the client goes back to it.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", wait)
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     new = origin.commit("master")
 
-    r = await _get(bed, base_hash=new)
+    r, held = await _get_held(bed, base_hash=new)
 
+    assert held == pytest.approx(10.0)
     if r.status_code == 200:
         assert r.json()["hash"] not in _history(origin, new)
     assert r.status_code == 503, r.text
     assert r.headers["Retry-After"] == "5"
     assert _published(bed) == [_SYNC]
     assert _outcomes(emitted) == ["timeout"]
+    # The leader tells the scope's clients once a fetch from after this request worked.
+    await until(lambda: bed.leader.refused)
+    named = [(note["scope_ids"], note["ahead"]) for note in bed.leader.refused]
+    assert named == [(["live"], True)]
 
 
 def _assert_empty_diff_at(r: httpx.Response, commit: str) -> None:
@@ -524,27 +534,28 @@ async def test_a_base_hash_the_clone_has_reached_is_answered_at_once(
 
 
 @pytest.mark.asyncio
-async def test_with_the_wait_off_a_base_hash_ahead_is_served_the_clone(
+async def test_with_the_wait_off_a_base_hash_ahead_is_served_what_the_fetch_brings(
     tmp_path: Path,
     git_http: GitHttpServer,
     make_origin: Callable[[Path], GitOrigin],
     emitted: Emitted,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0 turns the wait off for such a request too.
+    """OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0 does not turn this wait off.
 
-    OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0 turns the wait off for
-    such a request too: it is served what the clone holds, as before.
+    Mutation: serving the clone at once, as a client with no policy is served
+    then, sends the client back to the clone's older head.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0)
-    bed, origin, old = await _bed(tmp_path, git_http, make_origin)
+    bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     new = origin.commit("master")
+    bed.leader.on_publish = bed.sync_after(0.0)
 
     r = await _get(bed, base_hash=new)
 
-    _assert_full_at(r, old)
-    assert bed.leader.published == []
-    assert _outcomes(emitted) == []
+    _assert_empty_diff_at(r, new)
+    assert _published(bed) == [_SYNC]
+    assert _outcomes(emitted) == ["fetched"]
 
 
 # --- how the wait ends for a client ahead of the clone --------------------------
@@ -573,7 +584,8 @@ async def test_a_base_hash_ahead_of_the_clone_shed_by_the_wait_is_a_503_at_once(
     """With no wait slot free or too many publishes pending, the request does not wait.
 
     That is no slot of SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT free, or too
-    many sync requests still being published. Nothing is published for it.
+    many sync requests still being published. With no slot free it still asks
+    for the fetch that its client's next request is served by.
 
     Mutation: serving it what the clone holds, as such a request with no
     policy is served, sends the client back to the clone's older head.
@@ -584,13 +596,12 @@ async def test_a_base_hash_ahead_of_the_clone_shed_by_the_wait_is_a_503_at_once(
         monkeypatch.setattr(scopes_api, "_BRANCH_REFRESH_PUBLISHES_MAX", 0)
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     new = origin.commit("master")
-    bed.leader.on_publish = bed.sync_after(0.0)
 
     r, held = await _get_held(bed, base_hash=new)
 
     assert held == 0
     _assert_told_to_retry(r)
-    assert bed.leader.published == []
+    assert _published(bed) == ([_SYNC] if full == "slots" else [])
     assert _outcomes(emitted) == ["shed"]
 
 
@@ -661,7 +672,7 @@ async def test_a_base_hash_ahead_of_the_clone_is_a_503_when_the_sync_is_not_publ
 
     _assert_told_to_retry(r)
     assert _outcomes(emitted) == ["published_failed"]
-    assert _claimed_scopes() == []
+    assert _claimed_branches() == []
 
     bed.leader.fail = False
     bed.leader.on_publish = bed.sync_after(0.0)
@@ -758,6 +769,7 @@ async def test_a_client_ahead_of_the_clone_that_hangs_up_gets_no_bundle(
     assert _outcomes(emitted) == ["disconnected"]
     assert built == []
     assert events == []
+    assert bed.leader.refused == []
 
 
 @pytest.mark.asyncio

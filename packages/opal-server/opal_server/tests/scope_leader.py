@@ -168,6 +168,16 @@ class Leader:
         finally:
             self.service.remote_check = None
 
+    async def hears_of_refusals(self, note: dict[str, Any]) -> None:
+        """A worker's note of the scopes it refused their policy."""
+        await self.task._on_refused(None, note)
+
+    @contextlib.asynccontextmanager
+    async def telling_refused_scopes(self) -> AsyncGenerator[None]:
+        """The leader's tasks for what is owed and for refused scopes run within the block."""
+        async with self.trying_again(), _running(self.service.tell_refused_scopes()):
+            yield
+
     async def between_tries(self) -> None:
         """Wait until no try of an owed fetch runs: what comes next is a matter of time."""
         await until(

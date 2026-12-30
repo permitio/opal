@@ -64,6 +64,10 @@ class _Recorder(NothingOwed):
     async def fetch_owed_clones(self) -> None:
         self._events.append("fetch_owed")
 
+    @override
+    async def tell_refused_scopes(self) -> None:
+        self._events.append("tell_refused")
+
     async def handle(self, *_args: object, **_kwargs: object) -> None:  # the purge subscriber
         return None
 
@@ -121,7 +125,7 @@ def _task(
     t._tasks = []
     t._webhook_tasks = []
     t._should_stop = None
-    t._purger_sub_id = None
+    t._leader_sub_id = None
     t._passes = _SyncPassQueue(t._run_pass)
     t._orphans = cast(OrphanCloneSweeper, _IdleSweep())
     return t
@@ -447,11 +451,14 @@ async def test_stop_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
     t = _task(_Service(), purger=_Purger(), endpoint=endpoint)
 
     await t.start()
-    sub_id = t._purger_sub_id
+    sub_id = t._leader_sub_id
     await t.stop()
     await t.stop()  # must not raise, must not unsubscribe twice
 
-    assert endpoint.notifier.unsubs == [(sub_id, [opal_server_config.SCOPES_PURGE_CHANNEL])]
+    own_topics = [opal_server_config.SCOPES_PURGE_CHANNEL, opal_server_config.SCOPES_REFUSED_TOPIC]
+    subscribed = [(sub, topic) for sub, topics, _ in endpoint.notifier.subs for topic in topics]
+    assert subscribed == [(sub_id, topic) for topic in own_topics]
+    assert endpoint.notifier.unsubs == [(sub_id, own_topics)]
     # Only the purger is drained here, on every stop(). The DELETE floor's
     # drain is deliberately NOT the watcher's job — the floor's tasks live on
     # the ScopesService init_scope_router received, and the watcher exists only
@@ -467,7 +474,8 @@ async def test_start_tries_the_owed_scopes_and_clones_again(
 ) -> None:
     """Without it a scope whose notice did not go out is told only by the next pass.
 
-    So is one whose refresh could not fetch.
+    So is one whose refresh could not fetch, and one that was refused its policy is
+    told by none.
     """
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", 0)
@@ -477,7 +485,7 @@ async def test_start_tries_the_owed_scopes_and_clones_again(
     await t.start()
     await asyncio.wait_for(asyncio.gather(*t._tasks), timeout=30)
 
-    assert sorted(events) == ["fetch_owed", "sync", "tell_owed"]
+    assert sorted(events) == ["fetch_owed", "sync", "tell_owed", "tell_refused"]
 
 
 @pytest.mark.usefixtures("_noop_base_start")

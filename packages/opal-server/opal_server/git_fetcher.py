@@ -4193,6 +4193,27 @@ def fetch_mark_after(repo_path: Path, branch: str, t: float) -> bool | None:
     return None
 
 
+def clone_has_branch(repo_path: Path, branch: str, remote: str = "origin") -> bool:
+    """Return whether the clone at ``repo_path`` has the remote-tracking ref of ``branch``.
+
+    One ref lookup, on a fresh handle, for the reason _get_current_branch_head
+    gives. False when there is no clone (yet) and for a name that cannot be a
+    branch. False too for a clone that may hold what another scope's
+    credentials fetched (_served_clone_problem), which the next sync clones
+    again.
+    """
+    if _served_clone_problem(repo_path) is not None:
+        return False
+    try:
+        repo = Repository(str(repo_path))
+    except pygit2.GitError:
+        return False
+    try:
+        return RepoInterface.has_remote_branch(repo, branch, remote)
+    finally:
+        repo.free()
+
+
 # A branch's fetch mark name, as _fetch_mark_name and _fetch_failed_mark_name
 # write it: the branch's hash in group 1.
 _FETCH_MARK_NAME_RE = re.compile(r"\A([0-9a-f]{32})(?:\.failed)?\Z")
@@ -6086,7 +6107,14 @@ class GitPolicyFetcher(PolicyFetcher):
         # operation the skip exists to avoid; and a skipped source must
         # consume no git-executor slot, so it can never be refused by (or
         # contribute to) the SCOPES_GIT_MAX_ZOMBIES cap.
-        if honor_backoff and await self._skipped_in_backoff():
+        #
+        # Not for a sync a policy request waits for while another sync has the
+        # clone: that one may not honour the backoff (a refresh, a PUT), and its
+        # fetch may be about to end it. Skipped now, this sync would write the
+        # FAILED mark, and the request would give up on a fetch that works.
+        lock = GitPolicyFetcher.repo_locks.get(self._source_id)
+        waits_for_another = fresh_within is not None and lock is not None and _lock_is_busy(lock)
+        if honor_backoff and not waits_for_another and await self._skipped_in_backoff():
             return False
         # Into the clone's batch before waiting for its lock: a fetch that
         # starts meanwhile, this sync's own or another's, asks for it.
@@ -8584,27 +8612,12 @@ class GitPolicyFetcher(PolicyFetcher):
     def has_branch_ref(self) -> bool:
         """Return whether the clone has the scope's remote-tracking ref.
 
-        Whether the clone has the scope's remote-tracking ref: one ref
-        lookup, which is what a held bundle request polls before building a
-        bundle. False when there is no clone (yet) either; make_bundle is what
-        tells the reasons apart. Only for a branch that can be a ref
-        (branch_can_be_a_ref): the lookup raises InvalidSpecError otherwise.
-
-        A fresh handle, for the reason _get_current_branch_head gives.
-        False for a clone that may hold what another scope's credentials
-        fetched too (clone_id_problem), which the next sync clones
-        again.
+        Whether the clone has the scope's remote-tracking ref
+        (clone_has_branch), which is what a held bundle request polls before
+        building a bundle. make_bundle is what tells the reasons apart when it
+        does not.
         """
-        if _served_clone_problem(self._repo_path) is not None:
-            return False
-        try:
-            repo = Repository(str(self._repo_path))
-        except pygit2.GitError:
-            return False
-        try:
-            return RepoInterface.has_remote_branch(repo, self._source.branch, self._remote)
-        finally:
-            repo.free()
+        return clone_has_branch(self._repo_path, self._source.branch, self._remote)
 
     def branch_behind(self, base_hash: str | None) -> bool:
         """Return whether the clone's head of the scope's branch has not reached ``base_hash``.

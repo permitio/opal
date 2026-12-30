@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, NamedTuple, cast, override
 
 import git
 from ddtrace.trace import tracer
+from opal_common.async_utils import run_sync
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
@@ -32,6 +33,7 @@ from opal_server.git_fetcher import (
     HostReserveSemaphore,
     PolicyFetcherCallbacks,
     emit_sources_in_backoff,
+    fetch_mark_after,
     git_op_in_flight,
     remove_clone_dir_exclusive,
     share_host,
@@ -50,6 +52,7 @@ from opal_server.scopes.purge import (
     find_scope_sharing_source,
 )
 from opal_server.scopes.readiness import required_clones, warn_unmatched_required_repos
+from opal_server.scopes.refused import RefusedScopes, can_be_served
 from opal_server.scopes.scope_repository import (
     Scope,
     ScopeNotFoundError,
@@ -93,8 +96,8 @@ if TYPE_CHECKING:
 # fetch to have them told next to it (_owe_scopes_behind).
 _SCOPES_IN_FLIGHT_PER_CLONE = 8
 
-# How many scopes a comparison puts on the owed list before the event loop gets
-# a turn: one branch can have very many.
+# How many scopes are put on the owed list before the event loop gets a turn: one
+# branch can have very many.
 _OWED_AT_ONCE = 1000
 
 
@@ -335,6 +338,7 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         notify_all: bool = False,
         recent: _RecentNotifications | None = None,
         announce: Callable[[Mapping[str, str]], Awaitable[None]] | None = None,
+        told_everything: Callable[[float], None] | None = None,
     ) -> None:
         self._recent = _RecentNotifications() if recent is None else recent
         self._scope_repo_dir = GitPolicyFetcher.repo_clone_path(base_dir, source)
@@ -350,6 +354,9 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         self._notify_all = notify_all
         # Given the branches a fetch moved, before the scope's clients are told.
         self._announce = announce
+        # Called once the clients were told to fetch every directory, with the time
+        # at which that notice was begun (epoch seconds).
+        self._told_everything = told_everything
         # Set once on_update has told the scope's clients of the head, or
         # found nothing to tell them. It raises when it could do neither.
         self.told = False
@@ -373,6 +380,7 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
             NoticeNotSentError: The clients were not told, or not all of them.
         """
         self.told = False
+        began = time.time()
         if old_head == head and not self._notify_all:
             logger.debug("scope '{}': No new commits, HEAD is at '{}'", self._scope_id, head)
             self.told = True
@@ -398,6 +406,8 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
             self._recent.keep(change, built)
         if built.notification is not None:
             await self.trigger_notification(built.notification, reused=reused)
+            if change.old_head is None and self._told_everything is not None:
+                self._told_everything(began)
         self.told = True
 
     async def _build_on_a_thread(self, change: _Change) -> PolicyUpdateMessageNotification | None:
@@ -725,6 +735,9 @@ class ScopesService:
         self.fetches = OwedFetches()
         # The leader's check of the repositories' branch lists; None while it is off.
         self.remote_check: RemoteCheck | None = None
+        # The scopes whose clients were refused their policy, which
+        # tell_refused_scopes has told once it can be served.
+        self.refused = RefusedScopes()
         self._known_commits = _KnownCommits()
         # (source id, NoticeNotSentError.reason) of what kept notices from
         # going out and was logged, until no scope is owed one.
@@ -745,6 +758,7 @@ class ScopesService:
         """
         self._told.pop(scope_id, None)
         self.branches.forget(scope_id)
+        self.refused.forget(scope_id)
 
     async def _note_changed_filters(self, scope_id: str, told_as: _ToldAs) -> _ToldAs:
         """Store that the scope's filters changed, when its clients were last told of other ones.
@@ -888,6 +902,7 @@ class ScopesService:
                     announce=partial(
                         self._announce, scope, source_id, tries_again=bool(also_branches)
                     ),
+                    told_everything=partial(self.refused.told, scope.scope_id),
                 )
 
             fetcher = GitPolicyFetcher(
@@ -966,7 +981,8 @@ class ScopesService:
         """Do what a sync's fetch means for more than the sync's own scope.
 
         One that worked has the other scopes on its branches told, and settles what was owed for
-        them. One that did not, or that did not bring the commit it was for, is tried again.
+        them, and those looked at that were refused their policy. One that did not, or that did
+        not bring the commit it was for, is tried again.
         """
         host = source_host(source.url) or source_id
         if fetcher.fetched != frozenset():
@@ -974,6 +990,7 @@ class ScopesService:
             refreshed = self.fetches.brought(source_id, host, asked)
             await self._stop_looking(source_id)
             await self._tell_after_fetch(source_id, source.url, asked, refreshed)
+            self.refused.fetched(source_id, asked)
         if fetcher.trouble is TroubleKind.NO_ACCESS:
             self.fetches.drop(source_id)
         elif fetcher.trouble is not None and GitPolicyFetcher.current_pass_started() is None:
@@ -1563,6 +1580,7 @@ class ScopesService:
             await self.sync_scope(scope_id=scope_id)
         except ScopeNotFoundError:
             self.owed.drop(scope_id)
+            self.forget_scope(scope_id)
             return False
         except Exception as e:  # noqa: BLE001  # logged, and the scope stays on the list
             logger.warning(
@@ -1571,6 +1589,76 @@ class ScopesService:
                 err=describe_error(e),
             )
         return self.owed.tried(scope_id, source_id)
+
+    async def tell_refused_scopes(self) -> None:
+        """Have the scopes told that were refused their policy, once it can be served.
+
+        Until cancelled. The leader runs it next to its sync passes. It looks at a branch when a
+        worker's note names it, and after each fetch of it that worked.
+        """
+        while True:
+            source_id, branch = await self.refused.next_branch()
+            try:
+                await self._look_at_refused(source_id, branch)
+            except Exception as e:  # noqa: BLE001  # logged; the branch is looked at again later
+                logger.warning(
+                    "Could not find out whether clone {source_id} can serve branch {branch} to "
+                    "the scopes it was refused to, looking again after its next fetch or "
+                    "refusal: {err}",
+                    source_id=source_id,
+                    branch=branch,
+                    err=describe_error(e),
+                )
+
+    async def _look_at_refused(self, source_id: str, branch: str) -> None:
+        """Have the refused scopes on a branch told that can be served now, or the branch fetched.
+
+        They go on the owed list, for a notice of every directory. The commit may be one they
+        were told of before, and their clients have no policy.
+        """
+        clone = confined_clone_path(self._base_dir, source_id)
+        if clone is None:
+            self.refused.drop(source_id, branch)
+            return
+        met = {
+            since
+            for since in self.refused.needs(source_id, branch)
+            if await can_be_served(Path(clone), branch, fetched_since=since)
+        }
+        on_branch = self.branches.on(source_id).get(branch, ())
+        scope_ids = self.refused.take(source_id, branch, met=met, on_branch=on_branch)
+        if scope_ids:
+            logger.info(
+                "Clone {source_id} can serve branch {branch} now: telling the clients of {count} "
+                "scope(s) that were refused it to fetch their policy",
+                source_id=source_id,
+                branch=branch,
+                count=len(scope_ids),
+            )
+        for lot in itertools.batched(scope_ids, _OWED_AT_ONCE, strict=False):
+            for scope_id in lot:
+                self._record_told(scope_id, None)
+                self.owed.owe(scope_id, source_id, rank=self.branches.rank(scope_id))
+            await asyncio.sleep(0)
+        since = self.refused.waits_since(source_id, branch)
+        if since is None:
+            return
+        if await run_sync(fetch_mark_after, Path(clone), branch, since) is None:
+            await self._need_fetch(source_id, branch)
+
+    async def _need_fetch(self, source_id: str, branch: str) -> None:
+        """Have a branch fetched that was refused to a scope, with no fetch of it since.
+
+        One that failed since is on the ``fetches`` list, or in its source's backoff.
+        """
+        scope = await self._stored_scope_on(
+            source_id, [branch], or_else=self.refused.named_on(source_id, branch)
+        )
+        if scope is None:
+            self.refused.drop(source_id, branch)
+        elif GitPolicyFetcher.can_be_fetched(branch):
+            host = source_host(scope.policy.url) or source_id
+            self.fetches.need(source_id, host, branch)
 
     def _freezes_notices(self) -> bool:
         """Whether a backbone gap would freeze a notice to clients published now."""
@@ -1847,7 +1935,8 @@ class ScopesService:
     def _forget_unstored_scopes(self) -> None:
         """Drop what this process keeps of every scope that is not stored any more.
 
-        Drop the _told record of a deleted scope, and the
+        Drop the _told record of a deleted scope and what the ``refused`` list
+        keeps of it, and the
         GitPolicyFetcher.scope_branches and told_heads entries of a scope
         that is not stored on that source: a deleted scope, and a repointed
         scope under its old clone.
@@ -1860,6 +1949,9 @@ class ScopesService:
         """
         for scope_id in [s for s in self._told if self.branches.source_of(s) is None]:
             del self._told[scope_id]
+        for scope_id in self.refused.scope_ids():
+            if self.branches.source_of(scope_id) is None:
+                self.refused.forget(scope_id)
         for kept in (GitPolicyFetcher.scope_branches, GitPolicyFetcher.told_heads):
             for src_id, by_scope in list(kept.items()):
                 for scope_id in [s for s in by_scope if self.branches.source_of(s) != src_id]:

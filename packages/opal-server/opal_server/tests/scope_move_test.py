@@ -144,11 +144,28 @@ async def _left_its_own_branch(server: _Server, origin: GitOrigin) -> _Heads:
     }
     repo.free()
     assert held == {"own": old, "shared": shared}
+    return _Heads(old, shared, new, _fetched_an_hour_ago(clone))
+
+
+def _fetched_an_hour_ago(clone: Path) -> Path:
+    """Date the fetches of a clone an hour back, and return the directory of its marks."""
     marks = clone / ".git" / git_fetcher._FETCH_MARKS_DIR
     for mark in marks.iterdir():
         dated = mark.stat().st_mtime - 3600
         os.utime(mark, (dated, dated))
-    return _Heads(old, shared, new, marks)
+    return marks
+
+
+async def _put_on_a_new_branch(server: _Server, origin: GitOrigin) -> str:
+    """Move the scope to a branch pushed after this server's last fetch, and return its old head."""
+    origin.branch("shared")
+    shared = origin.commit("shared", {"shared.rego": "package shared\n"})
+    await _put(server, _scope(origin.url, "shared"))
+    await server.deliver()
+    _fetched_an_hour_ago(_clone(_scope(origin.url, "shared")))
+    origin.branch("new")
+    await _put(server, _scope(origin.url, "new"))
+    return shared
 
 
 def _failed_at(heads: _Heads, when: float) -> None:
@@ -236,15 +253,27 @@ async def test_a_scope_back_on_its_own_branch_is_served_the_branch_as_it_is_now(
 async def test_once_the_branch_is_fetched_the_clients_are_answered_at_once(
     server: _Server, git_origin: GitOrigin
 ) -> None:
-    """The time of the move stays stored. Fails when it alone makes a request ask and wait."""
+    """The time of the move stays stored. Fails when it alone makes a request ask and wait.
+
+    A client with no policy still asks for a fetch, as one of any other scope, and does not
+    wait for it with the setting at 0.
+    """
     heads = await _left_its_own_branch(server, git_origin)
     await _put(server, _scope(git_origin.url, "own"))
     await server.deliver()
 
-    for base in (None, heads.shared, heads.new):
+    for base in (heads.shared, heads.new):
         assert (await server.policy(base)).json()["hash"] == heads.new
-
     assert server.asks() == []
+
+    server.asked.on_ask = None
+    with idle_clock.driving():
+        asked_at = idle_clock.now
+        response = await server.policy()
+        held = idle_clock.now - asked_at
+    assert response.json()["hash"] == heads.new
+    assert held == 0
+    assert len(server.asks()) == 1
 
 
 @pytest.mark.parametrize(("before_the_move", "asks"), [(59, 0), (60, 1)])
@@ -559,13 +588,68 @@ async def test_a_fetch_that_does_not_end_is_waited_for_ten_seconds_or_as_long_as
     assert len(starting_with(logs.emitted, about)) == 1
 
 
+@pytest.mark.parametrize("setting", [0.0, 3.0])
+@pytest.mark.parametrize("has_policy", [False, True])
+@pytest.mark.asyncio
+async def test_a_scope_put_on_a_branch_the_clone_lacks_is_held_for_its_fetch(
+    server: _Server,
+    git_origin: GitOrigin,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: float,
+    *,
+    has_policy: bool,
+) -> None:
+    """By a server that did not hear of the PUT, and whatever the setting.
+
+    Without the change the first answer of a new environment is a 409, or a 503 once a short
+    setting has run out.
+    """
+    held = await _put_on_a_new_branch(server, git_origin)
+    new = git_origin.commit("new", {"own.rego": "package new\n"})
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", setting)
+
+    response = await server.policy(held if has_policy else None)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["hash"] == new
+    assert [data["fresh_within"] for data in server.asks()] == [10.0]
+
+
+@pytest.mark.parametrize(("setting", "held"), [(0.0, 10.0), (3.0, 10.0), (20.0, 20.0)])
+@pytest.mark.asyncio
+async def test_a_scope_whose_new_branch_does_not_come_in_time_is_refused_for_now(
+    server: _Server,
+    git_origin: GitOrigin,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: float,
+    held: float,
+) -> None:
+    """A 503 that names no other branch's policy; no warning, for nothing older was served."""
+    await _put_on_a_new_branch(server, git_origin)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", setting)
+    server.asked.on_ask = None
+
+    with capture_records() as logs, idle_clock.driving():
+        started = idle_clock.now
+        response = await server.policy()
+        waited = idle_clock.now - started
+
+    assert waited == pytest.approx(held)
+    assert (response.status_code, response.headers.get("retry-after")) == (503, "5")
+    assert starting_with(logs.emitted, _WARNING) == []
+
+
 @pytest.mark.asyncio
 async def test_a_request_that_may_not_wait_is_served_from_the_clone(
     server: _Server, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No slot is free for it. Fails when that is a 503: the client would be left with nothing."""
+    """No slot is free for it. Fails when that is a 503: the client would be left with nothing.
+
+    It asks for the fetch all the same, whose notice then brings the client the new commit.
+    """
     heads = await _left_its_own_branch(server, git_origin)
     await _put(server, _scope(git_origin.url, "own"))
+    server.asked.on_ask = None
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 1)
     monkeypatch.setattr(scopes_api, "_clone_wait_inflight", 1)
 
@@ -574,6 +658,7 @@ async def test_a_request_that_may_not_wait_is_served_from_the_clone(
 
     assert response.status_code == 200, response.text
     assert response.json()["hash"] == heads.old
+    assert len(server.asks()) == 1
     [warned] = starting_with(logs.emitted, _WARNING)
     assert "(shed)" in warned["message"]
 

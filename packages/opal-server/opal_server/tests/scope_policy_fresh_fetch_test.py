@@ -9,12 +9,12 @@ other scopes. A client starting from nothing would get that server's old
 head. Now such a request asks every server for a forced sync of the
 scope (the message a refresh sends), and waits up to
 OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS for this server's fetch,
-read from the clone's fetch marks. A worker asks at most once per scope,
-clone and branch per wait: the requests within the wait of its sync
-request take that sync's fetch, even one that has ended, unless the
-scope has been moved to another clone or branch since. A fetch that
-fails or runs past the wait serves what the clone holds; a branch the
-clone does not have then is a 503, and one the remote does not have
+read from the clone's fetch marks. A worker asks at most once per clone
+and branch per wait: the requests within the wait of its sync request,
+for whichever scope on the branch, take that sync's fetch, even one that
+has ended. With a wait of 0 a request asks and does not wait. A fetch
+that fails or runs past the wait serves what the clone holds; a branch
+the clone does not have then is a 503, and one the remote does not have
 after a fetch that succeeded the 409.
 
 Real clones of a local origin served over HTTP (conftest's git_http);
@@ -46,7 +46,7 @@ from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records, starting_with
-from opal_common.tests.loop_clock import LoopClock
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import git_fetcher
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import GitCliError
@@ -62,6 +62,7 @@ from opal_server.tests.git_host_share_test import _hang, _Release
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import ScopeStore as _Scopes
 from opal_server.tests.scope_policy_clone_wait_test import idle_clock, until
+from starlette.requests import Request
 
 if TYPE_CHECKING:
     from loguru import Record
@@ -104,6 +105,8 @@ class _Leader:
 
     def __init__(self) -> None:
         self.published: list[dict[str, Any]] = []
+        # The notes of refused scopes (scopes/refused.py).
+        self.refused: list[dict[str, Any]] = []
         self.on_publish: _OnPublish | None = None
         self.fail = False
         # A publish ends once this is set.
@@ -116,6 +119,9 @@ class _Leader:
         if self.fail:
             msg = "broadcaster down"
             raise ConnectionError(msg)
+        if topics == opal_server_config.SCOPES_REFUSED_TOPIC:
+            assert data is not None, "a note published without its data"
+            self.refused.append(data)
         if topics == opal_server_config.POLICY_REPO_WEBHOOK_TOPIC:
             assert data is not None, "a sync request published without its data"
             self.published.append(data)
@@ -201,6 +207,7 @@ def _state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(scopes_api, "_branch_refresh_requested", OrderedDict())
     monkeypatch.setattr(scopes_api, "_fresh_fetch_claims", OrderedDict())
     monkeypatch.setattr(scopes_api, "_ahead_first_held", OrderedDict())
+    monkeypatch.setattr(scopes_api, "_branch_first_missed", OrderedDict())
     monkeypatch.setattr(scopes_api, "_branch_refresh_publishes", set())
     monkeypatch.setattr(scopes_api, "_branch_refresh_failed_claims", OrderedDict())
     monkeypatch.setattr(git_fetcher, "_repacks_due", {})
@@ -326,9 +333,15 @@ def _age_claims(seconds: float) -> None:
         claims[key] -= seconds
 
 
-def _claimed_scopes() -> list[str]:
-    """The scopes this worker holds fresh-fetch claims for, oldest first."""
-    return [scope_id for scope_id, _, _ in scopes_api._fresh_fetch_claims]
+def _date_claims_now() -> None:
+    """Date this worker's fresh-fetch claims now, by the clock of _get_held as well."""
+    now = max(idle_clock.now, asyncio.get_running_loop().time())
+    scopes_api._fresh_fetch_claims.update(dict.fromkeys(scopes_api._fresh_fetch_claims, now))
+
+
+def _claimed_branches() -> list[str]:
+    """The branches this worker holds fresh-fetch claims for, oldest first."""
+    return [branch for _, branch in scopes_api._fresh_fetch_claims]
 
 
 # --- the wait -----------------------------------------------------------------
@@ -974,13 +987,13 @@ async def test_a_publish_slower_than_the_wait_gives_its_claim_back_when_it_fails
     bed.leader.fail = True
 
     r, _ = await _get_held(bed)
-    assert _claimed_scopes() == ["live"]
+    assert _claimed_branches() == ["master"]
     bed.leader.reachable.set()
     await until(lambda: not scopes_api._branch_refresh_publishes)
 
     assert r.status_code == 200, r.text
     assert _outcomes(emitted) == ["timeout"]
-    assert _claimed_scopes() == []
+    assert _claimed_branches() == []
 
 
 @pytest.mark.asyncio
@@ -1181,29 +1194,56 @@ async def test_a_missing_branch_shed_at_the_cap_is_409_at_once(
     emitted: Emitted,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With no slot free and a recent successful fetch, the 409 at once.
+    """With no slot free, after a fetch that showed the branch missing, the 409 at once.
 
-    The fetch of the branch succeeded within the wait before the request.
-    Served without waiting and with nothing published, though the request
-    that held the slot is answered before this one's bundle is built: the
-    branch wait of SCOPES_POLICY_BRANCH_REFRESH_INTERVAL does not hold it
-    for the whole clone wait.
+    An earlier request missed the branch, and the fetch it asked for worked
+    and did not bring it. Served without waiting and with nothing published,
+    though the request that held the slot is answered before this one's
+    bundle is built: the branch wait of SCOPES_POLICY_BRANCH_REFRESH_INTERVAL
+    does not hold it for the whole clone wait.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 2.0)
-    _shed_at_the_cap(monkeypatch)
     bed, _, _ = await _bed(tmp_path, git_http, make_origin, branch="nope")
     bed.leader.on_publish = bed.sync_after(0.0)
-    git_fetcher._write_fetch_marks(
-        bed.clone / ".git" / "opal-fetched",
-        [git_fetcher._fetch_mark_name("nope")],
-        time.time() - 1,
-    )
+    assert (await _get(bed)).status_code == 409
+    _shed_at_the_cap(monkeypatch)
+    _date_claims_now()
 
     r, held = await _get_held(bed)
 
     assert r.status_code == 409, r.text
     assert held == 0
-    assert bed.leader.published == []
+    assert _published(bed) == [_SYNC]
+    assert _outcomes(emitted) == ["fetched", "shed"]
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_from_before_a_shed_request_does_not_show_its_branch_missing(
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: Emitted,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The branch may have been pushed since that fetch started: 503, and a fetch is asked for.
+
+    Mutation: taking any fetch within the wait before the request for one
+    that showed the branch missing tells the client of a branch that was
+    pushed a moment ago that it does not exist.
+    """
+    _shed_at_the_cap(monkeypatch)
+    bed, _, _ = await _bed(tmp_path, git_http, make_origin, branch="later")
+    git_fetcher._write_fetch_marks(
+        bed.clone / ".git" / "opal-fetched",
+        [git_fetcher._fetch_mark_name("later")],
+        time.time() - 1,
+    )
+
+    r, held = await _get_held(bed)
+
+    assert (r.status_code, r.headers.get("retry-after")) == (503, "5"), r.text
+    assert held == 0
+    assert _published(bed) == [_SYNC]
     assert _outcomes(emitted) == ["shed"]
 
 
@@ -1219,7 +1259,10 @@ async def test_a_branch_shed_at_the_cap_while_its_fetch_hangs_is_503_at_once(
 
     The fetch hangs: nothing marks it. A request shed at the cap cannot tell
     that the branch is missing, so it gets 503 Retry-After 5 at once, not the
-    409 that tells a client its branch is not pushed.
+    409 that tells a client its branch is not pushed. It asks for the fetch
+    all the same: only waiting for one takes a slot.
+
+    Mutation: asking only with a slot free leaves the branch to the next pass.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 2.0)
     _shed_at_the_cap(monkeypatch)
@@ -1231,8 +1274,92 @@ async def test_a_branch_shed_at_the_cap_while_its_fetch_hangs_is_503_at_once(
     answer = f"{r.status_code} Retry-After {r.headers.get('retry-after')} after {held:.2f}s"
     assert (r.status_code, r.headers.get("retry-after")) == (503, "5"), answer
     assert held == 0, answer
-    assert bed.leader.published == []
+    assert _published(bed) == [_SYNC]
     assert _outcomes(emitted) == ["shed"]
+
+
+@pytest.mark.asyncio
+async def test_a_client_with_a_policy_is_held_for_a_branch_the_clone_lacks(
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: Emitted,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its scope moved, and this server did not hear of it: it gets the new branch's policy.
+
+    Mutation: asking only for a client with no policy answers this one 409.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", 0.0)
+    bed, origin, old = await _bed(tmp_path, git_http, make_origin, branch="later")
+    origin.branch("later")
+    pushed = origin.commit("later")
+    bed.leader.on_publish = bed.sync_after(0.0)
+
+    r = await _get(bed, base_hash=old)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["hash"] == pushed
+    assert _published(bed) == [_SYNC]
+    assert _outcomes(emitted) == ["fetched"]
+    assert bed.leader.refused == []
+
+
+@pytest.mark.parametrize("pushed", [True, False], ids=["503", "409"])
+@pytest.mark.asyncio
+async def test_a_scope_refused_for_its_branch_is_named_to_the_leader(
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    pushed: bool,
+) -> None:
+    """Its client may not ask again. After a 409 too: the branch may be pushed later.
+
+    Mutation: without the note nobody tells a client that gave up once the branch is here.
+    """
+    bed, origin, _ = await _bed(tmp_path, git_http, make_origin, branch="later")
+    if pushed:
+        origin.branch("later")
+        monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0)
+    else:
+        bed.leader.on_publish = bed.sync_after(0.0)
+    before = time.time()
+
+    r = await _get(bed)
+
+    assert r.status_code == (503 if pushed else 409), r.text
+    await until(lambda: bed.leader.refused)
+    [note] = bed.leader.refused
+    assert note["source_id"] == GitPolicyFetcher.source_id(bed.scope.policy)
+    assert (note["branch"], note["scope_ids"], note["ahead"]) == ("later", ["live"], False)
+    assert before <= note["since"] <= note["refused_at"] <= time.time()
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_left_its_missing_branch_is_not_named_to_the_leader(
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: Emitted,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nobody was refused anything. The fetch it asked for goes on all the same."""
+    bed, _, old = await _bed(tmp_path, git_http, make_origin, branch="later")
+
+    async def hung_up(_self: Request) -> bool:
+        return True
+
+    monkeypatch.setattr(Request, "is_disconnected", hung_up)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", 0.0)
+
+    await _get_held(bed, base_hash=old)
+
+    await loop_turns()
+    assert bed.leader.refused == []
+    assert _published(bed) == [_SYNC]
+    assert _outcomes(emitted) == ["disconnected"]
 
 
 @pytest.mark.parametrize("cap", [0, -1], ids=["0", "negative"])
@@ -1271,7 +1398,7 @@ async def test_with_no_cap_on_held_requests_none_is_shed(
 
 @pytest.mark.parametrize("wait", [0.0, -1.0, math.nan], ids=["0", "negative", "nan"])
 @pytest.mark.asyncio
-async def test_a_wait_of_0_never_waits(
+async def test_a_wait_of_0_asks_for_a_fetch_and_never_waits(
     tmp_path: Path,
     git_http: GitHttpServer,
     make_origin: Callable[[Path], GitOrigin],
@@ -1280,16 +1407,28 @@ async def test_a_wait_of_0_never_waits(
     *,
     wait: float,
 ) -> None:
+    """Served the clone at once, with one ask per branch and 10 seconds.
+
+    Mutation: asking for nothing leaves a server that missed a refresh behind
+    until the next pass, and the client with it; an ask per request has a
+    client that asks in a loop fetch as often.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", wait)
     bed, origin, old = await _bed(tmp_path, git_http, make_origin)
     origin.commit("master")
 
-    r = await _get(bed)
+    for asked in (1, 1, 2):
+        if asked == 2:
+            _age_claims(10.0)
+        r, held = await _get_held(bed)
+        assert r.status_code == 200, r.text
+        assert r.json()["hash"] == old
+        assert held == 0
+        assert _published(bed) == [_SYNC] * asked
+        assert bed.leader.refused == []
 
-    assert r.status_code == 200, r.text
-    assert r.json()["hash"] == old
-    assert bed.leader.published == []
-    assert _outcomes(emitted) == []
+    assert [data["fresh_within"] for data in bed.leader.published] == [10.0, 10.0]
+    assert _outcomes(emitted) == ["asked"] * 3
 
 
 @pytest.mark.asyncio
@@ -1534,7 +1673,7 @@ async def test_a_publish_that_fails_serves_the_clone_and_gives_the_claim_back(
     assert r.status_code == 200, r.text
     assert r.json()["hash"] == old
     assert _outcomes(emitted) == ["published_failed"]
-    assert _claimed_scopes() == []
+    assert _claimed_branches() == []
 
 
 @pytest.mark.parametrize(("configured", "used"), [(100.0, 55.0), (math.inf, 0.0), (10.0, 10.0)])
@@ -1627,6 +1766,33 @@ async def test_a_sync_that_finds_the_backoff_under_the_lock_writes_the_failed_ma
 
 
 @pytest.mark.asyncio
+async def test_a_sync_a_request_waits_for_is_not_skipped_while_a_fetch_may_end_the_backoff(
+    tmp_path: Path, git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin]
+) -> None:
+    """A refresh has the clone: it does not honour the backoff, and its fetch works.
+
+    Mutation: looking at the backoff before the clone's lock writes the failed mark, and the
+    request gives up on a branch that is about to be fetched.
+    """
+    bed, _, _ = await _bed(tmp_path, git_http, make_origin)
+    fetcher = GitPolicyFetcher(tmp_path, "live", bed.scope.policy)
+    fetcher._record_source_failure(RuntimeError("down"))
+    before = time.time() - 0.001
+
+    async with GitPolicyFetcher.lock_source(fetcher.clone_source_id):
+        syncing = asyncio.ensure_future(
+            fetcher.fetch_and_notify_on_changes(
+                force_fetch=True, honor_backoff=True, req_time=_now(), fresh_within=10.0
+            )
+        )
+        await loop_turns()
+        del GitPolicyFetcher.source_backoff[fetcher.clone_source_id]
+    await syncing
+
+    assert fetch_mark_after(bed.clone, "master", before) is True
+
+
+@pytest.mark.asyncio
 async def test_a_sync_skipped_for_backoff_on_a_source_with_no_clone_writes_nothing(
     tmp_path: Path,
     git_http: GitHttpServer,
@@ -1705,7 +1871,7 @@ async def test_fresh_claims_never_push_a_branch_refresh_claim_out(
 ) -> None:
     """Fresh-fetch claims are kept apart from the branch-refresh claims.
 
-    A burst of cold starts on more scopes than the claims list holds evicts
+    A burst of cold starts on more branches than the claims list holds evicts
     only older fresh claims, never the claim of a request held for a missing
     branch.
 
@@ -1720,10 +1886,12 @@ async def test_fresh_claims_never_push_a_branch_refresh_claim_out(
         return None
 
     for i in range(5):
-        claim, ended = await scopes_api._fresh_fetch_claim(
-            (f"cold-{i}", "a-clone", "main"), _published, 10.0 + i, 5.0
+        asked = scopes_api._ask_for_a_fetch(
+            ("a-clone", f"cold-{i}"), _published, 5.0, scope_id="cold"
         )
-        assert (claim, ended) == (10.0 + i, None)
+        assert asked is not None
+        assert asked.publish is not None
+        await asked.publish
 
     assert dict(scopes_api._branch_refresh_requested) == {held: 1.0}
-    assert _claimed_scopes() == ["cold-2", "cold-3", "cold-4"]
+    assert _claimed_branches() == ["cold-2", "cold-3", "cold-4"]

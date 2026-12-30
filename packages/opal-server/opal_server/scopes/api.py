@@ -12,6 +12,7 @@ from typing import (
     TYPE_CHECKING,
     Annotated,
     Any,
+    NamedTuple,
     NoReturn,
     cast,
 )
@@ -87,6 +88,7 @@ from opal_server.scopes.missing_scope import (
     missing_scope_mode,
 )
 from opal_server.scopes.purge import ScopePurgeCommand
+from opal_server.scopes.refused import RefusalNotes, can_be_served
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.source_changes import (
     LastChanges,
@@ -99,6 +101,7 @@ from opal_server.scopes.source_url import is_policy_repo_url, source_url_refusal
 from opal_server.scopes.summary import SUMMARY_PAGE_SIZE, summarize
 from opal_server.scopes.token_cutoffs import TokenCutoff, TokenCutoffs, token_cutoff_refusal
 from opal_server.shared_builds import SharedBuilds
+from redis.exceptions import RedisError
 
 if TYPE_CHECKING:
     from fastapi_websocket_pubsub import PubSubEndpoint
@@ -245,11 +248,17 @@ _FRESH_FETCH_POLL_SECONDS = 0.2
 _NO_POLICY = "with no policy"
 _AHEAD = "ahead of this server's clone"
 _MOVED = "of a scope that was just moved"
-# How long a policy request of a scope that was just moved waits for this
-# server's fetch of the branch, unless the setting says longer: with the wait
-# off as well, for the policy served without it may be one the scope left long
-# ago (_unfetched_since_move).
+_NO_BRANCH = "whose branch this server's clone lacks"
+# How long a policy request of a scope that was just stored or moved waits for
+# this server's fetch of the branch, unless the setting says longer: with the
+# wait off as well, for without it the scope would get a policy it may have left
+# long ago, or an error while its branch is on its way (_unfetched_since_move).
 _MOVED_SCOPE_WAIT_SECONDS = 10.0
+# The same for a client ahead of this server's clone, which is never served the
+# older policy.
+_AHEAD_WAIT_SECONDS = 10.0
+# With the wait at 0, how long a worker leaves it at one ask for a branch.
+_ASK_AGAIN_SECONDS = 10.0
 # How long before the move a fetch may have started to count as one since: the
 # clocks of two servers differ, and a branch the scope moves onto that another
 # scope is on was most often fetched a moment ago.
@@ -260,13 +269,14 @@ _MOVE_SLACK_SECONDS = 60.0
 # is free again by the time its bundle is built.
 _FRESH_FETCH_NO_BRANCH_WAIT = frozenset({"fetched", "failed", "timeout", "shed"})
 _fresh_fetch_clamp_logged = False
-# What a fresh-fetch claim is for: the scope, its clone and its branch, so a
-# scope that a PUT has moved since its last claim asks again.
-_FreshClaimKey = tuple[str, str, str]
-# When this worker last asked every server to fetch a scope's branch for a
-# client with no policy, one ahead of this server's clone, or one of a scope
-# that was just moved (its _FreshClaimKey -> loop time), for _fresh_fetch_wait:
-# a request while it is younger than the wait rides it.
+# What a fresh-fetch claim is for: a clone and one of its branches, whichever of
+# the scopes on it asks. One fetch serves them all, and a branch can have very
+# many.
+_FreshClaimKey = tuple[str, str]
+# When this worker last asked every server to fetch a branch for a client with
+# no policy, one ahead of this server's clone, one whose branch the clone lacks,
+# or one of a scope that was just moved (its _FreshClaimKey -> loop time), for
+# _fresh_fetch_wait: a request while it is younger than the wait rides it.
 # Bounded as the branch claims are, apart from them so that neither pushes the
 # other's out.
 _fresh_fetch_claims: OrderedDict[_FreshClaimKey, float] = OrderedDict()
@@ -276,6 +286,9 @@ _fresh_fetch_claims: OrderedDict[_FreshClaimKey, float] = OrderedDict()
 # and did not bring the commit shows the branch does not hold it, for every
 # request with that base_hash. Bounded as the claims are, apart from them.
 _ahead_first_held: OrderedDict[tuple[_FreshClaimKey, str], float] = OrderedDict()
+# The same of a branch the clone lacked, for _first_missed: a fetch of it that
+# started after that, and did not bring it, shows that the remote lacks it too.
+_branch_first_missed: OrderedDict[_FreshClaimKey, float] = OrderedDict()
 
 # How many bundles of scopes a worker builds at once (_build_bundle), as many
 # as GET /policy reads its clone for: a build reads every policy file through
@@ -690,30 +703,25 @@ def _record_fresh_claim(key: _FreshClaimKey, now: float) -> None:
         _fresh_fetch_claims.popitem(last=False)
 
 
-def _fresh_publish_failed(key: _FreshClaimKey, claim: float, exc: BaseException) -> None:
-    """A fresh-fetch sync request did not go out: drop its claim and log it.
+def _fresh_publish_done(
+    key: _FreshClaimKey, claim: float, publish: asyncio.Future[None], *, scope_id: str
+) -> None:
+    """A fresh-fetch sync request's publish ended: when it did not go out, drop its claim, and log.
 
-    A fresh-fetch sync request did not go out: drop its claim, unless a
-    newer request replaced it, so that the next request asks again, and the
-    requests riding it stop waiting.
+    Not the claim of a newer request that replaced it. The next request then asks again, and those
+    riding the claim stop waiting.
     """
+    error = _publish_error(publish)
+    if error is None:
+        return
     if _fresh_fetch_claims.get(key) == claim:
         del _fresh_fetch_claims[key]
     logger.warning(
         "Could not ask the servers to fetch the branch of scope {scope_id} for a "
         "policy request: {exc}",
-        scope_id=key[0],
-        exc=describe_error(exc),
+        scope_id=scope_id,
+        exc=describe_error(error),
     )
-
-
-def _abandoned_fresh_publish_done(
-    key: _FreshClaimKey, claim: float, publish: asyncio.Future[None]
-) -> None:
-    """A fresh-fetch publish nobody is waiting for any more ended."""
-    error = _publish_error(publish)
-    if error is not None:
-        _fresh_publish_failed(key, claim, error)
 
 
 def _claim_wall_time(claim: float) -> float:
@@ -721,76 +729,72 @@ def _claim_wall_time(claim: float) -> float:
     return time.time() - (asyncio.get_running_loop().time() - claim)
 
 
-async def _fresh_fetch_claim(
+class _Ask(NamedTuple):
+    """The sync request that a policy request has its branch fetched by."""
+
+    # The loop time of the claim it holds.
+    claim: float
+    # Its publish; None when an earlier request asked.
+    publish: asyncio.Future[None] | None
+
+
+def _ask_for_a_fetch(
     key: _FreshClaimKey,
     request_fetch: Callable[[], Awaitable[None]],
-    now: float,
-    wait: float,
+    lasts: float,
     *,
+    scope_id: str,
     moved_at: float | None = None,
-) -> tuple[float, str | None]:
-    """The sync request a fresh-fetch wait holds for.
+) -> _Ask | None:
+    """Ask every server to fetch a branch for a policy request, unless this worker just did.
 
-    The sync request a fresh-fetch wait holds for: this worker's claim for
-    ``key`` (the scope, its clone and its branch) while it is younger than
-    ``wait``, whatever the fetch it asked for has done since, else a new one,
-    published now and bounded by the wait.
+    It waits for nothing: the publish is a task of its own, which goes on when the request that
+    asked is gone.
 
-    A request that rides a claim takes the claim's fetch: one still to come
-    or running, though it may have started before this request, or one that
-    has ended, which answers the request at once. So this worker asks for at
-    most one sync per scope, clone and branch per wait, however often clients
-    ask (with no policy, ahead of this server's clone, or of a scope that was
-    just moved: all of them ride one claim), and each such sync makes every
-    server's leader fetch the branch. A scope that a PUT has moved to another
-    clone or branch since
-    its last claim asks again: that claim's fetch was of the old source. So
-    does one that has moved away and back since (``moved_at``, epoch
-    seconds): that fetch may have failed before the move, which ends no wait
-    of a request after it. A
-    commit pushed after the claim's fetch started is not in what such a
-    request is served; the scope's next sync brings it.
+    An ask stands for ``lasts`` seconds, whatever the fetch it asked for has done since. A request
+    that comes meanwhile takes that fetch: one still to come or running, though it may have
+    started before this request, or one that has ended. So this worker asks for at most one sync
+    per clone and branch in that time, however many scopes are on the branch and however often
+    their clients ask, and the leaders tell the other scopes of what the fetch brings. A request
+    for a scope that moved to the branch since (``moved_at``, epoch seconds) asks again: that
+    fetch may have failed before the move, which ends no wait of a request after it.
+
+    A commit pushed after the ask's fetch started is not in what such a request is served. The
+    scope's next sync brings it, and tells its clients.
+
+    Args:
+        key: The clone and the branch.
+        request_fetch: Publishes the sync request, which names the request's own scope.
+        lasts: For how long the ask stands.
+        scope_id: That scope, for the log.
+        moved_at: When the scope moved to the branch, if this server has not fetched it since.
 
     Returns:
-        The claim's loop time, and the outcome that ends the wait at once:
-        ``shed`` (too many publishes pending), ``published_failed`` (the
-        publish raised; the claim is given back) or ``timeout`` (the
-        publish was still running when the wait ended; a later failure
-        gives the claim back); None while the wait goes on.
+        The ask; None when it was not made, for too many are still being published.
     """
+    now = asyncio.get_running_loop().time()
     claim = _fresh_fetch_claims.get(key)
     if (
         claim is not None
-        and now - claim < wait
+        and now - claim < lasts
         and (moved_at is None or _claim_wall_time(claim) >= moved_at)
     ):
-        return claim, None
+        return _Ask(claim, None)
     if len(_branch_refresh_publishes) >= _BRANCH_REFRESH_PUBLISHES_MAX:
-        return now, "shed"
+        return None
     _record_fresh_claim(key, now)
     publish = asyncio.ensure_future(request_fetch())
     _branch_refresh_publishes.add(publish)
     publish.add_done_callback(_branch_refresh_publishes.discard)
-    abandoned = partial(_abandoned_fresh_publish_done, key, now)
-    try:
-        done, _ = await asyncio.wait({publish}, timeout=wait)
-    except asyncio.CancelledError:
-        publish.add_done_callback(abandoned)
-        raise
-    if not done:
-        publish.add_done_callback(abandoned)
-        return now, "timeout"
-    error = _publish_error(publish)
-    if error is not None:
-        _fresh_publish_failed(key, now, error)
-        return now, "published_failed"
-    return now, None
+    publish.add_done_callback(partial(_fresh_publish_done, key, now, scope_id=scope_id))
+    return _Ask(now, publish)
 
 
 def _count_fresh_fetch(outcome: str, waited: float, scope_id: str, *, client: str) -> None:
     metrics.increment(_FRESH_FETCH_METRIC, tags={"outcome": outcome})
     metrics.gauge(_FRESH_FETCH_SECONDS_METRIC, waited, tags={"outcome": outcome})
-    logger.info(
+    logger.log(
+        "DEBUG" if outcome == "asked" else "INFO",
         "Scope {scope_id}: a client {client} waited {waited:.1f}s for "
         "this server's fetch of the scope's branch ({outcome})",
         scope_id=scope_id,
@@ -812,22 +816,25 @@ async def _fresh_fetch_wait(
     wait: float | None = None,
     moved_at: float | None = None,
 ) -> str | None:
-    """Wait for this server's fetch of the scope's branch, for a bundle request.
+    """Ask for a fetch of the scope's branch for a bundle request, and wait for this server's.
 
-    For a bundle request with no base_hash (a client that holds no policy
-    yet: ``_NO_POLICY``), with a base_hash this server's clone has not
-    reached (GitPolicyFetcher.branch_behind: a client that holds a newer
-    commit, from a server whose clone was fetched later: ``_AHEAD``), or of a
-    scope moved to a branch this server has not fetched since
-    (_unfetched_since_move: ``_MOVED``): ask every server to fetch the
-    scope's branch, and wait up to ``wait`` seconds, by default
-    SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS, for this server's fetch.
+    For a request that needs the branch as it is now, or at all (``client``):
+    one with no base_hash (a client that holds no policy yet: ``_NO_POLICY``),
+    one with a base_hash this server's clone has not reached
+    (GitPolicyFetcher.branch_behind: a client that holds a newer commit, from
+    a server whose clone was fetched later: ``_AHEAD``), one of a scope stored
+    or moved since this server last fetched its branch
+    (_unfetched_since_move: ``_MOVED``), and one whose branch the clone lacks
+    (``_NO_BRANCH``). Every server is asked to fetch the scope's branch, and
+    the request waits up to ``wait`` seconds, by default
+    SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS, for this server's fetch. With a
+    wait of 0 it only asks.
 
     With the git command line a fetch asks only for the branches its syncs
     need, so a server that missed a refresh of the scope is not caught up by
-    the fetches of other scopes. Only with the git command line, the wait
-    above 0, a clone that has landed (the clone wait covers one that has
-    not; ``repo_path``) and a branch that can be a ref.
+    the fetches of other scopes. Only with a clone that has landed (the clone
+    wait covers one that has not; ``repo_path``) and a branch that can be a
+    ref.
 
     This server's fetches are read from the clone's fetch marks
     (fetch_mark_after). Only a fetch (a clone, a fetch of every branch) that
@@ -835,25 +842,23 @@ async def _fresh_fetch_wait(
     started before may predate a branch or a commit pushed since. For a
     ``_MOVED`` client one that started since the scope moved (``moved_at``,
     epoch seconds) counts too, such as the one its PUT asked for
-    (_fresh_fetch_outcome). One sync request per scope, clone and branch on this
-    worker per wait
-    (_fresh_fetch_claim: the requests while it is younger than the wait ride
-    it, and one that comes after the fetch it asked for has ended is
-    answered at once; a scope moved since to another clone or branch asks
-    again), and the marks are polled every _FRESH_FETCH_POLL_SECONDS for a
-    fetch that started after it (the leader fetches unless such a fetch
-    stands in). A fetch of the branch that failed within the wait before the
-    request answers it at once, with nothing published: the source is in its
-    failure backoff, which the sync asked for would honour. Not one that
-    started before ``moved_at``, whoever the client is: it says nothing of
-    git since the move. A request whose
-    claim was given back (its publish failed) stops waiting. The request
-    holds a slot of SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT for the whole
-    wait, the publish included; with none free, or with its ``holder``
-    (_wait_holder; the scope's when not given) at its share of the cap, it
-    does not wait.
+    (_fresh_fetch_outcome). One sync request per clone and branch on this
+    worker per wait (_ask_for_a_fetch: the requests while it is younger than
+    the wait ride it, and one that comes after the fetch it asked for has
+    ended is answered at once), and the marks are polled every
+    _FRESH_FETCH_POLL_SECONDS for a fetch that started after it (the leader
+    fetches unless such a fetch stands in). A fetch of the branch that failed
+    within the wait before the request answers it at once, with nothing
+    published: the source is in its failure backoff, which the sync asked for
+    would honour. Not one that started before ``moved_at``, whoever the
+    client is: it says nothing of git since the move. A request whose claim
+    was given back (its publish failed) stops waiting. The request holds a
+    slot of SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT for the whole wait, the
+    publish included; with none free, or with its ``holder`` (_wait_holder;
+    the scope's when not given) at its share of the cap, it asks and does not
+    wait.
 
-    One ``policy_fresh_fetch`` count per request the wait applies to, tagged
+    One ``policy_fresh_fetch`` count per request this applies to, tagged
     with how it ended, and its duration as ``policy_fresh_fetch_seconds``;
     its log line says which kind of ``client`` waited.
 
@@ -861,35 +866,52 @@ async def _fresh_fetch_wait(
         How the wait ended: ``fetched`` (such a fetch of the branch
         succeeded), ``failed`` (one failed at the remote, or this server's
         sync gave up on fetching), ``timeout``, ``disconnected`` (the
-        client hung up), ``cancelled`` (the request was), ``shed`` (no slot
-        free, the holder at its share of them, or too many publishes
-        pending) or ``published_failed`` (the sync could not be requested);
-        None when the wait does not apply.
+        client hung up), ``cancelled`` (the request was), ``asked`` (the wait
+        is 0), ``shed`` (no slot free, the holder at its share of them, or
+        too many publishes pending) or ``published_failed`` (the sync could
+        not be requested); None when it does not apply.
     """
     global _clone_wait_inflight  # noqa: PLW0603  # module state that tests read and set by name
 
     wait = _bounded_fresh_fetch_wait() if wait is None else wait
-    if wait <= 0 or not fetcher.branch_can_be_a_ref():
-        return None
-    if not await run_sync(clone_landed, repo_path / ".git"):
+    if not fetcher.branch_can_be_a_ref() or not await run_sync(clone_landed, repo_path / ".git"):
         return None
     loop = asyncio.get_running_loop()
     started = loop.time()
+    lasts = wait if wait > 0 else _ASK_AGAIN_SECONDS
     # From when on a failed fetch answers the request.
-    failed_since = max(time.time() - wait, 0.0 if moved_at is None else moved_at)
+    failed_since = max(time.time() - lasts, 0.0 if moved_at is None else moved_at)
     if await run_sync(fetch_mark_after, repo_path, fetcher.branch, failed_since) is False:
         _count_fresh_fetch("failed", loop.time() - started, scope_id, client=client)
         return "failed"
+    ask = partial(
+        _ask_for_a_fetch,
+        (fetcher.clone_source_id, fetcher.branch),
+        request_fetch,
+        lasts,
+        scope_id=scope_id,
+        moved_at=moved_at,
+    )
+    if wait <= 0:
+        asked = "shed" if ask() is None else "asked"
+        _count_fresh_fetch(asked, 0.0, scope_id, client=client)
+        return asked
+    fetched_since = (
+        await _move_counts_from(fetcher, moved_at)
+        if client == _MOVED and moved_at is not None
+        else None
+    )
     cap = opal_server_config.SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT
     if holder is None:
         holder = ("scope", scope_id)
     held_for_holder = _clone_wait_inflight_by_holder.get(holder, 0)
     share = _share_of_wait_cap(cap) if cap > 0 else 0
     if cap > 0 and (cap <= _clone_wait_inflight or share <= held_for_holder):
+        # Only the waiting takes a slot.
+        ask()
         _count_fresh_fetch("shed", 0.0, scope_id, client=client)
         return "shed"
 
-    key = (scope_id, fetcher.clone_source_id, fetcher.branch)
     # None until the wait has ended one of the ways it counts.
     outcome: str | None = None
     # With no await since the cap check, as in _make_bundle_waiting_for_clone.
@@ -900,13 +922,11 @@ async def _fresh_fetch_wait(
         outcome = await _fresh_fetch_outcome(
             fetcher,
             repo_path,
-            key,
             request,
-            request_fetch,
-            started=started,
+            ask,
             wait=wait,
-            moved_at=moved_at,
-            failed_since=failed_since if client == _MOVED else None,
+            fetched_since=fetched_since,
+            failed_since=None if fetched_since is None else failed_since,
         )
     except asyncio.CancelledError:
         outcome = "cancelled"
@@ -923,23 +943,42 @@ async def _fresh_fetch_wait(
             _count_fresh_fetch(outcome, loop.time() - started, scope_id, client=client)
 
 
+async def _claim_a_fetch(ask: Callable[[], _Ask | None], wait: float) -> tuple[float, str | None]:
+    """Make a fresh-fetch wait's ``ask``, and wait up to ``wait`` seconds until it went out.
+
+    Returns:
+        The loop time of the claim the wait holds for, and the outcome that ends it at once:
+        ``shed`` (too many publishes pending), ``published_failed`` or ``timeout`` (the publish
+        was still running, and may yet go out); None while the wait goes on.
+    """
+    asked = ask()
+    if asked is None:
+        return 0.0, "shed"
+    if asked.publish is None:
+        return asked.claim, None
+    # Neither a cancel nor the timeout ends the publish.
+    done, _ = await asyncio.wait({asked.publish}, timeout=wait)
+    if not done:
+        return asked.claim, "timeout"
+    failed = _publish_error(asked.publish) is not None
+    return asked.claim, "published_failed" if failed else None
+
+
 async def _fresh_fetch_outcome(
     fetcher: GitPolicyFetcher,
     repo_path: pathlib.Path,
-    key: _FreshClaimKey,
     request: Request | None,
-    request_fetch: Callable[[], Awaitable[None]],
+    ask: Callable[[], _Ask | None],
     *,
-    started: float,
     wait: float,
-    moved_at: float | None,
+    fetched_since: float | None,
     failed_since: float | None,
 ) -> str:
     """How a fresh-fetch wait that holds its slot ends (_fresh_fetch_wait).
 
-    A fetch that started after the ask ends it. For a scope that was just
-    moved, with ``failed_since``, so does one that started before the ask: one
-    that succeeded and started since the move, or in the minute before it
+    A fetch that started after the ``ask`` ends it. For a scope that was just
+    moved so does one that started before: one that succeeded and started
+    after ``fetched_since``, the move or the minute before it
     (_MOVE_SLACK_SECONDS), and one that failed and started after
     ``failed_since``, which is the fetch the PUT asked for. An older failure
     says nothing of git now: only a new one, or a sync that gives up because
@@ -950,15 +989,16 @@ async def _fresh_fetch_outcome(
         ``published_failed``, as _fresh_fetch_wait returns them.
     """
     loop = asyncio.get_running_loop()
-    claim, ended = await _fresh_fetch_claim(key, request_fetch, started, wait, moved_at=moved_at)
+    claim, ended = await _claim_a_fetch(ask, wait)
     if ended is not None:
         return ended
     fetched_after = failed_after = _claim_wall_time(claim)
-    if moved_at is not None and failed_since is not None:
+    if fetched_since is not None and failed_since is not None:
         # Never later than the ask: the server that dated the move may have a
         # clock that is ahead of this one's.
-        fetched_after = min(fetched_after, moved_at - _MOVE_SLACK_SECONDS)
+        fetched_after = min(fetched_after, fetched_since)
         failed_after = min(failed_after, failed_since)
+    key = (fetcher.clone_source_id, fetcher.branch)
     deadline = claim + wait
     while True:
         seen = await run_sync(fetch_mark_after, repo_path, fetcher.branch, fetched_after)
@@ -993,16 +1033,31 @@ def _first_held(key: _FreshClaimKey, base_hash: str, asked_at: float) -> float:
     base_hash, not only to those that came before the fetch started. After
     a PUT /scopes moves a scope to another repository, every client of it
     holds such a commit, and the requests that ride the first one's claim
-    (_fresh_fetch_claim) mostly come after its fetch started.
+    (_ask_for_a_fetch) mostly come after its fetch started.
     """
-    entry = (key, base_hash)
-    first = _ahead_first_held.get(entry)
-    if first is None or not (0 <= asked_at - first < HELD_COMMIT_SECONDS):
+    return _first_seen(_ahead_first_held, (key, base_hash), asked_at)
+
+
+def _first_missed(key: _FreshClaimKey, asked_at: float) -> float:
+    """When a request on this worker first found the branch of ``key`` missing from its clone.
+
+    Within HELD_COMMIT_SECONDS before ``asked_at`` (this request's time, epoch seconds), as
+    _first_held. A fetch of the branch that started after it, worked and did not bring the branch
+    shows that the remote lacks it.
+    """
+    return _first_seen(_branch_first_missed, key, asked_at)
+
+
+def _first_seen[Key](times: OrderedDict[Key, float], key: Key, asked_at: float) -> float:
+    """The earliest time noted for ``key``; ``asked_at`` for none in HELD_COMMIT_SECONDS before."""
+    first = times.get(key)
+    if first is None or not (abs(asked_at - first) < HELD_COMMIT_SECONDS):
         first = asked_at
-    _ahead_first_held[entry] = first
-    _ahead_first_held.move_to_end(entry)
-    while len(_ahead_first_held) > _BRANCH_REFRESH_TRACKED_MAX:
-        _ahead_first_held.popitem(last=False)
+    # The requests of one wait end in any order.
+    times[key] = first = min(first, asked_at)
+    times.move_to_end(key)
+    while len(times) > _BRANCH_REFRESH_TRACKED_MAX:
+        times.popitem(last=False)
     return first
 
 
@@ -1014,6 +1069,7 @@ async def _refuse_a_bundle_behind_the_client(
     scope_id: str,
     fresh: str,
     held_since: float,
+    notes: RefusalNotes,
 ) -> None:
     """Answer 503 when this server's clone is behind the commit the client holds.
 
@@ -1029,17 +1085,20 @@ async def _refuse_a_bundle_behind_the_client(
     That is when the fetch failed, did not end within the wait, was shed or
     could not be asked for, or when the fetch the wait took started before
     any request with that base_hash, as a fetch a request rides may
-    (_fresh_fetch_claim): a commit pushed since is not in it. After a fetch
+    (_ask_for_a_fetch): a commit pushed since is not in it. After a fetch
     that started later and succeeded, the clone's head was the branch's
     then: a base_hash it still has not reached was taken off the branch by
     a force push, or was never the repository's, and the request gets the
     full bundle, as before.
+
+    The leader has the scope's clients told once such a fetch worked
+    (``notes``): this one may not ask again.
     """
-    shown = await run_sync(fetch_mark_after, repo_path, fetcher.branch, held_since)
-    if shown is True:
+    if await can_be_served(repo_path, fetcher.branch, fetched_since=held_since):
         return
     if not await run_sync(fetcher.branch_behind, base_hash):
         return
+    notes.refused(fetcher.clone_source_id, fetcher.branch, scope_id, since=held_since, ahead=True)
     logger.info(
         "Scope {scope_id}: the client holds a commit this server's clone has "
         "not reached, and no fetch of the branch that started since a request "
@@ -1064,31 +1123,66 @@ async def _refuse_a_bundle_behind_the_client(
 async def _unfetched_since_move(
     fetcher: GitPolicyFetcher, repo_path: pathlib.Path, moved_at: int | None
 ) -> int | None:
-    """When the scope moved, while this server has not fetched its branch since.
+    """When the scope was stored or moved, while this server has not fetched its branch since.
 
     A clone keeps a branch as it was fetched last. A scope that moves to a
     branch it was on before, or that another scope was on, would be served
     that commit, whose rules may have been replaced long ago, until this
-    server's next fetch of the branch.
+    server's next fetch of the branch. One whose branch the clone lacks would
+    be refused its policy while that fetch is on its way.
 
     Args:
         fetcher: Of the scope as it is stored now.
         repo_path: Its clone.
-        moved_at: When the scope moved to its repository and branch
-            (``LastChanges``).
+        moved_at: When the scope moved to its repository and branch, or was
+            stored there first (``LastChanges``).
 
     Returns:
         ``moved_at``; None when there is nothing to wait for: no move is
-        known, a fetch of the branch that started since, or in the minute
-        before (_MOVE_SLACK_SECONDS), succeeded, or the clone does not have
-        the branch, and so nothing older to serve.
+        known, or a fetch of the branch that started since, or in the minute
+        before (_MOVE_SLACK_SECONDS), succeeded. For a branch the clone lacks
+        only one that started since: it may have been pushed in that minute.
     """
     if moved_at is None or not fetcher.branch_can_be_a_ref():
         return None
-    since = moved_at - _MOVE_SLACK_SECONDS
-    if await run_sync(fetch_mark_after, repo_path, fetcher.branch, since) is True:
+    if await run_sync(fetch_mark_after, repo_path, fetcher.branch, moved_at) is True:
         return None
-    return moved_at if await run_sync(fetcher.has_branch_ref) else None
+    since = await _move_counts_from(fetcher, moved_at)
+    fetched = await run_sync(fetch_mark_after, repo_path, fetcher.branch, since)
+    return None if fetched is True else moved_at
+
+
+async def _move_counts_from(fetcher: GitPolicyFetcher, moved_at: float) -> float:
+    """From when on a fetch of its branch counts as one since a scope moved at ``moved_at``.
+
+    The minute before the move counts too (_MOVE_SLACK_SECONDS), but for a branch the clone lacks:
+    a fetch that did not bring it shows nothing, for it may have been pushed since.
+    """
+    has_branch = await run_sync(fetcher.has_branch_ref)
+    return moved_at - _MOVE_SLACK_SECONDS if has_branch else moved_at
+
+
+def _who_waits(
+    base_hash: str | None, *, ahead: bool, moved: bool, setting: float
+) -> tuple[str | None, float]:
+    """Which client a policy request's fresh-fetch wait is for, if any, and how long it is.
+
+    Args:
+        base_hash: The commit the client holds.
+        ahead: This server's clone has not reached it.
+        moved: The scope was stored or moved, and its branch not fetched since.
+        setting: SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS.
+    """
+    if ahead:
+        return _AHEAD, max(setting, _AHEAD_WAIT_SECONDS)
+    no_policy = base_hash is None or base_hash == ""
+    if moved and not (no_policy and setting >= _MOVED_SCOPE_WAIT_SECONDS):
+        # Also a client with no policy while the setting is shorter than the
+        # wait of a move: any fetch since the move is enough for it, as with
+        # the setting at 0, or the shorter setting would hold it longer, for a
+        # second fetch.
+        return _MOVED, max(setting, _MOVED_SCOPE_WAIT_SECONDS)
+    return (_NO_POLICY if no_policy else None), setting
 
 
 async def _warn_of_an_unfetched_move(
@@ -1104,10 +1198,13 @@ async def _warn_of_an_unfetched_move(
 
     When no fetch since the move at ``moved_at`` (_unfetched_since_move)
     succeeded by the end of the wait, which ended ``fresh``: at most one line
-    per move and interval of ``refusals``.
+    per move and interval of ``refusals``. Not when the clone lacks the branch:
+    nothing is served then.
     """
     since = moved_at - _MOVE_SLACK_SECONDS
     if await run_sync(fetch_mark_after, repo_path, fetcher.branch, since) is True:
+        return
+    if not await run_sync(fetcher.has_branch_ref):
         return
     requests = refusals.due(("moved", scope_id, moved_at))
     if requests is None:
@@ -2308,6 +2405,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
     router = APIRouter()
     # This router's, so that each app (a worker's, a test's) counts its own.
     refusals = _RefusalLog(_REFUSAL_LOG_INTERVAL_SECONDS)
+    refusal_notes = RefusalNotes(pubsub_endpoint)
 
     def _token_allowed_scopes(claims: JWTClaims, *, level: str = "WARNING") -> list[Any] | None:
         """The scopes the caller's token is confined to: its ``allowed_scopes`` claim.
@@ -2882,6 +2980,23 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 scope_id=scope_id,
             )
             return await _generate_default_scope_bundle(scope_id, request, holder)
+        except (RedisError, OSError) as e:
+            logger.warning(
+                "Could not read the record of scope {scope_id} for a policy request, returning "
+                "503: {err}",
+                scope_id=scope_id,
+                err=describe_error(e),
+            )
+            metrics.event(
+                "ScopePolicyUnavailable",
+                message=f"Scope {scope_id} policy 503 (record not read)",
+                tags={"scope_id": scope_id, "status": "503", "retryable": "true"},
+            )
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"The record of scope {scope_id} could not be read, retry shortly",
+                headers={"Retry-After": _RETRY_AFTER_CLONE_UNAVAILABLE},
+            ) from e
 
         if not isinstance(scope.policy, GitPolicyScopeSource):
             raise HTTPException(
@@ -2905,25 +3020,36 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 scope_id, move_field(scope_id, fetcher.clone_source_id, fetcher.branch)
             )
         moved_at = await _unfetched_since_move(fetcher, repo_path, changes.moved_at)
-        # How long a client with no policy, or one ahead of this server's
-        # clone, waits for a fetch; and how long this request does if it waits.
         setting = _bounded_fresh_fetch_wait()
-        wait = setting if moved_at is None else max(setting, _MOVED_SCOPE_WAIT_SECONDS)
 
-        async def _request_fresh_fetch() -> None:
+        async def _request_fresh_fetch(wait: float) -> None:
             # Every leader fetches the scope's branch (batched with its other
             # syncs), honouring the source's backoff, unless a fetch of it
             # that started after this reached it stands in: the requests that
             # reach a server during one fetch share the next. fresh_within
-            # (the wait) marks the sync as one a policy request waits for.
+            # (the wait) marks the sync as one a policy request asked for; 0
+            # would count as not set.
             await pubsub_endpoint.publish(
                 opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
                 {
                     "scope_id": scope_id,
                     "force_fetch": True,
                     "honor_backoff": True,
-                    "fresh_within": wait,
+                    "fresh_within": wait if wait > 0 else _ASK_AGAIN_SECONDS,
                 },
+            )
+
+        async def _wait_for_a_fetch(client: str, wait: float) -> str | None:
+            return await _fresh_fetch_wait(
+                fetcher,
+                repo_path,
+                scope_id,
+                request,
+                partial(_request_fresh_fetch, wait),
+                holder=holder,
+                client=client,
+                wait=wait,
+                moved_at=moved_at,
             )
 
         async def _request_refresh() -> None:
@@ -2938,47 +3064,24 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 {"scope_id": scope_id, "force_fetch": False, "honor_backoff": True},
             )
 
-        fresh: str | None = None
         fresh_started = asyncio.get_running_loop().time()
         # Dated as the clone's fetch marks date a fetch.
         asked_at = time.time()
+        branch_key = (fetcher.clone_source_id, fetcher.branch)
         # A client that holds a newer commit than this server's clone, from
         # a server whose clone was fetched later: never answered with an
         # older bundle (_refuse_a_bundle_behind_the_client, here and, for a
         # clone this cannot read yet, after the build).
-        ahead = bool(base_hash) and setting > 0 and await run_sync(fetcher.branch_behind, base_hash)
+        ahead = bool(base_hash) and await run_sync(fetcher.branch_behind, base_hash)
         held_since = asked_at
         if ahead:
             # Before the wait, so that the requests riding this one's claim
             # see when a client held this commit.
-            held_since = _first_held(
-                (scope_id, fetcher.clone_source_id, fetcher.branch),
-                cast("str", base_hash),
-                asked_at,
-            )
-        client: str | None = None
-        if ahead:
-            client = _AHEAD
-        elif (base_hash is None or base_hash == "") and setting > 0 and wait == setting:
-            client = _NO_POLICY
-        elif moved_at is not None:
-            # Also a client with no policy while the setting is shorter than
-            # the wait of a move: any fetch since the move is enough for it,
-            # as with the setting at 0, or the shorter setting would hold it
-            # longer, for a second fetch.
-            client = _MOVED
-        if client is not None:
-            fresh = await _fresh_fetch_wait(
-                fetcher,
-                repo_path,
-                scope_id,
-                request,
-                _request_fresh_fetch,
-                holder=holder,
-                client=client,
-                wait=wait,
-                moved_at=moved_at,
-            )
+            held_since = _first_held(branch_key, cast("str", base_hash), asked_at)
+        client, wait = _who_waits(
+            base_hash, ahead=ahead, moved=moved_at is not None, setting=setting
+        )
+        fresh = None if client is None else await _wait_for_a_fetch(client, wait)
         if fresh == "disconnected":
             # Nobody reads this answer.
             raise HTTPException(
@@ -2994,6 +3097,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 scope_id=scope_id,
                 fresh=fresh,
                 held_since=held_since,
+                notes=refusal_notes,
             )
         if moved_at is not None and fresh != "fetched":
             await _warn_of_an_unfetched_move(
@@ -3004,12 +3108,9 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 fresh=fresh,
                 refusals=refusals,
             )
-        try:
-            # A name no fetch can bring (``x~1``, stored before PUT refused
-            # it): the request gets its answer at once, clone or no clone,
-            # and no server is asked to sync it.
-            _require_a_ref_name(fetcher, scope.policy.branch, scope_id)
-            bundle = await _make_bundle_waiting_for_clone(
+
+        async def _build(fresh: str | None) -> PolicyBundle:
+            return await _make_bundle_waiting_for_clone(
                 fetcher,
                 await _diff_base(fetcher, base_hash, scope_id, changes.filters_at),
                 scope_id,
@@ -3021,16 +3122,38 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                     _request_refresh if fresh not in _FRESH_FETCH_NO_BRANCH_WAIT else None
                 ),
                 holder=holder,
-                # Both holds together stay within the clone wait's ceiling.
+                # All holds together stay within the clone wait's ceiling.
                 max_wait=_CLONE_WAIT_MAX_SECONDS
                 - (asyncio.get_running_loop().time() - fresh_started),
             )
+
+        try:
+            # A name no fetch can bring (``x~1``, stored before PUT refused
+            # it): the request gets its answer at once, clone or no clone,
+            # and no server is asked to sync it.
+            _require_a_ref_name(fetcher, scope.policy.branch, scope_id)
+            try:
+                bundle = await _build(fresh)
+            except BranchHeadNotFoundError as exc:
+                # Nobody asked yet: a client that holds a policy, or a clone
+                # that landed only now. One that was held for the branch
+                # already is not held again.
+                if fresh is not None or exc.client_disconnected:
+                    raise
+                fresh = await _wait_for_a_fetch(
+                    _NO_BRANCH, 0.0 if exc.waited_seconds > 0 else setting
+                )
+                exc.client_disconnected = fresh == "disconnected"
+                if fresh not in ("fetched", "timeout") or not await can_be_served(
+                    repo_path, fetcher.branch
+                ):
+                    raise
+                bundle = await _build(fresh)
             if (
                 base_hash is not None
                 and base_hash != ""
                 and bundle.old_hash is None
                 and not (ahead and fresh is not None)
-                and setting > 0
             ):
                 # The full bundle for a base_hash the check above could not
                 # tell about: a clone that could not be read then (one being
@@ -3041,11 +3164,8 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                     base_hash,
                     scope_id=scope_id,
                     fresh=fresh or "not_waited",
-                    held_since=_first_held(
-                        (scope_id, fetcher.clone_source_id, fetcher.branch),
-                        base_hash,
-                        asked_at,
-                    ),
+                    held_since=_first_held(branch_key, base_hash, asked_at),
+                    notes=refusal_notes,
                 )
         except CloneNotPopulatedError as exc:
             # The clone has no refs/remotes/<remote>/* at all, or is not there
@@ -3091,31 +3211,32 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 headers={"Retry-After": _RETRY_AFTER_CLONE_IN_PROGRESS},
             ) from exc
         except BranchHeadNotFoundError as exc:
-            if fresh in ("failed", "timeout") or (
-                fresh == "shed"
-                and await run_sync(
-                    fetch_mark_after,
-                    repo_path,
-                    fetcher.branch,
-                    time.time() - wait,
+            may_come = False
+            if fresh is not None:
+                # The 409 only when the remote lacks the branch too: a fetch
+                # that started since a request first missed it, and since the
+                # scope came to it, worked and did not bring it.
+                missed_since = max(_first_missed(branch_key, asked_at), changes.moved_at or 0)
+                may_come = fresh in ("failed", "timeout") or (
+                    await run_sync(fetch_mark_after, repo_path, fetcher.branch, missed_since)
+                    is not True
                 )
-                is not True
-            ):
-                # This server's fetch of the branch did not succeed in time:
-                # the remote may well have the branch. A request the wait shed
-                # waited for no fetch: the 409 only after a fetch of the branch
-                # that succeeded within the wait before it.
-                logger.info(
-                    "Scope {scope_id} branch is not in this server's clone, and "
-                    "no fetch of it succeeded in time ({outcome}): returning 503",
-                    scope_id=scope_id,
-                    outcome=fresh,
-                )
-                metrics.event(
-                    "ScopePolicyUnavailable",
-                    message=f"Scope {scope_id} policy 503 (branch not fetched yet)",
-                    tags={"scope_id": scope_id, "status": "503", "retryable": "true"},
-                )
+                if not exc.client_disconnected:
+                    # After a 409 too: the branch may be pushed later.
+                    refusal_notes.refused(*branch_key, scope_id, since=missed_since)
+            if may_come:
+                if not exc.client_disconnected:
+                    logger.info(
+                        "Scope {scope_id} branch is not in this server's clone, and "
+                        "no fetch of it succeeded in time ({outcome}): returning 503",
+                        scope_id=scope_id,
+                        outcome=fresh,
+                    )
+                    metrics.event(
+                        "ScopePolicyUnavailable",
+                        message=f"Scope {scope_id} policy 503 (branch not fetched yet)",
+                        tags={"scope_id": scope_id, "status": "503", "retryable": "true"},
+                    )
                 raise HTTPException(
                     status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail=(

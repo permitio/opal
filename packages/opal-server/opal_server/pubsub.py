@@ -463,8 +463,8 @@ def _refuse_server_topic_subscribes(topics: object, claims: JWTClaims) -> None:
     for its own workers and names other clients' scopes and topics. An
     opal-client publishes its statistics on ``OPAL_STATISTICS_ADD_CLIENT_CHANNEL``
     but never subscribes to it. A subscribe that names any of these topics is
-    refused whole. The scope purge channel is refused to every peer
-    (``PubSub._reject_external_purge_channel``).
+    refused whole. The scope purge channel and the topic of refused scopes are
+    refused to every peer (``PubSub._reject_external_purge_channel``).
 
     Args:
         topics: the topics of the subscribe, as the peer sent them.
@@ -1502,7 +1502,7 @@ class PubSub:
 
     @staticmethod
     async def _reject_external_purge_channel(topics: TopicList | str, _channel: object) -> None:
-        """Forbid external RPC peers from touching the scope-purge channel.
+        """Forbid external RPC peers from touching the server's own scope topics.
 
         ``SCOPES_PURGE_CHANNEL`` is a server-internal control channel: a purge
         command evicts every worker's ``GitPolicyFetcher`` caches fleet-wide.
@@ -1522,6 +1522,10 @@ class PubSub:
         blocks the forgery without affecting any real client (publish or
         subscribe); no client change/redeploy is required.
 
+        ``SCOPES_REFUSED_TOPIC`` is refused for the same reasons: a message on
+        it has the leader tell the clients of the scopes it names to fetch
+        their whole policy.
+
         ``ALL_TOPICS`` is rejected too. It is exempt for *publish* (a publish
         never fans out to a specific-topic subscriber through it), but the same
         callback also guards *subscribe*, and ``EventNotifier.notify`` fans
@@ -1534,9 +1538,13 @@ class PubSub:
         """
         # Normalize: the notifier may hand us a single topic (str), a list, or
         # the ALL_TOPICS sentinel (also a str). An external peer may name
-        # neither the purge channel nor ALL_TOPICS.
+        # neither of the server's own topics nor ALL_TOPICS.
         topic_list = [topics] if isinstance(topics, str) else list(topics)
-        server_topics = (ALL_TOPICS, opal_server_config.SCOPES_PURGE_CHANNEL)
+        server_topics = (
+            ALL_TOPICS,
+            opal_server_config.SCOPES_PURGE_CHANNEL,
+            opal_server_config.SCOPES_REFUSED_TOPIC,
+        )
         refused_topics = [topic for topic in topic_list if topic in server_topics]
         if refused_topics:
             log_refusal(

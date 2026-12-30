@@ -143,6 +143,7 @@ opal_server.config:OpalServerConfig.SCOPES_POLICY_CLONE_WAIT_SECONDS attribute
 opal_server.config:OpalServerConfig.SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS attribute
 opal_server.config:OpalServerConfig.SCOPES_PURGE_CHANNEL attribute
 opal_server.config:OpalServerConfig.SCOPES_READY_REQUIRED_REPOS attribute
+opal_server.config:OpalServerConfig.SCOPES_REFUSED_TOPIC attribute
 opal_server.config:OpalServerConfig.SCOPES_REMOTE_CHECK_INTERVAL attribute
 opal_server.config:OpalServerConfig.SCOPES_SECRETS_KEY attribute
 opal_server.config:OpalServerConfig.SCOPES_SECRETS_OLD_KEYS attribute
@@ -393,6 +394,7 @@ opal_server.git_fetcher:check_source_off_loop async function (url, *, timeout, c
 opal_server.git_fetcher:clear_hung_markers function (markers)
 opal_server.git_fetcher:cli_op_bound function (timeout)
 opal_server.git_fetcher:cli_ops_past_bound function (now=...)
+opal_server.git_fetcher:clone_has_branch function (repo_path, branch, remote=...)
 opal_server.git_fetcher:clone_landed function (git_dir)
 opal_server.git_fetcher:clone_says_it_landed function (git_dir)
 opal_server.git_fetcher:compute_clone_ids async function (sources)
@@ -696,6 +698,7 @@ opal_server.scopes.owed_fetches:OwedFetches.brought function (source_id, host, a
 opal_server.scopes.owed_fetches:OwedFetches.drop function (source_id)
 opal_server.scopes.owed_fetches:OwedFetches.failed function (source_id, host, branches, *, refreshed)
 opal_server.scopes.owed_fetches:OwedFetches.found function (source_id, wanted)
+opal_server.scopes.owed_fetches:OwedFetches.need function (source_id, host, branch)
 opal_server.scopes.owed_fetches:OwedFetches.next_clone async function ()
 opal_server.scopes.owed_fetches:OwedFetches.only_a_pass_asked function (source_id, branch)
 opal_server.scopes.owed_fetches:OwedFetches.past_retry_time function (source_id)
@@ -756,6 +759,37 @@ opal_server.scopes.record_encryption:ScopeRecordError.scope_id attribute
 opal_server.scopes.record_encryption:StoredValue attribute
 opal_server.scopes.record_encryption:UnknownRecordKeyError class (opal_server.scopes.record_encryption.ScopeRecordError)
 opal_server.scopes.record_encryption:validate_record_key_settings function ()
+opal_server.scopes.refused module
+opal_server.scopes.refused:MOST_NAMED attribute
+opal_server.scopes.refused:NOTE_PACE attribute
+opal_server.scopes.refused:RefusalNotes class ()
+opal_server.scopes.refused:RefusalNotes.__init__ function (pubsub_endpoint)
+opal_server.scopes.refused:RefusalNotes.refused function (source_id, branch, scope_id, *, since, ahead=...)
+opal_server.scopes.refused:RefusedScopes class ()
+opal_server.scopes.refused:RefusedScopes.__init__ function ()
+opal_server.scopes.refused:RefusedScopes.__len__ function ()
+opal_server.scopes.refused:RefusedScopes.drop function (source_id, branch)
+opal_server.scopes.refused:RefusedScopes.fetched function (source_id, asked)
+opal_server.scopes.refused:RefusedScopes.forget function (scope_id)
+opal_server.scopes.refused:RefusedScopes.named_on function (source_id, branch)
+opal_server.scopes.refused:RefusedScopes.needs function (source_id, branch)
+opal_server.scopes.refused:RefusedScopes.next_branch async function ()
+opal_server.scopes.refused:RefusedScopes.note function (note)
+opal_server.scopes.refused:RefusedScopes.scope_ids function ()
+opal_server.scopes.refused:RefusedScopes.take function (source_id, branch, *, met, on_branch)
+opal_server.scopes.refused:RefusedScopes.told function (scope_id, at)
+opal_server.scopes.refused:RefusedScopes.waits_since function (source_id, branch)
+opal_server.scopes.refused:RefusedScopesNote class (pydantic.BaseModel)
+opal_server.scopes.refused:RefusedScopesNote.ahead attribute
+opal_server.scopes.refused:RefusedScopesNote.branch attribute required
+opal_server.scopes.refused:RefusedScopesNote.refused_at attribute required
+opal_server.scopes.refused:RefusedScopesNote.refused_by attribute required
+opal_server.scopes.refused:RefusedScopesNote.scope_ids attribute required
+opal_server.scopes.refused:RefusedScopesNote.since attribute required
+opal_server.scopes.refused:RefusedScopesNote.source_id attribute required
+opal_server.scopes.refused:can_be_served async function (clone, branch, *, fetched_since=...)
+opal_server.scopes.refused:note_for_this_server function (data)
+opal_server.scopes.refused:this_server function ()
 opal_server.scopes.remote_check module
 opal_server.scopes.remote_check:CheckedClone class (typing.Protocol)
 opal_server.scopes.remote_check:CheckedClone.commits_of async function (branches)
@@ -833,7 +867,7 @@ opal_server.scopes.scope_repository:ScopeRepository.sealing_key_id attribute
 opal_server.scopes.scope_repository:reseal_at_start async function (repository, *, refuse)
 opal_server.scopes.service module
 opal_server.scopes.service:NewCommitsCallbacks class (opal_server.git_fetcher.PolicyFetcherCallbacks)
-opal_server.scopes.service:NewCommitsCallbacks.__init__ function (base_dir, scope_id, source, pubsub_endpoint, *, notify_all=..., recent=..., announce=...)
+opal_server.scopes.service:NewCommitsCallbacks.__init__ function (base_dir, scope_id, source, pubsub_endpoint, *, notify_all=..., recent=..., announce=..., told_everything=...)
 opal_server.scopes.service:NewCommitsCallbacks.on_fetched async function (moved)
 opal_server.scopes.service:NewCommitsCallbacks.on_update async function (old_head, head)
 opal_server.scopes.service:NewCommitsCallbacks.told attribute
@@ -854,6 +888,7 @@ opal_server.scopes.service:ScopesService.forget_scope function (scope_id)
 opal_server.scopes.service:ScopesService.note_answer function (source_id, clone, behind, *, again)
 opal_server.scopes.service:ScopesService.open_clone async function (source_id)
 opal_server.scopes.service:ScopesService.owed attribute
+opal_server.scopes.service:ScopesService.refused attribute
 opal_server.scopes.service:ScopesService.remote_check attribute
 opal_server.scopes.service:ScopesService.required_failing function ()
 opal_server.scopes.service:ScopesService.source_ids function ()
@@ -862,6 +897,7 @@ opal_server.scopes.service:ScopesService.stop async function ()
 opal_server.scopes.service:ScopesService.sync_scope async function (*, scope_id=..., scope=..., hinted_hash=..., force_fetch=..., notify_on_changes=..., req_time=..., honor_backoff=..., notify_all=..., expected_source_id=..., fresh_within=..., also_branches=..., counts_in_backoff=...)
 opal_server.scopes.service:ScopesService.sync_scopes async function (*, only_poll_updates=..., notify_on_changes=..., honor_backoff=..., run_due_repacks=...)
 opal_server.scopes.service:ScopesService.tell_owed_scopes async function ()
+opal_server.scopes.service:ScopesService.tell_refused_scopes async function ()
 opal_server.scopes.service:is_rego_source_file function (f, extensions=...)
 opal_server.scopes.source_changes module
 opal_server.scopes.source_changes:LastChanges class (typing.NamedTuple)

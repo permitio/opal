@@ -97,6 +97,9 @@ class NothingOwed:
     async def fetch_owed_clones(self) -> None:
         pass
 
+    async def tell_refused_scopes(self) -> None:
+        pass
+
 
 # --- scope repositories -------------------------------------------------------
 
@@ -260,6 +263,6 @@ UNUSED_SCOPES_SERVICE = NonCallableMock(spec_set=[])
 # AttributeError.
 UNUSED_PUBSUB_ENDPOINT = NonCallableMock(spec_set=[])
 
-# The PubSubEndpoint of a scopes router whose routes the test calls publish nothing: any use
-# of it raises AttributeError.
+# The PubSubEndpoint of a scopes router whose routes the test calls publish nothing it looks at:
+# any use of it raises AttributeError, which a policy request that asks for a fetch logs.
 NO_PUBSUB_ENDPOINT = NonCallableMock(spec_set=[])

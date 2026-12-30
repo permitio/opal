@@ -45,6 +45,7 @@ from opal_server.scopes.last_policy import (
 from opal_server.scopes.orphans import OrphanCloneSweeper, orphan_sweep_interval
 from opal_server.scopes.purge import LeaderScopePurger
 from opal_server.scopes.readiness import required_clones, required_source_ids
+from opal_server.scopes.refused import note_for_this_server
 from opal_server.scopes.remote_check import RemoteCheckTask, remote_check_interval
 from opal_server.scopes.scope_repository import (
     ScopeNotFoundError,
@@ -252,7 +253,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         super().__init__(*args, **kwargs)
         # Set in start(); None means "nothing to unsubscribe" (stop() without a
         # successful start, or a second stop()).
-        self._purger_sub_id: str | None = None
+        self._leader_sub_id: str | None = None
 
         redis_db = RedisDB(opal_server_config.REDIS_URL)
         source_changes = SourceChanges(redis_db)
@@ -278,7 +279,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
 
     @override
     async def start(self) -> None:
-        """Start the leader's sync passes, purge authorization, orphan sweep and remote check."""
+        """Start the leader's sync passes, subscriptions, orphan sweep and remote check."""
         await super().start()
         # Leader-only purge authorization: this task starts only on the leader, so
         # registering here (not at worker boot) preserves the invariant that
@@ -292,12 +293,17 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         # stop() would also drop the every-worker handle_purge_message
         # subscription (registered once at boot in server.py, never re-added) —
         # leaving this process deaf to fleet purges for the rest of its life.
-        # Our own id makes the leader subscription independently removable.
-        self._purger_sub_id = self._pubsub_endpoint.notifier.gen_subscriber_id()
+        # Our own id makes the leader's subscriptions independently removable.
+        self._leader_sub_id = self._pubsub_endpoint.notifier.gen_subscriber_id()
         await self._pubsub_endpoint.notifier.subscribe(
-            self._purger_sub_id,
+            self._leader_sub_id,
             [opal_server_config.SCOPES_PURGE_CHANNEL],
             self._purger.handle,
+        )
+        await self._pubsub_endpoint.notifier.subscribe(
+            self._leader_sub_id,
+            [opal_server_config.SCOPES_REFUSED_TOPIC],
+            self._on_refused,
         )
         # With POLICY_REFRESH_INTERVAL <= 0 this boot sync is the ONLY
         # pass-originated sync this process ever runs, so a source that failed
@@ -321,6 +327,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         )
         self._tasks.append(asyncio.create_task(self._service.tell_owed_scopes()))
         self._tasks.append(asyncio.create_task(self._service.fetch_owed_clones()))
+        self._tasks.append(asyncio.create_task(self._service.tell_refused_scopes()))
 
         if opal_server_config.POLICY_REFRESH_INTERVAL > 0:
             self._tasks.append(asyncio.create_task(self._periodic_polling()))
@@ -350,15 +357,19 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         # idempotent: the subscriber id is consumed on first use, signal_stop and
         # the drain are no-ops once done.
         #
-        # Stop accepting new purge messages first (cheap, non-blocking).
-        if self._purger_sub_id is not None:
-            sub_id, self._purger_sub_id = self._purger_sub_id, None
+        # Stop accepting new messages first (cheap, non-blocking).
+        if self._leader_sub_id is not None:
+            sub_id, self._leader_sub_id = self._leader_sub_id, None
             try:
                 await self._pubsub_endpoint.notifier.unsubscribe(
-                    sub_id, [opal_server_config.SCOPES_PURGE_CHANNEL]
+                    sub_id,
+                    [
+                        opal_server_config.SCOPES_PURGE_CHANNEL,
+                        opal_server_config.SCOPES_REFUSED_TOPIC,
+                    ],
                 )
             except Exception:
-                logger.exception("Failed to unsubscribe scope purge handler on stop")
+                logger.exception("Failed to unsubscribe the leader's handlers on stop")
         self._purger.signal_stop()
 
         # Cancel the passes and our tasks BEFORE draining the purges, not
@@ -392,6 +403,16 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                 timeout=_PURGE_DRAIN_TIMEOUT,
             )
         return result
+
+    async def _on_refused(self, _subscription: object, data: object) -> None:
+        """Take a worker's note of the scopes it refused their policy (scopes/refused.py).
+
+        It only goes on the list: publish() waits for its subscribers, a policy request's worker
+        among them.
+        """
+        note = note_for_this_server(data)
+        if note is not None:
+            self._service.refused.note(note)
 
     @override
     async def _catch_up_after_gap(self) -> None:

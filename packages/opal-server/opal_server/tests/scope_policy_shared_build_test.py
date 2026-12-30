@@ -13,6 +13,7 @@ the branch while it waits.
 
 import asyncio
 import threading
+import time
 from collections.abc import Awaitable, Callable, Hashable, Iterator
 from pathlib import Path
 from typing import cast, override
@@ -21,12 +22,14 @@ import httpx
 import pygit2
 import pytest
 from fastapi import FastAPI
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_common.tests.loop_clock import loop_turns
+from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import BranchHeadNotFoundError, GitPolicyFetcher
@@ -36,7 +39,7 @@ from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.shared_builds import SharedBuilds
 from opal_server.tests.git_clone import git_clone
-from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT, DisabledAuthenticator, ScopeStore
+from opal_server.tests.scope_fakes import DisabledAuthenticator, NullPubSub, ScopeStore
 from opal_server.tests.scope_policy_clone_wait_test import until
 
 _SIG = pygit2.Signature("opal-test", "opal-test@example.com")
@@ -95,6 +98,13 @@ class _Bed:
         self.clone = GitPolicyFetcher.repo_clone_path(base_dir, _scope("any", self.url).policy)
         git_clone(self.url, self.clone)
         write_clone_id_marker(self.clone / ".git", self.clone.name)
+        # A fetch from after every request here found the clone as it is, so that none is
+        # held for one, whichever commit its client has.
+        git_fetcher._write_fetch_marks(
+            self.clone / ".git" / git_fetcher._FETCH_MARKS_DIR,
+            [git_fetcher._FETCH_MARK_ALL],
+            time.time() + 3600,
+        )
 
     def fetcher(self, scope: Scope) -> GitPolicyFetcher:
         assert isinstance(scope.policy, GitPolicyScopeSource)
@@ -115,7 +125,10 @@ class _Bed:
         app = FastAPI()
         app.include_router(
             init_scope_router(
-                store, cast(JWTAuthenticator, DisabledAuthenticator()), NO_PUBSUB_ENDPOINT, service
+                store,
+                cast(JWTAuthenticator, DisabledAuthenticator()),
+                cast(PubSubEndpoint, NullPubSub()),
+                service,
             ),
             prefix="/scopes",
         )

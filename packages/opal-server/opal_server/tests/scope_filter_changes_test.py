@@ -171,6 +171,7 @@ def _state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0.0)
     monkeypatch.setattr(scopes_api, "_fresh_fetch_claims", OrderedDict())
     monkeypatch.setattr(scopes_api, "_ahead_first_held", OrderedDict())
+    monkeypatch.setattr(scopes_api, "_branch_first_missed", OrderedDict())
     GitPolicyFetcher.reset_caches()
     GitPolicyFetcher.source_backoff.clear()
     yield
@@ -204,6 +205,8 @@ async def _client_at_the_head(bed: _Bed, origin: GitOrigin) -> str:
     held = (await bed.policy()).json()
     assert held["hash"] == head
     assert set(held["manifest"]) == _FILES_BEFORE
+    # The fetch that a client with no policy asks for, which finds nothing new.
+    await bed.deliver()
     return head
 
 

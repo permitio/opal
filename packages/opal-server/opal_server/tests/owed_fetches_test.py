@@ -188,6 +188,44 @@ async def test_what_a_refresh_asked_for_comes_first_and_a_branch_without_scopes_
 
 
 @pytest.mark.asyncio
+async def test_a_branch_that_is_needed_is_fetched_in_5_seconds_unless_a_fetch_comes_first() -> None:
+    """The fetch the refused request asked for itself mostly does."""
+    clock = _StoppedClock()
+    fetches = OwedFetches()
+    fetches.need("a", HOST, "new")
+    fetches.need("b", "other.example.com", "new")
+    clock.advance(RETRY_PACE[0] - 1)
+    assert await _due(fetches) is None
+    fetches.need("a", HOST, "newer")
+    assert fetches.brought("b", "other.example.com", {"new"}) == {"new"}
+    clock.advance(1)
+
+    assert await _due(fetches) == "a"
+    assert fetches.asks("a", {"new", "newer"}) == ["new", "newer"]
+    assert await _due(fetches) is None
+    assert "b" not in fetches
+
+
+@pytest.mark.asyncio
+async def test_a_branch_that_is_needed_does_not_change_the_pace_of_a_clone_that_fails() -> None:
+    """Clients that ask in a loop would have a host that is down asked every 5 seconds."""
+    clock = _StoppedClock()
+    fetches = OwedFetches()
+    fetches.failed("a", HOST, ["main"], refreshed=True)
+    clock.advance(RETRY_PACE[0])
+    assert await _due(fetches) == "a"
+    fetches.run_ended("a")
+
+    fetches.need("a", HOST, "new")
+
+    clock.advance(RETRY_PACE[1] - 1)
+    assert await _due(fetches) is None
+    clock.advance(1)
+    assert await _due(fetches) == "a"
+    assert fetches.asks("a", {"main", "new"}) == ["main", "new"]
+
+
+@pytest.mark.asyncio
 async def test_a_commit_is_looked_for_every_30_seconds_for_10_minutes() -> None:
     clock = _StoppedClock()
     fetches = OwedFetches()

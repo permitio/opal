@@ -97,13 +97,13 @@ def _stored_with_clone(scope_id: str, url: str, origin: Path) -> Scope:
     return Scope(scope_id=scope_id, policy=source)
 
 
-def _client(*scopes: Scope) -> TestClient:
+def _client(*scopes: Scope, pubsub: _PubSub | None = None) -> TestClient:
     app = FastAPI()
     app.include_router(
         init_scope_router(
             cast(ScopeRepository, _Scopes(scopes)),
             cast(JWTAuthenticator, _Authenticator()),
-            cast(PubSubEndpoint, _PubSub()),
+            cast(PubSubEndpoint, pubsub or _PubSub()),
             UNUSED_SCOPES_SERVICE,
         ),
         prefix="/scopes",
@@ -214,6 +214,19 @@ def test_an_unknown_scope_is_not_served_a_default_scope_whose_source_is_refused(
     assert "from the clone" not in answer.text
     [error] = [e for e in _errors(logs) if "is not served" in e]
     assert LOCAL_SOURCES in error, error
+
+
+@pytest.mark.parametrize(("stored", "asked"), [("s", "s"), ("default", "unknown")])
+def test_no_fetch_is_asked_for_and_no_leader_told_of_a_refused_source(
+    origin: Path, stored: str, asked: str
+) -> None:
+    """No fetch heals it: a note of the refusal would have its branch fetched for nothing."""
+    pubsub = _PubSub()
+    http = _client(_stored_with_clone(stored, str(origin), origin), pubsub=pubsub)
+
+    assert http.get(f"/scopes/{asked}/policy").status_code == 503
+
+    assert pubsub.published == []
 
 
 def test_no_host_name_is_resolved_on_the_request_path(
