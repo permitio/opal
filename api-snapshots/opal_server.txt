@@ -305,6 +305,7 @@ opal_server.git_fetcher:GitPolicyFetcher.bundle_key function (base_hash)
 opal_server.git_fetcher:GitPolicyFetcher.can_be_fetched staticmethod function (branch, remote=...)
 opal_server.git_fetcher:GitPolicyFetcher.clone_source_id attribute
 opal_server.git_fetcher:GitPolicyFetcher.commit_time function (commit_hash)
+opal_server.git_fetcher:GitPolicyFetcher.commits_of async function (branches)
 opal_server.git_fetcher:GitPolicyFetcher.compared_heads attribute
 opal_server.git_fetcher:GitPolicyFetcher.current_pass_started staticmethod function ()
 opal_server.git_fetcher:GitPolicyFetcher.failures_logged attribute
@@ -339,6 +340,7 @@ opal_server.git_fetcher:GitPolicyFetcher.run_due_repack async staticmethod funct
 opal_server.git_fetcher:GitPolicyFetcher.run_due_repacks async staticmethod function (live_source_ids)
 opal_server.git_fetcher:GitPolicyFetcher.scope_branches attribute
 opal_server.git_fetcher:GitPolicyFetcher.scopes_behind async staticmethod function (clone, tracked, *, owes, only_moved, unless=..., remote=...)
+opal_server.git_fetcher:GitPolicyFetcher.source attribute
 opal_server.git_fetcher:GitPolicyFetcher.source_backoff attribute
 opal_server.git_fetcher:GitPolicyFetcher.source_id staticmethod function (source)
 opal_server.git_fetcher:GitPolicyFetcher.started_from_disk_at attribute
@@ -415,6 +417,7 @@ opal_server.git_fetcher:share_host function (url)
 opal_server.git_fetcher:shutdown_git_executor function ()
 opal_server.git_fetcher:source_busy function (source_id)
 opal_server.git_fetcher:sweep_scope_clone_leftovers function (base_dir)
+opal_server.git_fetcher:trouble_kind function (err)
 opal_server.git_fetcher:wait_for_git_op_gone async function (key, timeout)
 opal_server.git_fetcher:wait_for_scope_op_end async function (scope, bound)
 opal_server.git_fetcher:wait_for_scope_op_gone async function (scope, timeout)
@@ -748,16 +751,38 @@ opal_server.scopes.record_encryption:StoredValue attribute
 opal_server.scopes.record_encryption:UnknownRecordKeyError class (opal_server.scopes.record_encryption.ScopeRecordError)
 opal_server.scopes.record_encryption:validate_record_key_settings function ()
 opal_server.scopes.remote_check module
+opal_server.scopes.remote_check:CheckedClone class (typing.Protocol)
+opal_server.scopes.remote_check:CheckedClone.commits_of async function (branches)
+opal_server.scopes.remote_check:CheckedClone.list_remote_branches async function (lane)
+opal_server.scopes.remote_check:CheckedClone.source attribute
+opal_server.scopes.remote_check:Comparison class ()
+opal_server.scopes.remote_check:Comparison.__init__ function (lost, present, missing, behind)
+opal_server.scopes.remote_check:Comparison.behind attribute
+opal_server.scopes.remote_check:Comparison.lost attribute
+opal_server.scopes.remote_check:Comparison.missing attribute
+opal_server.scopes.remote_check:Comparison.present attribute
 opal_server.scopes.remote_check:OnList attribute
 opal_server.scopes.remote_check:RemoteCheck class (typing.Protocol)
 opal_server.scopes.remote_check:RemoteCheck.check_now async function (source_id)
 opal_server.scopes.remote_check:RemoteCheck.hurry function (source_id, *, noted_elsewhere=...)
+opal_server.scopes.remote_check:RemoteCheckTask class ()
+opal_server.scopes.remote_check:RemoteCheckTask.__init__ function (stored, readers=...)
+opal_server.scopes.remote_check:RemoteCheckTask.check_now async function (source_id)
+opal_server.scopes.remote_check:RemoteCheckTask.hurry function (source_id, *, noted_elsewhere=...)
+opal_server.scopes.remote_check:RemoteCheckTask.run async function ()
 opal_server.scopes.remote_check:RemoteList class ()
 opal_server.scopes.remote_check:RemoteList.__init__ function (source_id, lost, present, missing)
 opal_server.scopes.remote_check:RemoteList.lost attribute
 opal_server.scopes.remote_check:RemoteList.missing attribute
 opal_server.scopes.remote_check:RemoteList.present attribute
 opal_server.scopes.remote_check:RemoteList.source_id attribute
+opal_server.scopes.remote_check:StoredClones class (typing.Protocol)
+opal_server.scopes.remote_check:StoredClones.branches_of function (source_id)
+opal_server.scopes.remote_check:StoredClones.fetch function (source_id, branches)
+opal_server.scopes.remote_check:StoredClones.open async function (source_id)
+opal_server.scopes.remote_check:StoredClones.source_ids function ()
+opal_server.scopes.remote_check:StoredClones.still_named async function (source_id, branches)
+opal_server.scopes.remote_check:compare function (named, listed, before, after)
 opal_server.scopes.remote_check:remote_check_interval function ()
 opal_server.scopes.scope_repository module
 opal_server.scopes.scope_repository:ResealPlan class ()

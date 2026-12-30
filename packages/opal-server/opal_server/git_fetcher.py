@@ -1035,7 +1035,7 @@ _FAILURES_LOGGED_EVERY_TIME = (
 )
 
 
-def _trouble_kind(err: BaseException) -> TroubleKind:
+def trouble_kind(err: BaseException) -> TroubleKind:
     """Whether a clone or fetch that failed may work when tried again, or needs a repair first."""
     if isinstance(err, _FAILURES_LOGGED_EVERY_TIME):
         return TroubleKind.NO_ACCESS
@@ -5190,7 +5190,7 @@ class GitPolicyFetcher(PolicyFetcher):
         A failure of a sync that does not count in the backoff is only noted
         as the source's trouble (source_trouble).
         """
-        kind = _trouble_kind(err)
+        kind = trouble_kind(err)
         self._note_trouble(kind)
         source_trouble.note_failure(self._source_id, kind)
         if self._counts_in_backoff:
@@ -7399,6 +7399,30 @@ class GitPolicyFetcher(PolicyFetcher):
             err=type(err).__name__,
         )
 
+    async def commits_of(self, branches: Collection[str]) -> dict[str, str]:
+        """Read the commit that the clone has for each of ``branches`` of the source.
+
+        Without the clone's lock_source, on a handle of its own, off the event
+        loop. A branch the clone does not have is left out, so there is none
+        when there is no clone or it is not this source's (clone_id_problem).
+
+        Raises:
+            OSError: the clone could not be read for a reason of the server's.
+            pygit2.GitError: the clone is damaged.
+        """
+        return await run_sync(self._commits_of, branches)
+
+    def _commits_of(self, branches: Collection[str]) -> dict[str, str]:
+        path = self._repo_path
+        if clone_id_problem(path) is not None or not (path / ".git").is_dir():
+            return {}
+        repo = Repository(str(path))
+        try:
+            heads = self._heads(repo, branches)
+        finally:
+            repo.free()
+        return {branch: head for branch, head in heads.items() if head is not None}
+
     async def list_remote_branches(self, lane: int) -> dict[str, str]:
         """Ask the source's remote for its branches: the commit of each (cli_list_branches).
 
@@ -8520,6 +8544,11 @@ class GitPolicyFetcher(PolicyFetcher):
     def clone_source_id(self) -> str:
         """The source id of this fetcher's source: the clone it reads."""
         return self._source_id
+
+    @property
+    def source(self) -> GitPolicyScopeSource:
+        """The scope's policy source, with its credentials."""
+        return self._source
 
     @property
     def branch(self) -> str:

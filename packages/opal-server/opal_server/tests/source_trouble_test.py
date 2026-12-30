@@ -14,7 +14,7 @@ from opal_server.git_cli import (
     GitCliRefusedSourceError,
     GitCliTimeoutError,
 )
-from opal_server.git_fetcher import GitPolicyFetcher, _trouble_kind
+from opal_server.git_fetcher import GitPolicyFetcher, trouble_kind
 from opal_server.source_trouble import TroubleKind
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.scope_fakes import git_scope
@@ -46,7 +46,7 @@ def _clean_fetcher_state() -> Iterator[None]:
     ids=str,
 )
 def test_what_a_failed_fetch_says_of_the_next_one(error: Exception, kind: TroubleKind) -> None:
-    assert _trouble_kind(error) is kind
+    assert trouble_kind(error) is kind
 
 
 def test_a_trouble_lasts_from_its_first_failure_to_the_next_success() -> None:
