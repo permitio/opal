@@ -1306,7 +1306,7 @@ In scopes mode (`OPAL_SCOPES=true`) this same flag enables the **scopes sync tas
 
 Default: `0`
 
-In scopes mode (`OPAL_SCOPES=true`, with `OPAL_REPO_WATCHER_ENABLED` on): seconds between the leader worker's periodic sync passes, which fetch the sources of the scopes whose policy sets `poll_updates` and notify their clients of changes. A periodic pass doesn't wait for a sync pass of every scope (at start, after a backbone gap, `POST /scopes/refresh`): it runs beside it, and only one periodic pass runs at a time. `0` or less (the default) runs no periodic pass. Outside scopes mode it is not used: the policy repository is polled every `OPAL_POLICY_REPO_POLLING_INTERVAL` seconds.
+In scopes mode (`OPAL_SCOPES=true`, with `OPAL_REPO_WATCHER_ENABLED` on): seconds between the leader worker's periodic sync passes, which fetch the sources of the scopes whose policy sets `poll_updates` and notify their clients of changes. A periodic pass doesn't wait for a sync pass of every scope (at start, after a backbone gap, `POST /scopes/refresh`): it runs beside it, and only one periodic pass runs at a time. It reads only the records of the scopes with `poll_updates` from Redis, and every scope's record when they were last all read 10 minutes ago or more. `0` or less (the default) runs no periodic pass. Outside scopes mode it is not used: the policy repository is polled every `OPAL_POLICY_REPO_POLLING_INTERVAL` seconds.
 
 #### OPAL_POLICY_REPO_POLLING_INTERVAL
 

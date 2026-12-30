@@ -659,6 +659,13 @@ class _ClonesSize:
 # again, at most every _RESCAN_SECONDS, before an op is refused or stopped
 # (clones removed meanwhile, and other processes' ops). Per process.
 _clone_sizes: dict[str, _ClonesSize] = {}
+# What a clone's git directory (its absolute path) took on disk apart from its
+# objects, when it was last read whole (measure_clone). With what its objects
+# take, which is cheap to read, it is what the clone takes as its next op
+# starts (_read_disk_watch): a clone of many refs takes long to walk, and is
+# walked once for each op, after it. Per process.
+_apart_from_objects: dict[str, int] = {}
+# Guards both.
 _clone_sizes_lock = threading.Lock()
 # (pid, path) of each size that could not be read and was warned of
 # (_warn_size_unread).
@@ -763,7 +770,7 @@ def clones_total(clones_dir: Path, *, again: bool = False) -> int:
     """Return what the clones in ``clones_dir`` take on disk together.
 
     What the clones in ``clones_dir`` take on disk together: read whole the
-    first time (and with ``again``), else as each op left it (note_clone_size).
+    first time (and with ``again``), else as each op left it (measure_clone).
 
     Off the event loop the first time: it walks every clone.
     """
@@ -778,29 +785,69 @@ def clones_total(clones_dir: Path, *, again: bool = False) -> int:
         return sum(known.sizes.values())
 
 
-def note_clone_size(repo_path: Path) -> None:
-    """Note what the clone at ``repo_path`` takes on disk after an op on it.
+def measure_clone(repo_path: Path) -> int:
+    """Read what the clone at ``repo_path`` takes on disk after an op on it, and note it.
 
-    After an op on the clone at ``repo_path``: what it takes on disk now,
-    for clones_total; nothing without SCOPES_GIT_MAX_TOTAL_CLONE_BYTES, or
-    before the clones were read once.
+    The one whole read of the clone that an op on it needs, for both size
+    limits: the size it returns is held to SCOPES_GIT_MAX_CLONE_BYTES, and
+    noted for where the clone's next op starts from (_read_disk_watch) and,
+    once the clones were read, for clones_total.
 
-    Off the event loop: it walks the
-    clone.
+    Args:
+        repo_path: The clone.
+
+    Returns:
+        The size as git_dir_bytes counts it: 0 for a clone that is gone, and,
+        with nothing read, when neither SCOPES_GIT_MAX_CLONE_BYTES nor
+        SCOPES_GIT_MAX_TOTAL_CLONE_BYTES is set.
+
+    Off the event loop: it walks the clone.
     """
-    if not max_total_clone_bytes():
-        return
-    key = _absolute_path(Path(repo_path).parent)
-    with _clone_sizes_lock:
-        known = _clone_sizes.get(key)
-    if known is None:
-        return
-    size = _disk_bytes(Path(repo_path))
+    total_limit = max_total_clone_bytes()
+    if not total_limit and not max_clone_bytes():
+        return 0
+    repo_path = Path(repo_path)
+    git_dir = repo_path / ".git"
+    size = git_dir_bytes(git_dir)
+    apart = max(size - _objects_bytes(git_dir / "objects"), 0)
     with _clone_sizes_lock:
         if size:
-            known.sizes[Path(repo_path).name] = size
+            _apart_from_objects[_absolute_path(git_dir)] = apart
         else:
-            known.sizes.pop(Path(repo_path).name, None)
+            _apart_from_objects.pop(_absolute_path(git_dir), None)
+    if total_limit:
+        _note_in_total(repo_path, size + _own_bytes(repo_path) + _own_bytes(git_dir))
+    return size
+
+
+def _own_bytes(directory: Path) -> int:
+    """What ``directory`` itself takes on disk, without what it holds; 0 when it is gone."""
+    try:
+        return os.lstat(directory).st_blocks * 512
+    except OSError:
+        return 0
+
+
+def _note_in_total(repo_path: Path, size: int) -> None:
+    """Note the clone's ``size`` for clones_total; nothing before the clones were read once."""
+    with _clone_sizes_lock:
+        known = _clone_sizes.get(_absolute_path(repo_path.parent))
+        if known is None:
+            return
+        if size:
+            known.sizes[repo_path.name] = size
+        else:
+            known.sizes.pop(repo_path.name, None)
+
+
+def forget_clone_size(repo_path: Path) -> None:
+    """Forget what measure_clone noted for the next op on a clone that was removed.
+
+    Args:
+        repo_path: The clone.
+    """
+    with _clone_sizes_lock:
+        _apart_from_objects.pop(_absolute_path(Path(repo_path) / ".git"), None)
 
 
 def total_problem(clones_dir: Path, adding: int = 0) -> str | None:
@@ -4956,7 +5003,7 @@ async def _end_git_op(group: _Group, op: _Op, redact: Callable[[str], str]) -> N
     raise GitCliError(status, group.stderr_tail(redact))
 
 
-@dataclass(frozen=True)
+@dataclass
 class _DiskWatch:
     """What an op's download is held to while git runs.
 
@@ -4972,6 +5019,10 @@ class _DiskWatch:
     clone_before: int
     # What objects_dir held before git started.
     objects_before: int
+    # clone_before comes from the read after the clone's last op, and not from
+    # one of its own. What was removed since (a repack removes a file per ref)
+    # is still in it.
+    before_is_noted: bool = False
 
     def problem(self) -> Exception | None:
         """Return why the op must be stopped now, or None.
@@ -4985,7 +5036,7 @@ class _DiskWatch:
         Off the event loop: it reads the filesystem.
         """
         grown = max(_objects_bytes(self.objects_dir) - self.objects_before, 0)
-        if self.clone_limit and self.clone_before + grown > self.clone_limit:
+        if self._past_clone_limit(grown):
             return CloneTooLargeError(
                 f"the clone takes {self.clone_before + grown} bytes with what git "
                 "downloaded into it so far, past SCOPES_GIT_MAX_CLONE_BYTES "
@@ -4996,6 +5047,18 @@ class _DiskWatch:
         )
         return None if problem is None else LowDiskSpaceError(problem)
 
+    def _past_clone_limit(self, grown: int) -> bool:
+        """Whether the clone, ``grown`` by that much, is past SCOPES_GIT_MAX_CLONE_BYTES.
+
+        Git is never stopped for a noted size alone: the clone is read whole first, once.
+        """
+        if not self.clone_limit or self.clone_before + grown <= self.clone_limit:
+            return False
+        if self.before_is_noted and self.objects_dir is not None:
+            self.clone_before = max(git_dir_bytes(self.objects_dir.parent) - grown, 0)
+            self.before_is_noted = False
+        return self.clone_before + grown > self.clone_limit
+
 
 async def _read_disk_watch(op: _Op) -> _DiskWatch | None:
     """Return the op's _DiskWatch, read before git starts.
@@ -5004,20 +5067,32 @@ async def _read_disk_watch(op: _Op) -> _DiskWatch | None:
     git writes is then all counted, and once. None when there is nothing to
     watch: SCOPES_GIT_MIN_FREE_BYTES off, and neither
     SCOPES_GIT_MAX_TOTAL_CLONE_BYTES nor SCOPES_GIT_MAX_CLONE_BYTES set.
+
+    The clone is read whole here only when no op of this process measured it
+    before (measure_clone): otherwise its objects are, and the rest is as
+    noted then.
     """
     clone_limit = max_clone_bytes()
     if floor_off() and not max_total_clone_bytes() and not clone_limit:
         return None
-    clone_before = 0
-    if clone_limit and op.objects_dir is not None:
-        clone_before = await _off_loop(git_dir_bytes, op.objects_dir.parent)
     objects_before = await _off_loop(_objects_bytes, op.objects_dir)
+    clone_before = 0
+    noted = None
+    if clone_limit and op.objects_dir is not None:
+        git_dir = op.objects_dir.parent
+        with _clone_sizes_lock:
+            noted = _apart_from_objects.get(_absolute_path(git_dir))
+        if noted is None:
+            clone_before = await _off_loop(git_dir_bytes, git_dir)
+        else:
+            clone_before = noted + objects_before
     return _DiskWatch(
         clones_dir=op.repo_path.parent,
         objects_dir=op.objects_dir,
         clone_limit=clone_limit,
         clone_before=clone_before,
         objects_before=objects_before,
+        before_is_noted=noted is not None,
     )
 
 

@@ -1317,6 +1317,13 @@ branch that many share. Nor do the scopes with `poll_updates`: their periodic
 pass runs beside a sync pass of every scope. While such a pass runs, it is the
 one that tells the scopes of a branch that more than 8 of them use.
 
+The periodic pass reads the records of the scopes with `poll_updates` from
+Redis, not those of every scope. Each server learns of a scope that starts or
+stops polling from the message a `PUT` or a `DELETE` sends to all of them. When
+that message is lost, the server finds out from the first periodic pass that
+starts 10 minutes or more after every record was last read: it reads them all
+again.
+
 Each server has clones of its own, and fetches for itself. When a fetch for a
 refresh or a policy request brings new commits, the server announces them to
 the other servers before it tells its clients. A server whose clone doesn't

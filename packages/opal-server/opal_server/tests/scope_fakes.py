@@ -118,6 +118,16 @@ class FirstOnAll:
         return next((scope for scope in await self.all() if matches(scope)), None)
 
 
+class AllOfOnAll:
+    """``ScopeRepository.all_of`` for a fake with an ``all``, which it reads.
+
+    For the fakes a poll reads: a pass over the scopes with ``poll_updates`` alone uses ``all_of``.
+    """
+
+    async def all_of(self: _ReadsEveryScope, scope_ids: Sequence[str]) -> list[Scope]:
+        return [scope for scope in await self.all() if scope.scope_id in scope_ids]
+
+
 class _StoresScopes(Protocol):
     async def put(self, scope: Scope) -> None: ...
 
@@ -148,8 +158,8 @@ class ScopeStore:
         return list(self.scopes.values())
 
 
-class ReadOnlyScopeStore:
-    """The scopes it was made with, which a test sees only through ``get`` and ``all``."""
+class ReadOnlyScopeStore(AllOfOnAll):
+    """The scopes it was made with, which a test sees only through its reads."""
 
     def __init__(self, scopes: Iterable[Scope]) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
@@ -163,7 +173,7 @@ class ReadOnlyScopeStore:
         return list(self._scopes.values())
 
 
-class YieldingScopeStore:
+class YieldingScopeStore(AllOfOnAll):
     """The scopes it was made with; every read lets the other tasks run first.
 
     Every read lets the other tasks run first, as a read from Redis does.
@@ -183,7 +193,7 @@ class YieldingScopeStore:
         return list(self._scopes.values())
 
 
-class WritableScopeStore(PutNewOnPut):
+class WritableScopeStore(AllOfOnAll, PutNewOnPut):
     """The scopes it was made with and the ones put since, by id, in ``scopes``."""
 
     def __init__(self, scopes: Iterable[Scope] = ()) -> None:

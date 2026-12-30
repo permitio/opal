@@ -29,6 +29,7 @@ import contextlib
 import datetime as dt
 import math
 import os
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Hashable, Iterator
@@ -47,7 +48,7 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock, loop_turns
-from opal_server import git_fetcher
+from opal_server import git_cli, git_fetcher
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import GitCliError
 from opal_server.git_fetcher import GitPolicyFetcher, fetch_mark_after
@@ -58,6 +59,7 @@ from opal_server.scopes.service import ScopesService
 from opal_server.tests import git_host_share_test as host_share
 from opal_server.tests import scope_policy_clone_wait_test as clone_wait
 from opal_server.tests.conftest import GitHttpServer, GitOrigin
+from opal_server.tests.git_clone import remote_refs
 from opal_server.tests.git_host_share_test import _hang, _Release
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import ScopeStore as _Scopes
@@ -1708,6 +1710,79 @@ def test_the_wait_defaults_to_10_seconds() -> None:
 
 
 # --- the marks the wait reads -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_fetch_mark_is_written_before_the_size_is_read(
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: Emitted,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request goes on once the fetch worked, however long the clone takes to measure.
+
+    Mutation: measuring the clone before its fetch is on record holds the request until the read
+    ends, which here is after its wait ("timeout").
+    """
+    bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
+    new = origin.commit("master")
+    bed.leader.on_publish = bed.sync_after(0)
+    measured = git_cli.git_dir_bytes
+    read_begun, read_on = threading.Event(), threading.Event()
+
+    def _held(git_dir: Path) -> int:
+        read_begun.set()
+        read_on.wait(2 * _WAIT)
+        return measured(git_dir)
+
+    monkeypatch.setattr(git_cli, "git_dir_bytes", _held)
+
+    try:
+        async with bed.client() as client:
+            r = await client.get("/scopes/live/policy")
+        assert not read_on.is_set()
+    finally:
+        read_on.set()
+        await asyncio.gather(*bed.leader.tasks)
+
+    assert _outcomes(emitted) == ["fetched"]
+    assert r.json()["hash"] == new
+    assert read_begun.is_set(), "the clone was not measured after its fetch"
+
+
+@pytest.mark.parametrize("total", [0, 1024**4], ids=["one-limit", "both-limits"])
+@pytest.mark.asyncio
+async def test_the_size_is_read_once_for_each_fetch(
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    total: int,
+) -> None:
+    """The refs of a clone can be tens of thousands of files, and each read walks them all.
+
+    Mutation: a read of its own before git starts, for the limit of one clone or for the total,
+    fails here.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_TOTAL_CLONE_BYTES", total)
+    bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
+    new = origin.commit("master")
+    disk_bytes = git_cli._disk_bytes
+    refs_read: list[Path] = []
+
+    def _counted(path: Path) -> int:
+        if (path.parent.name, path.name) == (".git", "refs"):
+            refs_read.append(path)
+        return disk_bytes(path)
+
+    monkeypatch.setattr(git_cli, "_disk_bytes", _counted)
+
+    await bed.service.sync_scope(scope_id="live", force_fetch=True)
+
+    assert remote_refs(bed.clone)["refs/remotes/origin/master"] == new
+    assert refs_read == [bed.clone / ".git" / "refs"]
 
 
 def test_fetch_mark_after_reads_the_branch_all_and_failed_marks(tmp_path: Path) -> None:

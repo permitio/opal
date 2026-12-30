@@ -72,12 +72,10 @@ from opal_server.git_cli import (
     cli_list_branches,
     clone_id_problem,
     clone_timeout,
-    git_dir_bytes,
     host_key_record,
     known_hosts_file,
     max_clone_bytes,
-    max_total_clone_bytes,
-    note_clone_size,
+    measure_clone,
     refuse_low_disk,
     ssh_host_port,
     stored_remote_url,
@@ -2894,6 +2892,7 @@ def _rmtree_unless_locked(path: str, *, remove_lock_file: bool = False) -> bool:
         try:
             _rmtree_clone(path)
         finally:
+            git_cli.forget_clone_size(repo_path)
             if remove_lock_file:
                 _remove_lock_file_of_gone_clone(repo_path, fd)
     finally:
@@ -5136,6 +5135,9 @@ class GitPolicyFetcher(PolicyFetcher):
         self.trouble: TroubleKind | None = None
         # A clone or fetch of this sync was tried, and failed.
         self.fetch_failed = False
+        # What the clone took on disk after this fetcher's last op on it
+        # (_measure_clone).
+        self._clone_bytes = 0
         # The sync was asked for a commit, and did not find it on the scope's
         # branch before it fetched. Whether its fetch brought it is not in here.
         self.hint_unmet = False
@@ -6440,16 +6442,14 @@ class GitPolicyFetcher(PolicyFetcher):
         # with no await between.
         requested, taken = self._take_batch_for_fetch(pass_started, fresh_within)
         fetch_started = dt.datetime.now(dt.UTC)
-        outcome = _FetchOutcome.NOT_REACHED
         try:
-            await self._note_heads(repo, taken)
-            await self._fetch(repo, requested)
+            await self._fetch_on_record(repo, requested, taken, fetch_started)
         except (ScopeSourceRefusedError, GitCliLocalError) as exc:
             # Not reached: the change check below still reads what
             # the clone holds.
             self._count_not_reached("fetch", exc)
+            return _SyncFetch.NOT_FETCHED
         except GitCliHostKeyError as exc:
-            outcome = _FetchOutcome.FAILED
             self._count_host_key_refusal("fetch", exc)
             return _SyncFetch.SYNC_ENDS
         except CloneTooLargeError as exc:
@@ -6457,7 +6457,6 @@ class GitPolicyFetcher(PolicyFetcher):
             # remote was reached, and the clone is as it
             # was. The syncs this fetch carried fetch once
             # more when the backoff allows, not each at once.
-            outcome = _FetchOutcome.FAILED
             await self._refuse_too_large("fetch", exc)
             return _SyncFetch.SYNC_ENDS
         except TimeoutError as exc:
@@ -6465,15 +6464,13 @@ class GitPolicyFetcher(PolicyFetcher):
             # past the limit in the last half second, or
             # a clone past it already, which the watch had
             # yet to read: not kept until the next fetch.
-            too_large = await self._past_size_limit()
+            too_large = self._past_size_limit()
             if too_large is not None:
                 await self._refuse_too_large("fetch", too_large)
             else:
-                outcome = _FetchOutcome.FAILED
                 self._count_fetch_timeout(exc)
             return _SyncFetch.SYNC_ENDS
         except (pygit2.GitError, GitCliError) as exc:
-            outcome = _FetchOutcome.FAILED
             # The fast-fail half of the same problem, on a
             # source that already has a local copy: revoked
             # credentials or a deleted remote fail here in
@@ -6493,22 +6490,56 @@ class GitPolicyFetcher(PolicyFetcher):
             repeated = self._failure_log_level(exc) == "DEBUG"
             self._repeated_failure = exc if repeated else None
             raise
-        else:
-            too_large = await self._past_size_limit()
-            if too_large is not None:
-                await self._refuse_too_large("fetch", too_large)
-                return _SyncFetch.SYNC_ENDS
-            await run_sync(self._forget_url_credentials)
+        too_large = self._past_size_limit()
+        if too_large is not None:
+            # On record as done before its size was read: no sync it carried
+            # may go by that, now that the clone is not kept.
+            await self._record_fetch(requested, taken, fetch_started, _FetchOutcome.FAILED)
+            await self._refuse_too_large("fetch", too_large)
+            return _SyncFetch.SYNC_ENDS
+        await run_sync(self._forget_url_credentials)
+        if requested is None:
+            GitPolicyFetcher.repos_last_fetched[self._source_id] = fetch_started
+        self._clear_source_backoff()
+        self.fetched = requested
+        logger.debug("Fetch completed: {}", redact_url(self._source.url))
+        return _SyncFetch.FETCHED
+
+    async def _fetch_on_record(
+        self,
+        repo: Repository,
+        requested: frozenset[str] | None,
+        taken: frozenset[str],
+        started: dt.datetime,
+    ) -> None:
+        """Fetch the clone's remote, record how that ended, then measure the clone.
+
+        In this order: a policy request waiting for this fetch goes on once
+        the clone's fetch marks say how it ended (fetch_mark_after), and the
+        read of a clone with many refs can take longer than the fetch did.
+
+        Args:
+            repo: The clone.
+            requested: The branches to ask for; None for every branch.
+            taken: The branches the fetch carries for other syncs.
+            started: When the fetch started.
+
+        Raises:
+            Exception: whatever _note_heads and _fetch raise.
+        """
+        outcome = _FetchOutcome.NOT_REACHED
+        try:
+            await self._note_heads(repo, taken)
+            await self._fetch(repo, requested)
             outcome = _FetchOutcome.SUCCEEDED
-            if requested is None:
-                GitPolicyFetcher.repos_last_fetched[self._source_id] = fetch_started
-            self._clear_source_backoff()
-            self.fetched = requested
-            logger.debug("Fetch completed: {}", redact_url(self._source.url))
-            return _SyncFetch.FETCHED
+        except ScopeSourceRefusedError, GitCliLocalError:
+            raise
+        except CloneTooLargeError, TimeoutError, pygit2.GitError, GitCliError:
+            outcome = _FetchOutcome.FAILED
+            raise
         finally:
-            await self._record_fetch(requested, taken, fetch_started, outcome)
-        return _SyncFetch.NOT_FETCHED
+            await self._record_fetch(requested, taken, started, outcome)
+            await self._measure_clone()
 
     def _kind_of_last_failure(self) -> TroubleKind:
         """Why the source's last clone or fetch, which stood in for this sync's own, failed."""
@@ -6731,6 +6762,8 @@ class GitPolicyFetcher(PolicyFetcher):
     @contextmanager
     def sync_pass(
         tracked_branches: Mapping[str, AbstractSet[str]] | None = None,
+        *,
+        complete: bool = True,
     ) -> Generator[_SyncPass]:
         """Count a sync pass's phases as in flight and record the pass's start.
 
@@ -6742,12 +6775,14 @@ class GitPolicyFetcher(PolicyFetcher):
         its due repacks only after it exits.
 
         Args:
-            tracked_branches: Source id -> the branches the pass's scopes
-                track on that clone, for its git command-line fetches to
-                ask for. Given, it lists every stored scope's branch, and
-                what was logged of a missing branch no scope is on any more
-                (missing_branches) is forgotten, as is what was reported of
-                its history (history_checked).
+            tracked_branches: Source id -> the branches the stored scopes
+                track on that clone, for the pass's git command-line fetches
+                to ask for.
+            complete: Whether ``tracked_branches``, when given, lists every
+                stored scope's branch. Then what was logged of a missing
+                branch no scope is on any more (missing_branches) is
+                forgotten, as is what was reported of its history
+                (history_checked).
 
         Yields:
             The pass, which counts the scopes it told (``told``).
@@ -6757,7 +6792,7 @@ class GitPolicyFetcher(PolicyFetcher):
             source_id: frozenset(branches)
             for source_id, branches in (tracked_branches or {}).items()
         }
-        if tracked_branches is not None:
+        if tracked_branches is not None and complete:
             GitPolicyFetcher._forget_untracked_missing_branches(tracked)
             for source_id, branch in list(GitPolicyFetcher.history_checked):
                 if branch not in tracked.get(source_id, ()):
@@ -6799,7 +6834,7 @@ class GitPolicyFetcher(PolicyFetcher):
         return sync_pass.started if sync_pass is not None else None
 
     @staticmethod
-    async def run_due_repacks(live_source_ids: AbstractSet[str]) -> None:
+    async def run_due_repacks(live_source_ids: AbstractSet[str] | None) -> None:
         """Repack every clone a fetch marked due: the sync pass's last step.
 
         Run after every notification of the pass, so within one pass a
@@ -6813,13 +6848,14 @@ class GitPolicyFetcher(PolicyFetcher):
         skipped.
 
         A mark whose source no scope uses any more (``live_source_ids``:
-        every scope's, read at the start of the pass) is dropped. The rest
+        every scope's, read at the start of the pass) is dropped; none is
+        when that is None, for a pass that did not read every scope. The rest
         go through run_due_repack. Like the sync it ends, never fails the
         pass: nothing but CancelledError (or another BaseException) leaves
         it.
         """
         for source_id in list(_repacks_due):
-            if source_id not in live_source_ids:
+            if live_source_ids is not None and source_id not in live_source_ids:
                 _repacks_due.pop(source_id, None)
                 continue
             await GitPolicyFetcher.run_due_repack(source_id, wait_for_lock=False)
@@ -7333,10 +7369,7 @@ class GitPolicyFetcher(PolicyFetcher):
         return found is not None and found != "" and git_path.exists()
 
     async def _fetch(self, repo: Repository, branches: frozenset[str] | None = None) -> None:
-        """Fetch the clone's remote with git, then measure the clone.
-
-        Fetch the clone's remote with git, then measure the clone
-        (SCOPES_GIT_MAX_TOTAL_CLONE_BYTES).
+        """Fetch the clone's remote with git.
 
         Pruned when configured, so a branch deleted on the remote leaves
         the clone: otherwise its stale remote-tracking ref is served as the
@@ -7348,22 +7381,6 @@ class GitPolicyFetcher(PolicyFetcher):
             ScopeSourceRefusedError: the source's URL is one this server's
                 settings refuse (_check_source_allowed); nothing ran.
         """
-        try:
-            await self._fetch_unmeasured(repo, branches)
-        finally:
-            await self._measure_clone()
-
-    async def _measure_clone(self) -> None:
-        """Note what the clone takes on disk after an op on it.
-
-        After an op on the clone: what it takes on disk now, for
-        SCOPES_GIT_MAX_TOTAL_CLONE_BYTES (git_cli.note_clone_size).
-        """
-        if max_total_clone_bytes():
-            await run_sync(note_clone_size, self._repo_path)
-
-    async def _fetch_unmeasured(self, repo: Repository, branches: frozenset[str] | None) -> None:
-        """_fetch's fetch itself."""
         resolved, timeout = await self._check_source_allowed()
         narrow: dict[str, list[str]] = {}
         if branches is not None:
@@ -7390,6 +7407,14 @@ class GitPolicyFetcher(PolicyFetcher):
                 hosts=self._network_hosts(resolved),
                 scope=self._scope_id,
             )
+
+    async def _measure_clone(self) -> None:
+        """Read what the clone takes on disk after an op on it, once for both size limits.
+
+        For _past_size_limit, and noted for the clone's next op and for the
+        total of the clones (git_cli.measure_clone).
+        """
+        self._clone_bytes = await run_sync(measure_clone, self._repo_path)
 
     def _narrow_fetch_args(
         self, repo: Repository, branches: frozenset[str]
@@ -7504,7 +7529,7 @@ class GitPolicyFetcher(PolicyFetcher):
         """Clone the source with git, then measure it; return a handle on the clone.
 
         Clone the source to the clone path with git, then measure it
-        (SCOPES_GIT_MAX_TOTAL_CLONE_BYTES); a handle on the clone.
+        (_measure_clone); a handle on the clone.
 
         Raises:
             ScopeSourceRefusedError: the source's URL is one this server's
@@ -7705,22 +7730,20 @@ class GitPolicyFetcher(PolicyFetcher):
         _set_reflogs_aside(git_dir)
         _remove_reflogs_set_aside(git_dir)
 
-    async def _past_size_limit(self) -> CloneTooLargeError | None:
+    def _past_size_limit(self) -> CloneTooLargeError | None:
         """Return the error for a clone past SCOPES_GIT_MAX_CLONE_BYTES, or None.
 
         Once a clone or fetch ended, or was stopped: the error for a clone
-        past SCOPES_GIT_MAX_CLONE_BYTES (its git directory's size on disk,
-        git_cli.git_dir_bytes, as the op's watch counts it), or None (within
-        it, gone, or no limit).
+        past SCOPES_GIT_MAX_CLONE_BYTES (its git directory's size on disk, as
+        _measure_clone read it after that op), or None (within it, gone, or no
+        limit).
         """
         limit = max_clone_bytes()
-        if not limit:
-            return None
-        size = await run_sync(git_dir_bytes, self._repo_path / ".git")
-        if size <= limit:
+        if not limit or self._clone_bytes <= limit:
             return None
         return CloneTooLargeError(
-            f"the clone takes {size} bytes, past SCOPES_GIT_MAX_CLONE_BYTES ({limit} bytes)"
+            f"the clone takes {self._clone_bytes} bytes, past SCOPES_GIT_MAX_CLONE_BYTES "
+            f"({limit} bytes)"
         )
 
     async def _refuse_too_large(self, op: str, err: CloneTooLargeError) -> None:
@@ -7744,7 +7767,7 @@ class GitPolicyFetcher(PolicyFetcher):
             scope=self._scope_id,
             err=str(err),
         )
-        if await self._past_size_limit() is None:
+        if self._past_size_limit() is None:
             return
         GitPolicyFetcher.forget_repo(str(self._repo_path))
         try:
@@ -7875,7 +7898,7 @@ class GitPolicyFetcher(PolicyFetcher):
             clone_started: When the clone started, which it counts as a
                 fetch of every branch from.
         """
-        too_large = await self._past_size_limit()
+        too_large = self._past_size_limit()
         if too_large is not None:
             repo.free()
             await self._refuse_too_large("clone", too_large)

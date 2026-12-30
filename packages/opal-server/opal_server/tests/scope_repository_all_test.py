@@ -1,4 +1,4 @@
-"""ScopeRepository.all, first and get_many read in a few round trips and parse off the loop.
+"""ScopeRepository's reads of many scopes take a few round trips and parse off the loop.
 
 They read every stored scope, or those of the ids given, in a few round
 trips of single-key commands.
@@ -7,8 +7,8 @@ A sync pass starts with all(). Read a key at a time, each scope cost a
 round trip, and every record was parsed on the loop. SCAN pages of 1,000
 keys are read with one pipeline of GETs each (an MGET would span hash
 slots, which a Redis in cluster mode refuses), and the records are
-parsed on a thread. get_many() reads its keys the same way, 1,000 GETs
-per pipeline.
+parsed on a thread. get_many() and all_of() read their keys the same way,
+1,000 GETs per pipeline.
 
 first() reads the same pages, and stops at the first one that holds a scope
 the caller looks for. It answers None only once every record was read: a
@@ -26,6 +26,7 @@ from typing import Any, Self, cast
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.log_capture import capture_records
 from opal_server import redis_utils
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.redis_utils import RedisDB
@@ -205,7 +206,7 @@ async def test_a_record_that_does_not_parse_still_raises() -> None:
         await repository.all()
 
 
-@pytest.mark.parametrize("read", ["all", "first", "get_many"])
+@pytest.mark.parametrize("read", ["all", "first", "get_many", "all_of"])
 @pytest.mark.asyncio
 async def test_parsing_the_records_never_stalls_the_event_loop(
     monkeypatch: pytest.MonkeyPatch, read: str
@@ -230,6 +231,8 @@ async def test_parsing_the_records_never_stalls_the_event_loop(
         assert len(await repository.all()) == 30
     elif read == "first":
         assert await repository.first(lambda _scope: False) is None
+    elif read == "all_of":
+        assert len(await repository.all_of(ids)) == 30
     else:
         assert len(await repository.get_many(ids)) == 30
 
@@ -510,3 +513,50 @@ async def test_get_many_computes_the_clone_ids_of_the_found_scopes_once(
     await repository.get_many(["a", "b", "missing", "c"])
 
     assert calls == [["https://git.example.test/policy.git"] * 3]
+
+
+# --- all_of -----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_all_of_reads_the_records_of_its_ids_alone() -> None:
+    """An id with no record is left out.
+
+    Mutation: reading every record and leaving out the others sends a SCAN and fails here.
+    """
+    redis = _Redis()
+    repository = _stored(redis, ["a", "b", "c"])
+
+    found = await repository.all_of(["c", "missing", "a"])
+
+    assert [scope.scope_id for scope in found] == ["c", "a"]
+    assert redis.calls == ["PIPELINE 3 GET"]
+
+
+@pytest.mark.asyncio
+async def test_all_of_leaves_out_a_sealed_record_that_does_not_open_with_an_error() -> None:
+    """As all() does: one scope whose key is lost must not end a pass over the others.
+
+    Mutation: reading them with get_many(), which raises for such a record, fails here.
+    """
+    redis = _Redis()
+    repository = _stored(redis, ["a", "c"])
+    _store_sealed_with_a_lost_key(redis, "b")
+
+    with capture_records() as logs:
+        found = await repository.all_of(["a", "b", "c"])
+
+    assert [scope.scope_id for scope in found] == ["a", "c"]
+    errors = [r["message"] for r in logs.emitted if r["level"].name == "ERROR"]
+    assert len(errors) == 1
+    assert "scope b is left out of this read" in errors[0]
+
+
+@pytest.mark.asyncio
+async def test_all_of_raises_for_a_record_that_does_not_parse() -> None:
+    redis = _Redis()
+    repository = _stored(redis, ["a", "b"])
+    redis.values[b"permit.io/Scope:b"] = b"{not a scope"
+
+    with pytest.raises(ValidationError):
+        await repository.all_of(["a", "b"])

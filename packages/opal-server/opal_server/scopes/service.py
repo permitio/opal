@@ -96,6 +96,13 @@ if TYPE_CHECKING:
 # fetch to have them told next to it (_owe_scopes_behind).
 _SCOPES_IN_FLIGHT_PER_CLONE = 8
 
+# How old the last read of every stored scope is when a periodic pass, which
+# reads only the scopes it polls, makes one again. Every PUT and DELETE reaches
+# each leader as a message, so this is for one that got lost: a scope that the
+# leader does not know is polled from then on, and what it keeps of a deleted
+# one goes.
+_READ_ALL_SECONDS = 600.0
+
 # How many scopes are put on the owed list before the event loop gets a turn: one
 # branch can have very many.
 _OWED_AT_ONCE = 1000
@@ -726,6 +733,8 @@ class ScopesService:
         self._recent = _RecentNotifications()
         # The clone and branch of every scope, known before any Git work.
         self.branches = TrackedBranches()
+        # When (the event loop's time) the last read of every stored scope began.
+        self._read_all_at: float | None = None
         # Sync passes of every scope that are running their syncs.
         self._full_passes = 0
         # The scopes whose clients were not told of a change, which
@@ -881,7 +890,7 @@ class ScopesService:
                 req_time,
             )
 
-            self.branches.note(scope.scope_id, source_id, source.branch)
+            self._note_read(scope)
             told_as = _ToldAs(source_id, source.branch, filters_fingerprint(source))
             owed_number = self.owed.number(scope.scope_id)
             callbacks = PolicyFetcherCallbacks()
@@ -1188,8 +1197,9 @@ class ScopesService:
 
     def _note_read(self, scope: Scope) -> str:
         """Have the index say what a scope's record, just read, says; the source id it is on."""
-        source_id = GitPolicyFetcher.source_id(scope.policy)
-        self.branches.note(scope.scope_id, source_id, scope.policy.branch)
+        source = scope.policy
+        source_id = GitPolicyFetcher.source_id(source)
+        self.branches.note(scope.scope_id, source_id, source.branch, polled=source.poll_updates)
         return source_id
 
     def source_ids(self) -> Collection[str]:
@@ -1959,6 +1969,65 @@ class ScopesService:
                 if not by_scope:
                     del kept[src_id]
 
+    def _due_to_read_all(self) -> bool:
+        """Whether the last read of every stored scope is _READ_ALL_SECONDS old, or was none."""
+        read_at = self._read_all_at
+        return read_at is None or asyncio.get_running_loop().time() - read_at >= _READ_ALL_SECONDS
+
+    async def _read_every_scope(self) -> list[tuple[Scope, str]]:
+        """Read every stored scope for a pass, and drop what is kept of those that are gone.
+
+        Only here: a pass that reads some of the scopes can't tell of another one that it is gone.
+
+        Returns:
+            Each scope with its source id.
+        """
+        read_at = asyncio.get_running_loop().time()
+        before_the_read = self.branches.mark()
+        scopes = await self._scopes.all()
+        warn_unmatched_required_repos(scopes)
+        scopes_with_ids = self._index_read(scopes, since=before_the_read)
+        self._forget_unstored_scopes()
+        # The clones readiness waits for (SCOPES_READY_REQUIRED_REPOS): a
+        # URL alone does not name the clone of a source with credentials.
+        required_clones.note_stored_sources(scopes_with_ids)
+        self._read_all_at = read_at
+        return scopes_with_ids
+
+    async def _read_polled_scopes(self) -> list[tuple[Scope, str]]:
+        """Read the scopes with ``poll_updates`` alone, by the index.
+
+        One that is stored no more leaves the index.
+
+        Returns:
+            Each scope with its source id.
+        """
+        polled = self.branches.polled()
+        if not polled:
+            return []
+        before_the_read = self.branches.mark()
+        scopes = await self._scopes.all_of(polled)
+        return self._index_read(scopes, since=before_the_read, asked=polled)
+
+    def _index_read(
+        self, scopes: Iterable[Scope], *, since: int, asked: Collection[str] | None = None
+    ) -> list[tuple[Scope, str]]:
+        """Have the index take over a read of the store (TrackedBranches.replace).
+
+        Returns:
+            Each scope with its source id, computed once.
+        """
+        scopes_with_ids = [(scope, GitPolicyFetcher.source_id(scope.policy)) for scope in scopes]
+        self.branches.replace(
+            (
+                (scope.scope_id, src_id, scope.policy.branch, scope.policy.poll_updates)
+                for scope, src_id in scopes_with_ids
+            ),
+            since=since,
+            asked=asked,
+        )
+        return scopes_with_ids
+
     async def sync_scopes(
         self,
         *,
@@ -1986,39 +2055,32 @@ class ScopesService:
         The pre-fork preload passes ``run_due_repacks=False``: there a repack
         would delay the start of every worker, and the forked leader's first
         pass runs what the preload marked.
+
+        With ``only_poll_updates`` the pass reads the records of the scopes
+        with ``poll_updates`` alone, and every scope's when the last such read
+        is _READ_ALL_SECONDS old.
         """
         with tracer.trace("scopes_service.sync_scopes"):
-            before_the_read = self.branches.mark()
-            scopes = await self._scopes.all()
-            warn_unmatched_required_repos(scopes)
-            # Emitted before the poll-updates filter below, so this is always the
-            # true total rather than flapping with the caller's filter.
-            metrics.gauge("opal_server.scopes.count", len(scopes))
-            # Every scope's source, also from before the filter: a scope this
-            # pass does not poll is alive all the same, and so is the repack a
-            # refresh of it marked due.
-            # Computed once: the partition below needs the same ids.
-            scopes_with_ids = [
-                (scope, GitPolicyFetcher.source_id(scope.policy)) for scope in scopes
-            ]
-            live_source_ids = {src_id for _, src_id in scopes_with_ids}
-            self.branches.replace(
-                (
-                    (scope.scope_id, src_id, scope.policy.branch)
-                    for scope, src_id in scopes_with_ids
-                ),
-                since=before_the_read,
+            every_scope_read = not only_poll_updates or self._due_to_read_all()
+            if every_scope_read:
+                scopes_with_ids = await self._read_every_scope()
+            else:
+                scopes_with_ids = await self._read_polled_scopes()
+            # From the index, in every pass: always the true total rather than
+            # flapping with what the pass reads.
+            metrics.gauge("opal_server.scopes.count", self.branches.count())
+            # By the index, and from before the filter below: a git
+            # command-line fetch of the pass asks for every branch the clone's
+            # scopes track, so that phase 2, and the scopes this pass does not
+            # poll, find theirs fetched. A scope this pass does not poll is
+            # alive all the same, and so is the repack a refresh of it marked
+            # due.
+            source_ids = (
+                self.source_ids() if every_scope_read else {src_id for _, src_id in scopes_with_ids}
             )
-            self._forget_unstored_scopes()
-            # The clones readiness waits for (SCOPES_READY_REQUIRED_REPOS): a
-            # URL alone does not name the clone of a source with credentials.
-            required_clones.note_stored_sources(scopes_with_ids)
-            # Also from before the filter: a git command-line fetch of the pass
-            # asks for every branch the clone's scopes track, so that phase 2,
-            # and the scopes this pass does not poll, find theirs fetched.
-            tracked_branches: dict[str, set[str]] = defaultdict(set)
-            for scope, src_id in scopes_with_ids:
-                tracked_branches[src_id].add(scope.policy.branch)
+            tracked_branches = {
+                src_id: frozenset(self.branches_of(src_id)) for src_id in source_ids
+            }
             # Once per pass as well as on transitions: a DogStatsD gauge is
             # NO DATA between sends, and the steady state the backoff creates
             # (dead sources parked for the cap) has almost no transitions.
@@ -2057,7 +2119,9 @@ class ScopesService:
             started = time.monotonic()
             with (
                 self._full_pass(every_scope=not only_poll_updates),
-                GitPolicyFetcher.sync_pass(tracked_branches) as sync_pass,
+                GitPolicyFetcher.sync_pass(
+                    tracked_branches, complete=every_scope_read
+                ) as sync_pass,
             ):
                 # Phase 1 clones/fetches every distinct repo; phase 2 then checks the
                 # duplicates against those now-present repos.
@@ -2142,7 +2206,9 @@ class ScopesService:
             # clone's lock_source for seconds to minutes, and run inside the
             # fetching sync in phase 1 it held up every phase-2 scope.
             if run_due_repacks:
-                await GitPolicyFetcher.run_due_repacks(live_source_ids)
+                await GitPolicyFetcher.run_due_repacks(
+                    tracked_branches.keys() if every_scope_read else None
+                )
 
     async def clone_for_start(
         self, to_clone: Sequence[Scope], stored: Sequence[tuple[Scope, str]]

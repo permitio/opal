@@ -45,7 +45,7 @@ def test_a_full_read_replaces_what_was_noted_before_it() -> None:
     tracked.note("gone", "repo", "main")
     tracked.note("moved", "repo", "main")
     before = tracked.mark()
-    tracked.replace([("moved", "repo", "dev"), ("s", "repo", "main")], since=before)
+    tracked.replace([("moved", "repo", "dev", False), ("s", "repo", "main", False)], since=before)
     assert _on(tracked, "repo") == {"dev": ["moved"], "main": ["s"]}
 
 
@@ -58,5 +58,51 @@ def test_a_full_read_leaves_what_was_noted_while_it_ran() -> None:
     tracked.note("new", "repo", "main")
     tracked.note("moved", "repo", "dev")
     tracked.note("same", "repo", "main")
-    tracked.replace([("moved", "repo", "main")], since=before)
+    tracked.replace([("moved", "repo", "main", False)], since=before)
     assert _on(tracked, "repo") == {"main": ["same", "new"], "dev": ["moved"]}
+
+
+def test_a_scope_is_polled_as_its_record_said_last() -> None:
+    """Mutation: keeping what a scope on the same branch was noted with first fails here."""
+    tracked = TrackedBranches()
+    tracked.note("starts", "repo", "main")
+    tracked.note("stops", "repo", "main", polled=True)
+    tracked.note("polled", "repo", "main", polled=True)
+    assert tracked.polled() == ["stops", "polled"]
+
+    tracked.note("starts", "repo", "main", polled=True)
+    tracked.note("stops", "repo", "main")
+    assert tracked.polled() == ["starts", "polled"]
+
+    before = tracked.mark()
+    tracked.replace([("starts", "repo", "main", False), ("new", "repo", "dev", True)], since=before)
+    assert tracked.polled() == ["new"]
+    assert tracked.count() == 2
+
+
+def test_a_read_of_some_scopes_forgets_only_those_it_asked_for() -> None:
+    """It says nothing of another scope.
+
+    Mutation: forgetting every scope the read did not find, as a full read does, fails here.
+    """
+    tracked = TrackedBranches()
+    for scope_id in ("moved", "gone", "other"):
+        tracked.note(scope_id, "repo", "main", polled=scope_id != "other")
+    before = tracked.mark()
+    tracked.replace(
+        [("moved", "repo", "dev", True)], since=before, asked=["moved", "gone", "unknown"]
+    )
+    assert _on(tracked, "repo") == {"dev": ["moved"], "main": ["other"]}
+    assert tracked.count() == 2
+
+
+def test_a_read_of_some_scopes_leaves_what_was_noted_while_it_ran() -> None:
+    """A scope deleted before the read reached it, and stored again since, is there."""
+    tracked = TrackedBranches()
+    tracked.note("again", "repo", "main", polled=True)
+    tracked.note("moved", "repo", "main", polled=True)
+    before = tracked.mark()
+    tracked.note("again", "repo", "main", polled=True)
+    tracked.note("moved", "repo", "dev", polled=True)
+    tracked.replace([("moved", "repo", "main", True)], since=before, asked=["again", "moved"])
+    assert _on(tracked, "repo") == {"main": ["again"], "dev": ["moved"]}

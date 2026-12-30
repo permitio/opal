@@ -19,13 +19,15 @@ class _Entry:
     branch: str
     # Grows with each note of any scope: see TrackedBranches.mark.
     number: int
+    # The scope's source has poll_updates.
+    polled: bool
 
 
 class TrackedBranches:
     """The clone and branch of each scope, as its record named them when it was last read.
 
-    Written before any Git work: by every full read of the store (``replace``), and by every sync
-    of one scope (``note``). Used on one event loop, except for what ``on`` returns.
+    Written before any Git work: by every read of the store for a sync pass (``replace``), and by
+    every sync of one scope (``note``). Used on one event loop, except for what ``on`` returns.
     """
 
     def __init__(self) -> None:
@@ -34,14 +36,15 @@ class TrackedBranches:
         self._on: dict[str, dict[str, dict[str, None]]] = {}
         self._numbers = itertools.count(1)
 
-    def note(self, scope_id: str, source_id: str, branch: str) -> None:
-        """Note what a scope's record, just read, says it is on."""
+    def note(self, scope_id: str, source_id: str, branch: str, *, polled: bool = False) -> None:
+        """Note what a scope's record, just read, says it is on, and whether it is polled."""
         entry = self._scopes.get(scope_id)
         if entry is not None and (entry.source_id, entry.branch) == (source_id, branch):
             entry.number = next(self._numbers)
+            entry.polled = polled
             return
         self.forget(scope_id)
-        self._scopes[scope_id] = _Entry(source_id, branch, next(self._numbers))
+        self._scopes[scope_id] = _Entry(source_id, branch, next(self._numbers), polled)
         self._on.setdefault(source_id, {}).setdefault(branch, {})[scope_id] = None
 
     def forget(self, scope_id: str) -> None:
@@ -57,29 +60,44 @@ class TrackedBranches:
             del self._on[entry.source_id]
 
     def mark(self) -> int:
-        """A mark to take before a full read of the store, for ``replace``."""
+        """A mark to take before a read of the store, for ``replace``."""
         return next(self._numbers)
 
-    def replace(self, stored: Iterable[tuple[str, str, str]], *, since: int) -> None:
-        """Take over a full read of the store.
+    def replace(
+        self,
+        stored: Iterable[tuple[str, str, str, bool]],
+        *,
+        since: int,
+        asked: Collection[str] | None = None,
+    ) -> None:
+        """Take over a read of the store.
 
         Args:
-            stored: The scope id, source id and branch of every stored scope.
+            stored: The scope id, source id and branch of every scope the read found, and whether
+                it is polled.
             since: The ``mark`` taken before the read. A scope that was noted after it was
                 stored or moved while the read ran, and what it was noted with stands.
+            asked: The scope ids the read asked for, or None when it was one of every scope. No
+                other scope is forgotten for not being found.
         """
         listed = set()
-        for scope_id, source_id, branch in stored:
+        for scope_id, source_id, branch, polled in stored:
             listed.add(scope_id)
             entry = self._scopes.get(scope_id)
             if entry is None or entry.number < since:
-                self.note(scope_id, source_id, branch)
-        for scope_id in [
-            scope_id
-            for scope_id, entry in self._scopes.items()
-            if entry.number < since and scope_id not in listed
-        ]:
-            self.forget(scope_id)
+                self.note(scope_id, source_id, branch, polled=polled)
+        for scope_id in tuple(self._scopes if asked is None else asked):
+            entry = self._scopes.get(scope_id)
+            if entry is not None and entry.number < since and scope_id not in listed:
+                self.forget(scope_id)
+
+    def count(self) -> int:
+        """How many scopes are stored, as far as is known."""
+        return len(self._scopes)
+
+    def polled(self) -> list[str]:
+        """The ids of the scopes with ``poll_updates``."""
+        return [scope_id for scope_id, entry in self._scopes.items() if entry.polled]
 
     def source_ids(self) -> list[str]:
         """The source id of every clone that a scope is on."""

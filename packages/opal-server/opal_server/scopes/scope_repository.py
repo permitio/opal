@@ -273,6 +273,33 @@ class ScopeRepository:
                 # be silently skipped.
                 continue
             records.append((_key_name(key)[len(prefix) :], value))
+        return await self._opened(records)
+
+    async def all_of(self, scope_ids: Sequence[str]) -> list[Scope]:
+        """The stored scopes of ``scope_ids``, read as ``all()`` reads every one.
+
+        For a reader that goes over many scopes: get_many() is for one that needs each of them,
+        and raises for a sealed record that does not open.
+
+        Args:
+            scope_ids: The ids of the scopes.
+
+        Returns:
+            The scopes. One that is not stored, or does not open, is left out.
+        """
+        return await self._opened(await self._records_of(scope_ids))
+
+    async def _records_of(self, scope_ids: Sequence[str]) -> list[tuple[str, bytes]]:
+        """The records of ``scope_ids``, each with its id; an id with no record is left out."""
+        values = await self._redis_db.get_many([self._redis_key(i) for i in scope_ids])
+        return [
+            (scope_id, value)
+            for scope_id, value in zip(scope_ids, values, strict=True)
+            if value is not None and value != b""
+        ]
+
+    async def _opened(self, records: list[tuple[str, bytes]]) -> list[Scope]:
+        """The scopes in ``records``, without those that do not open (see ``all()``)."""
         # On a thread: a sync pass starts here, and opening and parsing
         # thousands of records on the loop holds it for as long.
         scopes, unopened = await run_sync(_parse_scopes, self._keys, records)
@@ -368,12 +395,7 @@ class ScopeRepository:
         is_last = len(scope_ids) <= limit
         scope_ids = scope_ids[:limit]
 
-        values = await self._redis_db.get_many([self._redis_key(i) for i in scope_ids])
-        records = [
-            (scope_id, value)
-            for scope_id, value in zip(scope_ids, values, strict=True)
-            if value is not None and value != b""
-        ]
+        records = await self._records_of(scope_ids)
         scopes, unread = await run_sync(_parse_readable, self._keys, records)
         if unread:
             logger.error(
@@ -450,13 +472,7 @@ class ScopeRepository:
                 would read as deleted.
             ValidationError: a record that is not a scope.
         """
-        keys = [self._redis_key(scope_id) for scope_id in scope_ids]
-        values = await self._redis_db.get_many(keys)
-        records = [
-            (scope_id, value)
-            for scope_id, value in zip(scope_ids, values, strict=True)
-            if value is not None and value != b""
-        ]
+        records = await self._records_of(scope_ids)
         # On a thread, as all() does: hundreds of records opened and parsed
         # on the loop would hold it.
         found = await run_sync(_parse_found, self._keys, records)
