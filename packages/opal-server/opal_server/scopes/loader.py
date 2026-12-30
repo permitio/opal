@@ -3,6 +3,7 @@ import random
 
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.policy_source import (
     GitPolicyScopeSource,
     NoAuthData,
@@ -10,7 +11,14 @@ from opal_common.schemas.policy_source import (
 )
 from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
-from opal_server.scopes.scope_repository import ScopeRepository, reseal_at_start
+from opal_server.scopes.record_encryption import ScopeRecordError
+from opal_server.scopes.scope_repository import (
+    ScopeNotFoundError,
+    ScopeRepository,
+    reseal_at_start,
+)
+from opal_server.scopes.source_changes import SourceChanges, filters_fingerprint
+from pydantic import ValidationError
 from redis.exceptions import RedisError
 
 DEFAULT_SCOPE_ID = "default"
@@ -28,7 +36,9 @@ async def load_scopes(repo: ScopeRepository) -> None:
 
     Stores the default scope (POLICY_REPO_URL) when there is one, then, in
     a process no preload ran before, rewrites the stored records into the
-    form the key settings ask for (reseal_at_start).
+    form the key settings ask for (reseal_at_start). When the default scope
+    is stored with other filters (POLICY_REPO_MANIFEST_PATH), the time of the
+    change is stored first (SourceChanges).
 
     The leader runs it once it holds the leadership lock. Each try to store
     the default scope has 10 seconds; one that Redis refuses or does not
@@ -56,12 +66,40 @@ async def _reseal(repo: ScopeRepository) -> None:
         )
 
 
+async def _note_changed_filters(repo: ScopeRepository, scope: Scope) -> None:
+    """Store that the filters of ``scope`` change now, if the stored record has other ones.
+
+    As a PUT does. A client that holds the head of the branch would else get a difference with
+    nothing in it when it asks after a start with another POLICY_REPO_MANIFEST_PATH.
+
+    Servers with two values that start in turn, as in a rollout, each change what the clients are
+    served, so each of these changes needs its time. It is one field that is written over, only
+    when a start finds the other value stored. All it costs is that the scope's clients get the
+    whole policy instead of a difference until they hold a commit from a day after the last change.
+    """
+    try:
+        stored = await repo.get(scope.scope_id)
+    except ScopeNotFoundError:
+        return
+    except (ScopeRecordError, ValidationError) as e:
+        logger.warning(
+            "Could not read the stored default scope, which this start replaces: {err}. Its "
+            "clients get their whole policy, as the scope may have served other files",
+            err=describe_error(e),
+        )
+    else:
+        if filters_fingerprint(stored.policy) == filters_fingerprint(scope.policy):
+            return
+    await SourceChanges(repo.db).note_filter_change(scope.scope_id)
+
+
 async def _store(repo: ScopeRepository, scope: Scope) -> None:
     attempt = 0
     while True:
         attempt += 1
         try:
             async with asyncio.timeout(_STORE_TIMEOUT_SECONDS):
+                await _note_changed_filters(repo, scope)
                 await repo.put(scope)
         except (RedisError, OSError, TimeoutError) as e:
             exponent = min(attempt - 1, 32)

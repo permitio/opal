@@ -13,6 +13,7 @@ The routes and the leader run here on the real ScopeRepository and SourceChanges
 for the Redis client, and on real clones of a repository on local disk.
 """
 
+import base64
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from pathlib import Path
@@ -35,6 +36,8 @@ from opal_server.redis_utils import RedisDB
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes import source_changes
 from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.loader import DEFAULT_SCOPE_ID, load_scopes
+from opal_server.scopes.record_encryption import RecordKeys
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_changes import SourceChanges, filters_fingerprint
@@ -544,6 +547,110 @@ async def test_a_request_reads_when_the_source_changed_in_one_round_trip(
     assert (await bed.policy(head if has_a_base else None)).json()["hash"] == head
 
     assert bed.redis.hash_reads == 1
+
+
+# --- the scope default, which each leader stores at its start -----------------------
+
+
+_DEFAULT_RECORD = f"permit.io/Scope:{DEFAULT_SCOPE_ID}"
+
+
+async def _server_starts(
+    redis: FakeRedis, origin: GitOrigin, monkeypatch: pytest.MonkeyPatch, manifest: str
+) -> _Bed:
+    """A server with OPAL_POLICY_REPO_MANIFEST_PATH at ``manifest``, whose leader is a new one."""
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", origin.url)
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_MAIN_BRANCH", "master")
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_MANIFEST_PATH", manifest)
+    bed = _Bed(Path(opal_server_config.BASE_DIR), redis)
+    await load_scopes(ScopeRepository(redis.db()))
+    await bed.lead({"scope_id": DEFAULT_SCOPE_ID, "force_fetch": True})
+    return bed
+
+
+async def _default_policy(bed: _Bed, base_hash: str) -> dict[str, Any]:
+    response = await bed._http.get(
+        f"/scopes/{DEFAULT_SCOPE_ID}/policy", params={"base_hash": base_hash}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.asyncio
+async def test_a_start_with_another_manifest_path_reaches_a_client_that_holds_the_head(
+    origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It connects again after the start, and asks with the head as its base_hash.
+
+    Fails when the start stores no time: the client gets a difference with nothing in it.
+    """
+    head = _commit(origin, _FILES, NOW - 3600)
+    redis = FakeRedis()
+    before = await _server_starts(redis, origin, monkeypatch, "")
+    assert (await _default_policy(before, head))["old_hash"] == head
+
+    after = await _server_starts(redis, origin, monkeypatch, "order")
+
+    bundle = await _default_policy(after, head)
+    assert (bundle["old_hash"], bundle["hash"]) == (None, head)
+    order = bundle["manifest"]
+    assert order.index("b/two.rego") < order.index("a/one.rego")
+
+
+@pytest.mark.parametrize("path", ["order", "./order"])
+@pytest.mark.asyncio
+async def test_a_start_that_changes_no_filter_stores_no_time(
+    origin: GitOrigin, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Nor does the first one, which finds no scope. The record is stored each time."""
+    redis = FakeRedis()
+    await _server_starts(redis, origin, monkeypatch, "order")
+    assert redis.written == [_DEFAULT_RECORD]
+
+    await _server_starts(redis, origin, monkeypatch, path)
+
+    assert redis.written == [_DEFAULT_RECORD] * 2
+
+
+@pytest.mark.asyncio
+async def test_servers_with_two_manifest_paths_that_start_in_turn_date_each_change_once(
+    origin: GitOrigin, monkeypatch: pytest.MonkeyPatch, clock: ManualTime
+) -> None:
+    """Each start that finds the other path stored changes what the clients are served.
+
+    Fails when only the first change is dated: a client that got the policy of the last commit
+    from the other path, a day later, keeps it.
+    """
+    redis = FakeRedis()
+    dated: list[int] = []
+    for hour, path in enumerate(["old", "new", "new", "old", "old", "new"]):
+        clock.now = NOW + 3600 * hour
+        await _server_starts(redis, origin, monkeypatch, path)
+        times = redis.hashes.get(source_changes._FILTERS_KEY, {})
+        dated += [(int(value) - NOW) // 3600 for value in times.values()]
+
+    assert dated == [1, 1, 3, 3, 5]
+    assert redis.written.count(source_changes._FILTERS_KEY) == 3
+
+
+@pytest.mark.parametrize("sealed", [False, True], ids=["no scope", "sealed with a lost key"])
+@pytest.mark.asyncio
+async def test_a_start_over_a_record_it_cannot_read_stores_the_scope_and_the_time(
+    origin: GitOrigin, monkeypatch: pytest.MonkeyPatch, *, sealed: bool
+) -> None:
+    """The record may have had other filters. The time is stored first, and a WARNING says why."""
+    lost = RecordKeys("lost:" + base64.b64encode(bytes(32)).decode(), [])
+    redis = FakeRedis()
+    redis.values[_DEFAULT_RECORD] = (
+        lost.seal(DEFAULT_SCOPE_ID, b"{}").encode() if sealed else b'{"scope_id": "default"}'
+    )
+
+    with capture_records() as logs:
+        await _server_starts(redis, origin, monkeypatch, "")
+
+    assert redis.written == [source_changes._FILTERS_KEY, _DEFAULT_RECORD]
+    [warned] = starting_with(logs.deployed, "Could not read the stored default scope")
+    assert warned["level"].name == "WARNING"
 
 
 # --- the store of the times --------------------------------------------------------
