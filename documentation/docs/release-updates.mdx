@@ -337,8 +337,8 @@ opal-client, tracing and statistics:
   after the other. One fetch that hung held back all the later ones until it timed out, after 10
   seconds by default. Now they go ahead of a fetch that takes longer than half a second, while no
   more than two entries are being fetched. What the slow source brings in the end undoes no newer
-  data, and an entry is fetched once more when an older one was saved while it was fetched. A `PATCH`
-  of data that OPA doesn't have yet waits for the fetch that brings it. See
+  data: of entries that are fetched at the same time, the newest is saved first. A `PATCH` of data
+  that OPA doesn't have yet waits for the fetch that brings it. See
   [`OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES`](/getting-started/configuration#opal_data_updater_max_concurrent_updates).
 - **A `PATCH` from a url that is tried again is fetched once more when an older update of the same data
   was saved meanwhile.** It could bring back an older value until the next update came.
