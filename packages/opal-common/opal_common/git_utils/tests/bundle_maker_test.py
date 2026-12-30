@@ -369,6 +369,85 @@ def test_bundle_maker_diff_bundle(repo_with_diffs: tuple[Repo, Commit, Commit]) 
     assert bundle.deleted_files.data_modules[0] == Path("other")  # other/data.json was deleted
 
 
+@dataclass(frozen=True)
+class RenameCase:
+    """A file of ``local_repo`` that a commit renames, and the maker's options."""
+
+    old: str
+    new: str
+    in_directories: tuple[str, ...] = (".",)
+    bundle_ignore: tuple[str, ...] = ()
+    #: Whether the commit adds a line to it, too.
+    edited: bool = False
+
+
+RENAME_CASES = {
+    "in place": RenameCase("rbac.rego", "rbac2.rego"),
+    "in place, and edited": RenameCase("rbac.rego", "rbac2.rego", edited=True),
+    "into an ignored directory": RenameCase(
+        "rbac.rego", "off/rbac.rego", bundle_ignore=("off/**",)
+    ),
+    "into an ignored directory, and edited": RenameCase(
+        "rbac.rego", "off/rbac.rego", bundle_ignore=("off/**",), edited=True
+    ),
+    "out of an ignored directory": RenameCase(
+        "other/abac.rego", "abac.rego", bundle_ignore=("other/**",)
+    ),
+    "a data file into an ignored directory": RenameCase(
+        "other/data.json", "off/data.json", bundle_ignore=("off/**",)
+    ),
+    "out of the directories": RenameCase(
+        "other/abac.rego", "some/abac.rego", in_directories=("other",)
+    ),
+    "into the directories": RenameCase("rbac.rego", "other/rbac.rego", in_directories=("other",)),
+    "to another extension": RenameCase("rbac.rego", "rbac.txt"),
+}
+
+
+def held_after(full: PolicyBundle, diff: PolicyBundle) -> dict[str, str]:
+    """What a client that had the full bundle holds after the diff: contents by path."""
+    held = {module.path: module.data for module in full.data_modules}
+    held |= {module.path: module.rego for module in full.policy_modules}
+    if diff.deleted_files is not None:
+        for path in [*diff.deleted_files.data_modules, *diff.deleted_files.policy_modules]:
+            held.pop(str(path), None)
+    held |= {module.path: module.data for module in diff.data_modules}
+    return held | {module.path: module.rego for module in diff.policy_modules}
+
+
+NOTHING = PolicyBundle(manifest=[], hash="", data_modules=[], policy_modules=[])
+
+
+@pytest.mark.parametrize("case", RENAME_CASES.values(), ids=RENAME_CASES)
+def test_after_the_diff_of_a_rename_a_client_holds_what_the_full_bundle_has(
+    local_repo: Repo, case: RenameCase
+) -> None:
+    root = Path(local_repo.working_dir)
+    before = local_repo.head.commit
+    (root / case.new).parent.mkdir(exist_ok=True)
+    local_repo.index.move([str(root / case.old), str(root / case.new)])
+    if case.edited:
+        with (root / case.new).open("a") as file:
+            file.write("\n")
+        local_repo.index.add([str(root / case.new)])
+    after = local_repo.index.commit("rename", author=Actor("John doe", "john@doe.com"))
+    [change] = before.diff(after)
+    assert change.renamed_file
+    maker = BundleMaker(
+        local_repo,
+        in_directories={Path(directory) for directory in case.in_directories},
+        extensions=OPA_FILE_EXTENSIONS,
+        bundle_ignore=list(case.bundle_ignore),
+    )
+
+    diff = maker.make_diff_bundle(before, after)
+
+    assert held_after(maker.make_bundle(before), diff) == held_after(
+        maker.make_bundle(after), NOTHING
+    )
+    assert len(diff.manifest) == len(set(diff.manifest))
+
+
 def test_bundle_maker_sorts_according_to_explicit_manifest(
     local_repo: Repo, helpers: Helpers
 ) -> None:

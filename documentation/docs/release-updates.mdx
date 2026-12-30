@@ -166,6 +166,12 @@ Clients that were not told of a policy change:
   that stops forgets which scopes were refused.
 - **A refresh with a `hinted_hash` fetches when the scope's branch doesn't have that commit**, also
   when another branch of the clone does.
+- **After a rename, a client holds the same files as a new client.** A policy file moved to where
+  `bundle_ignore` leaves it out stayed in the client's OPA, and one moved out of the `directories`
+  was still sent.
+- **A file name that is not UTF-8 no longer hides the other changes.** When a push touched such a
+  file, of any type, the clients weren't told of the push and kept the older policy. A policy file
+  with a newline in its name was missing from an update.
 
 A client's first policy:
 

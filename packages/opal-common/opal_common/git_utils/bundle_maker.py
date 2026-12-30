@@ -5,7 +5,6 @@ from typing import cast
 
 from ddtrace.trace import tracer
 from git import Repo  # noqa: TC002  # inspect.signature evaluates annotations
-from git.diff import Diff  # noqa: TC002  # inspect.signature evaluates annotations
 from git.objects import Commit  # noqa: TC002  # inspect.signature evaluates annotations
 from opal_common.engine import get_rego_package, is_data_module, is_policy_module
 from opal_common.git_utils.commit_viewer import (
@@ -16,11 +15,7 @@ from opal_common.git_utils.commit_viewer import (
     has_extension,
     is_under_directories,
 )
-from opal_common.git_utils.diff_viewer import (
-    DiffViewer,
-    diffed_file_has_extension,
-    diffed_file_is_under_directories,
-)
+from opal_common.git_utils.diff_viewer import DiffViewer
 from opal_common.logger import logger
 from opal_common.paths import PathUtils
 from opal_common.schemas.policy import (
@@ -79,16 +74,21 @@ class BundleMaker:
         self._repo = repo
         self._has_extension = partial(has_extension, extensions=extensions)
         self._is_under_directories = partial(is_under_directories, directories=in_directories)
-        self._diffed_file_has_extension = partial(diffed_file_has_extension, extensions=extensions)
-        self._diffed_file_is_under_directories = partial(
-            diffed_file_is_under_directories, directories=in_directories
-        )
         self._root_manifest_path = Path(root_manifest_path)
 
         self._bundle_ignore = bundle_ignore
         self._find_ignore_match = partial(find_ignore_match, bundle_ignore=bundle_ignore)
-        self._diffed_file_find_ignore_match = lambda diff: find_ignore_match(
-            diff.b_path, bundle_ignore
+
+    def _is_bundled(self, file: VersionedFile) -> bool:
+        """Whether ``file`` is in the bundle of its commit.
+
+        A diff bundle asks it for each side of a rename: the old name may have been in the
+        client's bundle when the new one is not in it, and the other way round.
+        """
+        return (
+            self._has_extension(file)
+            and self._is_under_directories(file)
+            and self._find_ignore_match(file.path) is None
         )
 
     def _skip_manifest_entry(
@@ -271,18 +271,10 @@ class BundleMaker:
         manifest = []
 
         with CommitViewer(commit) as viewer:
-
-            def is_bundled(f: VersionedFile) -> bool:
-                return (
-                    self._has_extension(f)
-                    and self._is_under_directories(f)
-                    and self._find_ignore_match(f.path) is None
-                )
-
             explicit_manifest = self._get_explicit_manifest(viewer)
             logger.debug("Explicit manifest to be used: {}", explicit_manifest)
 
-            for source_file in viewer.files(is_bundled):
+            for source_file in viewer.files(self._is_bundled):
                 with tracer.trace("bundle_maker.git_file_read", resource=str(source_file.path)):
                     contents = source_file.read()
                 path = source_file.path
@@ -339,15 +331,7 @@ class BundleMaker:
         explicit_manifest = self._get_explicit_manifest(CommitViewer(new_commit))
 
         with DiffViewer(old_commit, new_commit) as viewer:
-
-            def is_bundled(diff: Diff) -> bool:
-                return (
-                    self._diffed_file_has_extension(diff)
-                    and self._diffed_file_is_under_directories(diff)
-                    and self._diffed_file_find_ignore_match(diff) is None
-                )
-
-            for source_file in viewer.added_or_modified_files(is_bundled):
+            for source_file in filter(self._is_bundled, viewer.added_or_modified_files()):
                 contents = source_file.read()
                 path = source_file.path
 
@@ -369,7 +353,7 @@ class BundleMaker:
                     )
                     manifest.append(str(path))
 
-            for source_file in viewer.deleted_files(is_bundled):
+            for source_file in filter(self._is_bundled, viewer.deleted_files()):
                 path = source_file.path
 
                 if is_data_module(path):
