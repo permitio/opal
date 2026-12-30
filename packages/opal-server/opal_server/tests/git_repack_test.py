@@ -1284,6 +1284,24 @@ def test_repack_runs_git_with_expected_args_and_minimal_env(
     assert "OPAL_AUTH_MASTER_TOKEN" not in env
 
 
+@pytest.mark.parametrize("mode", list(git_cli.RepackMode))
+def test_a_repack_of_a_broken_clone_leaves_the_repository_around_it_alone(
+    tmp_path: Path, mode: git_cli.RepackMode
+) -> None:
+    """OPAL_BASE_DIR can be inside a repository, which git takes for a clone without a HEAD."""
+    around, _ = _clone_with_fetch_packs(tmp_path, fetches=2)
+    clone_path = around / "opal" / "clone"
+    git_clone(str(tmp_path / "remote.git"), clone_path)
+    (clone_path / ".git" / "HEAD").unlink()
+    config, packs = (around / ".git" / "config").read_bytes(), _names(_pack_dir(around))
+
+    with pytest.raises(GitRepackError, match="not a git repository"):
+        _repack_clone(clone_path, timeout=60, mode=mode)
+
+    assert (around / ".git" / "config").read_bytes() == config
+    assert _names(_pack_dir(around)) == packs
+
+
 @pytest.mark.parametrize("kind", ["empty-string", "empty-dir", "unsearchable-dir"])
 def test_missing_git_raises_git_not_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str

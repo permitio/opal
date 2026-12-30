@@ -3198,6 +3198,9 @@ def _repack_under_locks(
     # repack never contacts a remote, but it must never be able to block on
     # a credential prompt either (and with its own session it has no tty).
     env["GIT_TERMINAL_PROMPT"] = "0"
+    # In a clone it cannot read git looks for a repository above it, and would
+    # repack that one.
+    env["GIT_CEILING_DIRECTORIES"] = os.fspath(Path(repo_path).absolute().parent)
     # Resolved here rather than by exec: when no PATH entry has git, exec
     # reports the FIRST non-ENOENT error, so a PATH entry the server's user
     # cannot search (another user's home, say) would surface a missing git
