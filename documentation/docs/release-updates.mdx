@@ -64,6 +64,8 @@ new setting is off by default.
 - **A service that reads a scope with `GET /scopes/<scope_id>` and sends it back with
   `PUT /scopes`.** It now stores `***` in the inline `data` of the scope's entries too, as it
   already did in their `config`. Send the original instead.
+- **A script or probe that gives a `/ws` handshake less than 5 seconds.** When its token is
+  refused, it now sees a timeout and no longer a 403.
 - **A scope with the id `summary`.** `GET /scopes/summary` is a route of its own now. The other
   routes of such a scope work as before.
 
@@ -297,6 +299,10 @@ opal-client, tracing and statistics:
   1001 or 1012). Shorter connections, refusals, errors and lost connections still make the wait
   longer. The fix is in the client: it needs opal-client 0.10.2, or fastapi-websocket-pubsub 2.0.2
   beside an opal-client 0.10.1.
+- **A client whose token is refused no longer keeps the server busy.** opal-client 0.9 connects
+  again as soon as its `/ws` handshake is refused, hundreds of times a second, until it has a valid
+  token. The server now answers a refused handshake after 5 seconds. When 512 of them wait in one
+  worker, it answers further ones at once, and logs one WARNING a minute.
 - **opal-client's `/ready` answers 200 with policy updates off.** With
   `OPAL_POLICY_UPDATER_ENABLED=false` it waited for a policy update that never comes. In offline mode
   the same holds for `/healthy`, and both wait for the backup to be loaded, when there is one. With

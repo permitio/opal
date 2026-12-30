@@ -32,7 +32,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from opal_common.monitoring import metrics
-from opal_server import git_cli, git_fetcher, source_trouble
+from opal_server import git_cli, git_fetcher, pubsub, source_trouble
 from opal_server.config import opal_server_config
 from opal_server.policy.bundles import api as bundles_api
 from opal_server.scopes import api as scopes_api
@@ -183,6 +183,12 @@ def start_lines_not_logged_yet(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(git_cli, "_start_lines_logged", set())
     monkeypatch.setattr(missing_scope, "_cleartext_webhook_warned_pids", set())
     monkeypatch.setattr(scopes_service, "_private_sources_counted", False)
+
+
+@pytest.fixture(autouse=True)
+def refusals_answered_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refused ``/ws`` handshake has its answer at once; ws_refusal_hold_test sets the wait."""
+    monkeypatch.setattr(pubsub, "_REFUSAL_HOLD_SECONDS", 0.0)
 
 
 @pytest.fixture(autouse=True)

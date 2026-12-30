@@ -1067,6 +1067,10 @@ Set it in this order, so that the new token is never refused:
 When an older token leaked, do step 4 before step 3: the clients are then
 refused until they have the new token.
 
+A refused `/ws` handshake gets its 403 after 5 seconds. Some clients, such as
+opal-client 0.9, connect again as soon as they are refused, and so ask only
+once in that time.
+
 - Both this route and `DELETE /scopes/<scope_id>/token-cutoff` take only a
   `datasource` token without `allowed_scopes`, and answer any other 401. The
   scope does not have to be stored.

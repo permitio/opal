@@ -3,7 +3,7 @@ import hashlib
 import random
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from functools import partial
 from itertools import batched
@@ -88,6 +88,13 @@ _CLOSE_SERVICE_RESTART = 1012
 # The longest wait between two of the closes of a resync, or of close_refused_peers, so that
 # clients do not all reconnect at once.
 _RESYNC_CLOSE_INTERVAL_SECONDS = 0.2
+
+# How long a refused /ws handshake waits for its answer. opal-client 0.9 connects again as
+# soon as it is refused, hundreds of times a second. It gives a handshake up after 10 s.
+_REFUSAL_HOLD_SECONDS = 5.0
+# How many of them wait in one worker: half of the 1024 open files that a process may have
+# where nothing raises that limit.
+_MAX_HELD_REFUSALS = 512
 
 # Reasons that more than one check gives (see _RefusedError).
 _SERVER_TOPIC_REFUSED = "the token may not use opal-server's own topics"
@@ -1166,6 +1173,8 @@ class PubSub:
         # See PeerRefusals.of_peers: this worker's connections share it.
         self._refusals_of_peers: dict[tuple[str, str], float] = {}
         limit_library_refusal_lines()
+        # How many refused handshakes wait for their answer (_hold_refused).
+        self._held_refusals = 0
         self._signer = signer
         # The claims of this worker's peers, for close_refused_peers.
         self._peers: dict[WebSocket, JWTClaims] = {}
@@ -1386,11 +1395,14 @@ class PubSub:
     async def _serve_peer(self, websocket: WebSocket, claims: JWTClaims | HTTPException) -> None:
         """Serve a ``/ws`` peer's connection until it ends; refused peers are not accepted.
 
+        A refused peer has its answer after a while (``_hold_refused``).
+
         Args:
             websocket: The peer's websocket.
             claims: The claims of the peer's token, or why it is not valid.
         """
         if not self._origin_allowed(websocket):
+            await self._hold_refused(websocket)
             return
         if isinstance(claims, HTTPException):
             log_refusal(
@@ -1403,6 +1415,7 @@ class PubSub:
                 error=claims.detail,
                 address=_address(websocket),
             )
+            await self._hold_refused(websocket)
             return
         if claims.get("peer_type") == PeerType.listener:
             log_refusal(
@@ -1411,6 +1424,7 @@ class PubSub:
                 "opal-client's own API; connect with a client or datasource token",
                 address=_address(websocket),
             )
+            await self._hold_refused(websocket)
             return
         expires_at = _expiry_of(claims)
         if not await _accept_unless_gone(websocket):
@@ -1425,6 +1439,33 @@ class PubSub:
             await self._serve_accepted_peer(websocket, claims, expires_at)
         finally:
             self._peers.pop(websocket, None)
+
+    async def _hold_refused(self, websocket: WebSocket) -> None:
+        """Keep a refused ``/ws`` peer waiting for its answer, for ``_REFUSAL_HOLD_SECONDS``.
+
+        A client that connects again as soon as it is refused then asks once in that time. The
+        wait ends early when the peer leaves or the server stops. With ``_MAX_HELD_REFUSALS``
+        waiting already, the peer has its answer at once.
+        """
+        if self._held_refusals >= _MAX_HELD_REFUSALS:
+            of_worker = PeerRefusals("", self._refusals_of_peers)
+            if of_worker.is_new("refused handshakes past the limit"):
+                logger.warning(
+                    "{count} refused /ws connections wait for their answer, the most that a "
+                    "worker keeps waiting: further ones are refused at once, and their clients may "
+                    "connect again at once. The lines of the refused connections say what to "
+                    "change. This line comes once a minute at most.",
+                    count=self._held_refusals,
+                )
+            return
+        self._held_refusals += 1
+        try:
+            with suppress(TimeoutError):
+                async with asyncio.timeout(_REFUSAL_HOLD_SECONDS):
+                    while (await websocket.receive())["type"] != "websocket.disconnect":
+                        pass
+        finally:
+            self._held_refusals -= 1
 
     async def _serve_accepted_peer(
         self, websocket: WebSocket, claims: JWTClaims, expires_at: int | None
