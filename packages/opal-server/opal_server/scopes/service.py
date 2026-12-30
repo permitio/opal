@@ -30,6 +30,7 @@ from opal_server.backbone import FreezingPubSubEndpoint, PublishFrozenError
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
     BranchState,
+    ComparedBranch,
     GitConcurrencyLimitExceededError,
     GitPolicyFetcher,
     HostReserveSemaphore,
@@ -1563,7 +1564,7 @@ class ScopesService:
                 also when the branch did not move: one that moved there may not have been told.
         """
         if self._passes:
-            self._owe_during_a_pass(source_id, self.owed.coming_first())
+            await self._owe_first_behind(source_id, url)
         if GitPolicyFetcher.current_pass_started() is not None:
             asked = refreshed
         await self._owe_scopes_behind(
@@ -1638,9 +1639,54 @@ class ScopesService:
         # Taken before the clone is read: when it is made again meanwhile, what was
         # found in the old one is not noted for the new one (GitPolicyFetcher._clone).
         compared_heads = GitPolicyFetcher.compared_heads.setdefault(source_id, {})
+        compared = await self._compare(
+            Path(clone), url, tracked, only_moved=only_moved, unless=unless
+        )
+        # Not the scopes that are on the list already: those were logged as they came on it.
+        found = [sum(scope_id not in self.owed for scope_id in c.behind) for c in compared]
+        if count := sum(found):
+            branches = sum(more > 0 for more in found)
+            logger.info(line, count=count, branches=branches, url=redact_url(url))
+            metrics.increment("opal_server.scopes.siblings_told", value=count)
+        for branch, head, scope_ids, complete in compared:
+            await self._owe(source_id, scope_ids)
+            if complete:
+                compared_heads[branch] = head
+
+    async def _owe_first_behind(self, source_id: str, url: str) -> None:
+        """Put the scopes that come first on the owed list, if a fetch in a pass left them behind.
+
+        The pass tells the scopes in an order of its own, and has them compared at its end.
+        """
+        first: dict[str, list[str]] = defaultdict(list)
+        for scope_id in self.owed.coming_first():
+            place = self.branches.place_of(scope_id)
+            if place is not None and place[0] == source_id:
+                first[place[1]].append(scope_id)
+        clone = confined_clone_path(self._base_dir, source_id)
+        if not first or clone is None:
+            return
+        for branch in await self._compare(Path(clone), url, first, only_moved=False):
+            await self._owe(source_id, branch.behind)
+
+    async def _compare(
+        self,
+        clone: Path,
+        url: str,
+        tracked: Mapping[str, Collection[str]],
+        *,
+        only_moved: bool,
+        unless: Collection[str] = (),
+    ) -> list[ComparedBranch]:
+        """Compare scopes with the heads of their branches (GitPolicyFetcher.scopes_behind).
+
+        Returns:
+            The compared branches. It is empty when that fails: every scope is on the owed list
+            then, and its own sync finds out.
+        """
         try:
-            compared = await GitPolicyFetcher.scopes_behind(
-                Path(clone),
+            return await GitPolicyFetcher.scopes_behind(
+                clone,
                 tracked,
                 owes=self._owes_every_directory,
                 only_moved=only_moved,
@@ -1655,18 +1701,8 @@ class ScopesService:
                 count=len(scope_ids),
                 err=describe_error(e),
             )
-            await self._owe(source_id, scope_ids)
-            return
-        # Not the scopes that are on the list already: those were logged as they came on it.
-        found = [sum(scope_id not in self.owed for scope_id in c.behind) for c in compared]
-        if count := sum(found):
-            branches = sum(more > 0 for more in found)
-            logger.info(line, count=count, branches=branches, url=redact_url(url))
-            metrics.increment("opal_server.scopes.siblings_told", value=count)
-        for branch, head, scope_ids, complete in compared:
-            await self._owe(source_id, scope_ids)
-            if complete:
-                compared_heads[branch] = head
+            await self._owe(clone.name, scope_ids)
+            return []
 
     async def _owe(self, source_id: str, scope_ids: Iterable[str]) -> None:
         """Put scopes of a clone on the owed list, due at once, in lots the event loop can bear."""
@@ -1681,20 +1717,16 @@ class ScopesService:
         That is once the fetch they asked for has them on the owed list, or at once when it did
         already. A fetch that brings nothing puts none there, and nobody is told.
 
+        During a pass, whose fetch may be over, they go on the list whether behind or not. One
+        that there is nothing new for leaves it, and its clients are told nothing.
+
         Args:
             source_id: The scopes' clone.
             scope_ids: The scopes.
         """
         self.owed.first(scope_ids)
-        if self._passes:
-            self._owe_during_a_pass(source_id, scope_ids)
-
-    def _owe_during_a_pass(self, source_id: str, scope_ids: Iterable[str]) -> None:
-        """Put those of the scopes on the owed list that are on a clone, whether behind or not.
-
-        The pass tells the scopes in an order of its own, and has them compared at its end. A
-        scope that there is nothing new for leaves the list, and its clients are told nothing.
-        """
+        if not self._passes:
+            return
         for scope_id in scope_ids:
             if self.branches.source_of(scope_id) == source_id:
                 self.owed.owe(scope_id, source_id, rank=self.branches.rank(scope_id))

@@ -861,6 +861,28 @@ async def test_while_a_pass_runs_those_answered_early_are_told_before_it_ends(
 
 
 @pytest.mark.asyncio
+async def test_a_fetch_during_a_pass_has_nobody_looked_at_that_it_brought_nothing_for(
+    tmp_path: Path, git_origin: GitOrigin, make_origin: Callable[[Path], GitOrigin]
+) -> None:
+    """Each look is a sync of the scope, up to a thousand for each fetch.
+
+    A note of another server's worker has none looked at either: its scopes are only told first.
+    """
+    elsewhere = git_scope("elsewhere", make_origin(tmp_path / "other.git").url, "master")
+    many = [git_scope(f"s{n}", git_origin.url, "master") for n in range(30)]
+    leader = await _leader(tmp_path, elsewhere, *many)
+    note = _early(git_origin, "s20", "elsewhere", "s11", "gone")
+    with leader.service._pass_running(every_scope=True):
+        await leader.hears_of_refusals({**note, "refused_by": "another server"})
+        await leader.refresh("s0")
+        assert not leader.service.owed
+
+        git_origin.commit()
+        await leader.refresh("s0")
+        assert [s for s in leader.store.scopes if s in leader.service.owed] == ["s11", "s20"]
+
+
+@pytest.mark.asyncio
 async def test_the_commit_a_poll_brings_is_told_to_those_answered_early_before_the_poll_ends(
     tmp_path: Path,
     git_origin: GitOrigin,
