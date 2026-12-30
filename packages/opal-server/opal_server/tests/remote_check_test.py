@@ -8,6 +8,7 @@ it is due. The last tests use real git and a scope's clone.
 import asyncio
 import contextlib
 import datetime as dt
+import errno
 import math
 import shutil
 from collections.abc import AsyncGenerator, Collection, Generator, Mapping
@@ -783,6 +784,36 @@ async def test_trouble_of_this_server_says_nothing_about_the_host(
     assert server.back == [], "the remote was never away"
     assert len(_warnings(captured)) == 1
     assert "for a reason on this server" in _warnings(captured)[0]
+
+
+@pytest.mark.asyncio
+async def test_a_list_this_server_cannot_use_leaves_an_outage_to_be_ended_by_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What failed because the remote did not answer is fetched at once, and not at its own pace."""
+    _every(monkeypatch, 100_000)
+    repo = _Repo("r0")
+    repo.error = GitCliTimeoutError("git ran past its timeout")
+    server = _Server(repo)
+    reads: list[Exception | None] = [None, OSError(errno.EMFILE, "Too many open files")]
+    commits_of = repo.commits_of
+
+    async def _commits_of(branches: Collection[str]) -> Mapping[str, str]:
+        error = reads.pop(0) if reads else None
+        if error is not None:
+            raise error
+        return await commits_of(branches)
+
+    async with _Kit(server).running() as kit:
+        await kit.hurry("r0")
+        repo.error = None
+        monkeypatch.setattr(repo, "commits_of", _commits_of)
+        await kit.advance(30)
+        assert (len(server.asked), kit.lists, server.back) == (2, [], [])
+        await kit.advance(30)
+
+    assert len(kit.lists) == 1
+    assert server.back == ["r0"]
 
 
 @pytest.mark.asyncio

@@ -618,9 +618,11 @@ class RemoteCheckTask:
         except Exception as e:  # noqa: BLE001  # logged, and tried again
             self._failed(source, e)
             return None
+        after = await clone.commits_of(branches)
+        # Only now is the list of use. Until one is, what failed before is still to be noted as
+        # over (note_answer).
         again = source.failures > 0 or source.cut_off or source.host.silent
         self._listed(source)
-        after = await clone.commits_of(branches)
         found = compare(branches, listed, before, after)
         if again or not _just_asked_for(source, found.behind):
             source.asked_for, source.asked_for_at = found.behind, _now()
