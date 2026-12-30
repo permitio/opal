@@ -7,9 +7,8 @@ ignores Retry-After. It makes five attempts with random-exponential backoff
 (at most 15s of waits in all) and then goes quiet until the next pub/sub policy
 message or a reconnect; from 0.10.0 on, opal-client asks again, but only after a
 wait that grows up to 2 minutes. A clone that outlives those attempts leaves an
-older client with no policy and nothing scheduled to fix it — and the update-all
-notification published when the clone finishes only names the scope that was
-syncing, so siblings sharing that clone get nothing.
+older client with no policy until the notice that follows the clone, or for
+longer when it is not connected then.
 
 Holding the request turns that gap into latency the client already tolerates.
 What makes it safe at fleet scale is the other half: the hold is capped per

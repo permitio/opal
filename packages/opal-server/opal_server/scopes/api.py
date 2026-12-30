@@ -1455,9 +1455,8 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
     ignores Retry-After, makes five attempts with random-exponential backoff
     capped at 10s, then stays quiet until the next pub/sub policy message or
     a reconnect. A clone that outlives those attempts leaves that PDP with no
-    policy and nothing scheduled to fix it — the update-all published when the
-    clone completes names only the scope that was syncing, so siblings sharing
-    the clone are never woken.
+    policy until the notice that follows the clone, which the clients of every
+    scope on it get, or for longer when it is not connected then.
 
     Readiness comes from CloneNotPopulatedError, which is derived from disk,
     so this works on the workers that are not running the clone — which is all
