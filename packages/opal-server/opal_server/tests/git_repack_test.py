@@ -2087,8 +2087,8 @@ async def test_a_clone_full_of_loose_objects_is_repacked_into_one_pack(
     A clone fetched over git's dumb HTTP transport holds loose objects and
     no pack, so the pack limit never marks it. It is marked once git's own
     estimate of its loose objects (objects/17 times 256) reaches
-    _LOOSE_OBJECTS_REPACK_LIMIT, lowered here to 256 so that the one object
-    in objects/17 reaches it, and the due repack is a full one: git repack
+    _LOOSE_OBJECTS_REPACK_LIMIT, lowered here to 256 so that one object in
+    objects/17 reaches it, and the due repack is a full one: git repack
     packs every loose object and removes it. Its "Repacked" line gives the
     estimate of the loose objects it packed, so that its 0 packs -> 1 does
     not read as a clone that grew. A fetch that brings nothing then marks
@@ -2109,6 +2109,8 @@ async def test_a_clone_full_of_loose_objects_is_repacked_into_one_pack(
     assert _count_pack_files(clone) == 0
     assert f"17/{blob[2:]}" in _loose_objects(clone)
     assert set(git_fetcher._repacks_due) == {fetcher._source_id}
+    # A commit's id depends on the time it was made, so it can start with 17 too.
+    estimate = 256 * sum(name.startswith("17/") for name in _loose_objects(clone))
 
     await GitPolicyFetcher.run_due_repacks(set(git_fetcher._repacks_due))
 
@@ -2119,8 +2121,8 @@ async def test_a_clone_full_of_loose_objects_is_repacked_into_one_pack(
     assert git_fetcher._repacks_due == {}
     [done] = [r for r in records if r["message"].startswith("Repacked scope clone")]
     assert (done["extra"]["packs_before"], done["extra"]["packs_after"]) == (0, 1)
-    assert done["extra"]["loose_before"] == 256
-    assert "about 256 loose objects" in done["message"]
+    assert done["extra"]["loose_before"] == estimate
+    assert f"about {estimate} loose objects" in done["message"]
 
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
     assert git_fetcher._repacks_due == {}
