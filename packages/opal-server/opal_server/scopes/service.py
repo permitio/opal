@@ -67,6 +67,7 @@ from opal_server.scopes.source_url import (
     source_host,
 )
 from opal_server.source_trouble import TroubleKind
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -330,6 +331,10 @@ class _KnownCommits:
     def __init__(self) -> None:
         self._last: OrderedDict[tuple[str, str], str] = OrderedDict()
 
+    def is_last(self, source_id: str, branch: str, commit: str) -> bool:
+        """Whether a commit is the last one known of a clone's branch."""
+        return self._last.get((source_id, branch)) == commit
+
     def add(self, source_id: str, branch: str, commit: str) -> bool:
         """Note a commit of a clone's branch; whether it was not the last one known."""
         known = self._last.pop((source_id, branch), None)
@@ -337,6 +342,28 @@ class _KnownCommits:
         if len(self._last) > self._KEPT:
             self._last.popitem(last=False)
         return known != commit
+
+
+class _CommitAnnouncement(BaseModel):
+    """A server's announcement of a commit to the others, as they read it.
+
+    Clients may publish on its topic too, so what is no source id, branch or full commit hash is
+    turned away before anything is looked up or kept by it.
+    """
+
+    source_id: str = Field(pattern=r"^[0-9a-f]{64}-[0-9]+$")
+    branch: str
+    hinted_hash: str = Field(pattern=r"^[0-9a-f]{40}$")
+    # A scope on the branch when it was announced. It may be gone by now.
+    scope_id: str
+
+    @field_validator("branch")
+    @classmethod
+    def _can_be_fetched(cls, branch: str) -> str:
+        if not GitPolicyFetcher.can_be_fetched(branch):
+            msg = "no branch can have this name"
+            raise ValueError(msg)
+        return branch
 
 
 class NewCommitsCallbacks(PolicyFetcherCallbacks):
@@ -1176,27 +1203,42 @@ class ScopesService:
             else:
                 metrics.increment("opal_server.scopes.commit_announcements", tags={"kind": "sent"})
 
-    async def catch_up(
-        self, *, source_id: str, branch: str, commit: str, scope_id: str
-    ) -> str | None:
+    async def catch_up(self, data: object) -> str | None:
         """Fetch a commit that another server announced, unless its branch has it here.
 
+        It is announced once. So when the store does not answer, the clone goes on the ``fetches``
+        list, and its branch is fetched once the store does.
+
         Args:
-            source_id: The clone's.
-            branch: The branch.
-            commit: The commit, which is the branch's head on that server.
-            scope_id: A scope on the branch when it was announced. It may be gone by now.
+            data: The announcement (see _announce). The commit is the branch's head on that server.
 
         Returns:
             The source id of the clone, when a sync looked for the commit; None when there was
-            nothing to do.
+            nothing to do, or the message is no announcement.
         """
-        if not self._known_commits.add(source_id, branch, commit):
+        try:
+            announced = _CommitAnnouncement.model_validate(data)
+        except ValidationError as e:
+            logger.warning(
+                "Ignored an announcement of a commit that this version cannot read: {err}",
+                err=describe_error(e),
+            )
+            return None
+        source_id, branch, commit = announced.source_id, announced.branch, announced.hinted_hash
+        if self._known_commits.is_last(source_id, branch, commit):
             return None
         if (await self._branch_state(source_id, branch, commit)).has_commit:
+            self._known_commits.add(source_id, branch, commit)
             return None
-        scope = await self._stored_scope_on(source_id, [branch], or_else=scope_id)
-        if scope is None:
+        try:
+            scope = await self._stored_scope_on(source_id, [branch], or_else=announced.scope_id)
+        except Exception:
+            if branch in self.branches.on(source_id):
+                self._known_commits.add(source_id, branch, commit)
+                # Its host is not known here: that is in the record.
+                self.fetches.need(source_id, source_id, branch)
+            raise
+        if scope is None or not self._known_commits.add(source_id, branch, commit):
             return None
         metrics.increment("opal_server.scopes.commit_announcements", tags={"kind": "missing"})
         return await self.sync_scope(

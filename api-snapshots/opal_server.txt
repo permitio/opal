@@ -915,7 +915,7 @@ opal_server.scopes.service:ScopesService class ()
 opal_server.scopes.service:ScopesService.__init__ function (base_dir, scopes, pubsub_endpoint, *, source_changes=...)
 opal_server.scopes.service:ScopesService.branches attribute
 opal_server.scopes.service:ScopesService.branches_of function (source_id)
-opal_server.scopes.service:ScopesService.catch_up async function (*, source_id, branch, commit, scope_id)
+opal_server.scopes.service:ScopesService.catch_up async function (data)
 opal_server.scopes.service:ScopesService.clone_for_start async function (to_clone, stored)
 opal_server.scopes.service:ScopesService.copies attribute
 opal_server.scopes.service:ScopesService.delete_scope async function (scope_id)

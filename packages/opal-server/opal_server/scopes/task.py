@@ -513,6 +513,10 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             except Exception:
                 health.leader_heartbeat.note_attempt(ok=False)
                 raise
+            if source_id is None and data.get("announced"):
+                # Nothing to do, as for most announcements, this server's own among them: no
+                # attempt, which would hide in the heartbeat that the last one failed.
+                return
             health.leader_heartbeat.note_attempt(ok=True)
             if source_id is not None:
                 # Outside a pass nothing else repacks the clone this sync may
@@ -544,12 +548,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             ScopeNotFoundError: the scope it names is not stored.
         """
         if data.get("announced"):
-            return await self._service.catch_up(
-                source_id=data["source_id"],
-                branch=data["branch"],
-                commit=data["hinted_hash"],
-                scope_id=data["scope_id"],
-            )
+            return await self._service.catch_up(data)
         return await self._service.sync_scope(
             scope_id=data["scope_id"],
             force_fetch=data.get("force_fetch", False),

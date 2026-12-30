@@ -15,12 +15,15 @@ from pathlib import Path
 from typing import Any, Never, override
 
 import pytest
+import redis
 from opal_common.monitoring import metrics
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock, loop_turns
+from opal_server import health
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.scopes.owed import retry_delay
 from opal_server.scopes.owed_fetches import SEARCH_PACE, SEARCH_TIME
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.scope_fakes import git_scope
@@ -246,6 +249,83 @@ async def test_a_server_that_has_the_commit_does_nothing(
 
     assert not second.service.owed
     assert not second.service.fetches
+
+
+@pytest.mark.asyncio
+async def test_a_commit_announced_while_redis_does_not_answer_is_fetched_once_it_does(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody announces it again, and whoever asked for the refresh was told that all is well."""
+    clock = LoopClock()
+    first, second = await _two_servers(tmp_path, *_on(git_origin, "master", "s0", "s1"))
+    pushed = git_origin.commit()
+    await first.refresh("s0")
+    _hand_over()
+
+    with monkeypatch.context() as down:
+
+        async def get(_scope_id: str) -> Never:
+            msg = "Connection closed by server."
+            raise redis.exceptions.ConnectionError(msg)
+
+        down.setattr(second.store, "get", get)
+        with pytest.raises(redis.exceptions.ConnectionError):
+            await second.hears(first.clients.asked[0])
+    assert second.clients.notices == []
+
+    async with second.trying_again():
+        await loop_turns()
+        clock.advance(retry_delay(1))
+        await until(lambda: not second.service.fetches)
+        await until(lambda: not second.service.owed)
+
+    assert sorted(second.clients.notices) == [("s0", pushed), ("s1", pushed)]
+    assert second.clients.asked == [], "a commit announced to it is announced by it again"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed",
+    [
+        pytest.param({"source_id": f"{'0' * 64}-0", "scope_id": "gone"}, id="no-such-clone"),
+        pytest.param({"branch": "none", "scope_id": "gone"}, id="no-such-branch"),
+        pytest.param({"source_id": ["x"]}, id="source-id-no-text"),
+        pytest.param({"source_id": "../x"}, id="no-source-id"),
+        pytest.param({"branch": None}, id="branch-no-text"),
+        pytest.param({"hinted_hash": 1}, id="commit-no-text"),
+        pytest.param({"hinted_hash": "HEAD"}, id="no-full-hash"),
+    ],
+)
+async def test_an_announcement_of_nothing_the_server_has_leaves_nothing_behind(
+    tmp_path: Path,
+    git_origin: GitOrigin,
+    host: GitHost,
+    monkeypatch: pytest.MonkeyPatch,
+    changed: dict[str, object],
+) -> None:
+    """Neither a sync, nor a commit that the leader remembers, nor a word in its heartbeat."""
+    server = Leader(tmp_path / "base", _on(git_origin, "master", "s"))
+    await server.service.sync_scopes()
+    del host.asked[:]
+    noted: list[bool] = []
+    monkeypatch.setattr(health.leader_heartbeat, "note_attempt", lambda *, ok: noted.append(ok))
+
+    await server.hears(
+        {
+            "scope_id": "s",
+            "hinted_hash": "1" * 40,
+            "force_fetch": False,
+            "announced": True,
+            "source_id": GitPolicyFetcher.source_id(server.store.scopes["s"].policy),
+            "branch": "master",
+        }
+        | changed
+    )
+
+    assert host.asked == []
+    assert not server.service.fetches
+    assert not server.service._known_commits._last
+    assert noted == []
 
 
 @pytest.mark.asyncio
