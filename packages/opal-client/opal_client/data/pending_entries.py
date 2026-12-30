@@ -568,18 +568,12 @@ class PendingEntries:
             self._list(item)
         return True
 
-    def begin_fetch(self, item: PendingEntry) -> int:
-        """Notes that the data of ``item`` is fetched from now on.
-
-        Returns:
-            How many other fetches of the same data have not been saved yet.
-        """
+    def begin_fetch(self, item: PendingEntry) -> None:
+        """Notes that the data of ``item`` is fetched from now on."""
         self.forget_fetch(item)
         item.fetch_began = next(self._moments)
         item.outdated_by = None
-        others = len(self._fetches.older(item.fetch_began, item.write))
         self._fetches.add(item.fetch_began, item, item.write)
-        return others
 
     def end_fetch(self, item: PendingEntry) -> None:
         """Notes that the data of ``item`` is here: its source had it before now."""

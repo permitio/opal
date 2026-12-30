@@ -97,10 +97,11 @@ if TYPE_CHECKING:
     from opal_client.utils import SslContextKwargs
 
 #: How long later entries of a path wait for an entry of it that is being fetched. A fetch that
-#: takes longer may hang. It holds back others for twice as long for each other fetch of the same
-#: data under way, so that the fetches of one path do not take all slots and fetch workers.
+#: takes longer is slow, and may hang.
 _SLOW_FETCH_SECONDS = 0.5
-_MOST_DOUBLINGS = 10
+#: They then go ahead of it, but only while no more fetches than this are under way, of all paths
+#: together: theirs may hang too, and must leave slots and fetch workers to the other paths.
+_MOST_FETCHES_TO_PASS_ONE = 2
 #: How many entries that were not saved are fetched again at once.
 _RETRIES_AT_ONCE = 5
 #: How many of them from one host: one that does not answer must not hold back the others.
@@ -679,6 +680,15 @@ class DataUpdater:
             if self._max_concurrent_data_updates > 0
             else nullcontext()
         )
+        # The fetches of entries that have a slot, and how many there may be for later entries to go
+        # ahead of a slow one: with one more for each, two slots and two workers are still free
+        self._fetches: set[asyncio.Task[ValidatedData | NotModified]] = set()
+        self._few_fetches = asyncio.Event()
+        self._few_fetches.set()
+        at_once = opal_common_config.FETCHING_WORKER_COUNT
+        if self._max_concurrent_data_updates > 0:
+            at_once = min(at_once, self._max_concurrent_data_updates)
+        self._most_fetches_to_pass_one = min(_MOST_FETCHES_TO_PASS_ONE, at_once // 2 - 1)
         # For the tasks that fetch the entries that were not saved again (see _retry_slot)
         self._retry_slots = asyncio.Semaphore(_RETRIES_AT_ONCE)
         # by host and port, while a retry there runs or waits
@@ -875,8 +885,8 @@ class DataUpdater:
              entries hold fetched data at once. The slot is taken after the fetch lock, so
              entries waiting for a busy path hold no slot.
           5. Fetch the data from the source (if applicable), unless newer data that was saved
-             replaces all the entry writes. A fetch that is slow gives up the fetch lock, and
-             the entry goes on beside the later ones of its path.
+             replaces all the entry writes. A fetch that is slow gives up the fetch lock,
+             unless many are under way, and goes on beside the later ones of its path.
           6. Acquire the lock for writes to the path, and look again at what may have changed
              since the fetch began: newer data may have replaced the entry, or an older entry
              may have been written with newer data. Then the entry is fetched again, without
@@ -1251,7 +1261,7 @@ class DataUpdater:
     ) -> ValidatedData | NotModified:
         """Fetches an entry's data to save it, conditionally with the validators of ``kept``.
 
-        A fetch that is slow gives up ``fetch_lock``, and goes on.
+        A fetch that is slow gives up ``fetch_lock``, once few are under way, and goes on.
 
         Returns:
             The data, with the validators that came with it. NotModified only for a fetch with
@@ -1260,12 +1270,15 @@ class DataUpdater:
         entry = item.entry
         if entry.data is not None:
             return await self._fetch(entry, self._data_fetcher, None)
-        doublings = min(self._pending.begin_fetch(item), _MOST_DOUBLINGS)
+        self._pending.begin_fetch(item)
         validators = None if kept is None else kept.validators
         # a task of its own: only the task that took the lock can give it up
         fetch = asyncio.create_task(self._fetch(entry, self._data_fetcher, validators))
+        self._note_fetch(fetch)
         try:
-            await asyncio.wait({fetch}, timeout=_SLOW_FETCH_SECONDS * 2**doublings)
+            await asyncio.wait({fetch}, timeout=_SLOW_FETCH_SECONDS)
+            while not fetch.done() and not self._few_fetches.is_set():
+                await _wait_for_any(self._few_fetches.wait(), asyncio.wait({fetch}))
             if not fetch.done():
                 await fetch_lock.aclose()
             fetched = await fetch
@@ -1275,6 +1288,19 @@ class DataUpdater:
                 await asyncio.gather(fetch, return_exceptions=True)
         self._pending.end_fetch(item)
         return fetched
+
+    def _note_fetch(self, fetch: asyncio.Task[ValidatedData | NotModified]) -> None:
+        """Counts a fetch until it ends, to tell whether few are under way."""
+
+        def end(ended: asyncio.Task[ValidatedData | NotModified]) -> None:
+            self._fetches.discard(ended)
+            if len(self._fetches) <= self._most_fetches_to_pass_one:
+                self._few_fetches.set()
+
+        self._fetches.add(fetch)
+        fetch.add_done_callback(end)
+        if len(self._fetches) > self._most_fetches_to_pass_one:
+            self._few_fetches.clear()
 
     async def _still_stored(self, item: PendingEntry, kept: KeptFetch) -> bool:
         """Whether the store still has the data that was saved with ``kept``.

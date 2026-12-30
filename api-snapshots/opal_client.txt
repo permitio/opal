@@ -205,10 +205,13 @@ opal_client.data.pending_entries:PendingEntries class ()
 opal_client.data.pending_entries:PendingEntries.__contains__ function (item)
 opal_client.data.pending_entries:PendingEntries.__init__ function ()
 opal_client.data.pending_entries:PendingEntries.__len__ function ()
+opal_client.data.pending_entries:PendingEntries.begin_fetch function (item)
 opal_client.data.pending_entries:PendingEntries.clear function ()
 opal_client.data.pending_entries:PendingEntries.config_load attribute
 opal_client.data.pending_entries:PendingEntries.drop function (*args)
+opal_client.data.pending_entries:PendingEntries.end_fetch function (item)
 opal_client.data.pending_entries:PendingEntries.end_turns function (*args)
+opal_client.data.pending_entries:PendingEntries.forget_fetch function (item)
 opal_client.data.pending_entries:PendingEntries.is_queued function (item)
 opal_client.data.pending_entries:PendingEntries.keep function (item)
 opal_client.data.pending_entries:PendingEntries.make_newest function (item)
@@ -216,13 +219,15 @@ opal_client.data.pending_entries:PendingEntries.newer_than function (item)
 opal_client.data.pending_entries:PendingEntries.next_order function ()
 opal_client.data.pending_entries:PendingEntries.older_than function (item)
 opal_client.data.pending_entries:PendingEntries.one_too_many function ()
+opal_client.data.pending_entries:PendingEntries.outdate_fetches function (item, data_hash)
 opal_client.data.pending_entries:PendingEntries.patch_before function (item)
 opal_client.data.pending_entries:PendingEntries.prepare function (item, data)
 opal_client.data.pending_entries:PendingEntries.queue function (item)
+opal_client.data.pending_entries:PendingEntries.queued_before function (item)
 opal_client.data.pending_entries:PendingEntries.saved function (item)
 opal_client.data.pending_entries:PendingEntries.start_config_load function ()
 opal_client.data.pending_entries:PendingEntry class ()
-opal_client.data.pending_entries:PendingEntry.__init__ function (*, entry, update, write, config_load=..., deadline=..., failed_at_store=..., refused=..., awaits_policy=..., was_late_before_policy=..., fetched_order=..., reported=..., passed=..., older_gone=..., is_being_saved=..., announced=..., retries=..., task=..., gone=..., turn_over=...)
+opal_client.data.pending_entries:PendingEntry.__init__ function (*, entry, update, write, config_load=..., deadline=..., failed_at_store=..., refused=..., awaits_policy=..., was_late_before_policy=..., fetch_began=..., fetch_ended=..., outdated_by=..., is_due=..., reported=..., passed=..., older_gone=..., is_being_saved=..., announced=..., retries=..., task=..., gone=..., turn_over=...)
 opal_client.data.pending_entries:PendingEntry.announced attribute
 opal_client.data.pending_entries:PendingEntry.awaits_policy attribute
 opal_client.data.pending_entries:PendingEntry.config_load attribute
@@ -230,13 +235,17 @@ opal_client.data.pending_entries:PendingEntry.data attribute
 opal_client.data.pending_entries:PendingEntry.deadline attribute
 opal_client.data.pending_entries:PendingEntry.entry attribute
 opal_client.data.pending_entries:PendingEntry.failed_at_store attribute
-opal_client.data.pending_entries:PendingEntry.fetched_order attribute
+opal_client.data.pending_entries:PendingEntry.fetch_began attribute
+opal_client.data.pending_entries:PendingEntry.fetch_ended attribute
 opal_client.data.pending_entries:PendingEntry.gone attribute
 opal_client.data.pending_entries:PendingEntry.is_being_saved attribute
+opal_client.data.pending_entries:PendingEntry.is_due attribute
 opal_client.data.pending_entries:PendingEntry.is_fetched attribute
+opal_client.data.pending_entries:PendingEntry.is_outdated function (data_hash)
 opal_client.data.pending_entries:PendingEntry.is_same_fetch_as function (other)
 opal_client.data.pending_entries:PendingEntry.kept_bytes attribute
 opal_client.data.pending_entries:PendingEntry.older_gone attribute
+opal_client.data.pending_entries:PendingEntry.outdated_by attribute
 opal_client.data.pending_entries:PendingEntry.passed attribute
 opal_client.data.pending_entries:PendingEntry.refused attribute
 opal_client.data.pending_entries:PendingEntry.reported attribute
@@ -250,9 +259,11 @@ opal_client.data.pending_entries:PendingEntry.write attribute
 opal_client.data.pending_entries:Write class ()
 opal_client.data.pending_entries:Write.__init__ function (entry, order, *, split_root_data)
 opal_client.data.pending_entries:Write.changes_around function (path)
+opal_client.data.pending_entries:Write.forget_data function ()
 opal_client.data.pending_entries:Write.hold function (data)
 opal_client.data.pending_entries:Write.is_patch attribute
 opal_client.data.pending_entries:Write.is_repeatable attribute
+opal_client.data.pending_entries:Write.is_same_document_as function (other)
 opal_client.data.pending_entries:Write.know function (data)
 opal_client.data.pending_entries:Write.merged function (data, newer)
 opal_client.data.pending_entries:Write.older attribute

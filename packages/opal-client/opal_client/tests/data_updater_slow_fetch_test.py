@@ -38,6 +38,7 @@ from opal_client.tests.data_entry_keeps_retrying_test import (
     _Sources,
     _until,
 )
+from opal_common.config import opal_common_config
 from opal_common.fetcher.conditional import CacheValidators, NotModified, ValidatedData
 from opal_common.fetcher.events import FetcherConfig
 from opal_common.schemas.data import DataUpdateReport, JsonableValue
@@ -72,6 +73,7 @@ class _HeldSources(_Sources):
     def __init__(self) -> None:
         super().__init__()
         self.fetches: list[_Fetch] = []
+        self.are_down = False
         self._begun: defaultdict[str, asyncio.Queue[_Fetch]] = defaultdict(asyncio.Queue)
 
     @override
@@ -85,6 +87,8 @@ class _HeldSources(_Sources):
     ) -> JsonableValue:
         if url is None or data is not None or url in self.documents:
             return await super().handle_url(url, config, data, validators=validators)
+        if self.are_down:
+            raise ConnectionRefusedError
         fetch = _Fetch(url, validators)
         self.fetches.append(fetch)
         self._begun[url].put_nowait(fetch)
@@ -114,6 +118,8 @@ async def client() -> AsyncIterator[_HeldClient]:
     try:
         yield stand_in
     finally:
+        # so that the updates that still wait for their turn end before the stop cancels them
+        stand_in.sources.are_down = True
         for fetch in stand_in.sources.under_way():
             fetch.fail()
         stand_in.store.release.set()
@@ -222,9 +228,9 @@ async def test_a_patch_waits_for_the_first_fetch_of_the_document_it_changes(
 ) -> None:
     """At a start the store has nothing to patch until that slow fetch ends.
 
-    The update of another path takes the only slot meanwhile.
+    The update of another path takes the last slot meanwhile.
     """
-    client.updater._max_concurrent_data_updates = 2
+    client.updater._max_concurrent_data_updates = 4
     client.updater._make_slots()
     patch = _patch("/users", ("/alice/version", 2))
     if url:
@@ -236,8 +242,12 @@ async def test_a_patch_waits_for_the_first_fetch_of_the_document_it_changes(
     with capture_logs() as logs:
         patched = await client.send(patch)
         await _until(lambda: client.store.refused == 1)
-        await client.update(_put("/groups", {}))
-        assert [report.update_id for report in client.reports] == ["update-3"]
+        for path in ("/roles", "/teams"):
+            await client.send(_entry(BOB, path))
+            await client.sources.begun(BOB)
+        groups = await client.send(_put("/groups", {}))
+        await client.first_report(groups)
+        assert [report.update_id for report in client.reports] == [groups]
 
         fetch.answer(_users(alice=1))
 
@@ -279,7 +289,7 @@ async def test_a_patch_is_saved_once_any_older_update_brought_its_document(
     clock.advance(PATIENCE)
     await client.send(_entry(ALICE, "/users/alice"))
     fetch = await client.sources.begun(ALICE)
-    clock.advance(2 * PATIENCE)
+    clock.advance(PATIENCE)
     patched = await client.send(_patch("/users", ("/alice/version", 2)))
     await _until(lambda: client.store.refused == 1)
 
@@ -645,23 +655,73 @@ async def test_a_retry_and_a_first_attempt_do_not_wait_for_each_other(
 
 
 @pytest.mark.asyncio
-async def test_updates_of_one_path_whose_source_hangs_leave_slots_for_other_paths(
-    client: _HeldClient, clock: LoopClock
+@pytest.mark.parametrize(("paths", "most"), [(1, 3), (2, 4), (3, 3), (5, 5)])
+async def test_sources_that_hang_leave_slots_and_workers_for_other_paths(
+    client: _HeldClient, clock: LoopClock, *, paths: int, most: int
 ) -> None:
-    """There are ten slots, and a fetch times out after ten seconds by default.
+    """There are ten slots and six workers, and a fetch times out after ten seconds by default.
 
-    With half a second for each, the updates that wait for one source would hold all slots by
-    then. Each fetch under way doubles the time that the next one has.
+    A path takes one of each while its source hangs. The later updates that go ahead take more,
+    and would soon have them all.
     """
     for _ in range(12):
-        await client.send(_entry(ALICE, "/users/alice"))
-    await client.sources.begun(ALICE)
+        for path in range(paths):
+            await client.send(_entry(f"https://data.example/{path}", f"/hangs/{path}"))
+    await loop_turns()
     for _ in range(9):
         clock.advance(1)
         await loop_turns()
 
-    assert len(client.sources.under_way()) <= 5
+    assert len(client.sources.under_way()) == most
     assert _saved(await client.update(_put("/groups", {}))) == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("slots", "workers", "most"), [(3, 6, 1), (4, 6, 2), (0, 3, 1), (0, 4, 2), (0, 6, 3)]
+)
+async def test_a_path_whose_source_hangs_leaves_two_of_few_slots_or_workers(
+    client: _HeldClient,
+    clock: LoopClock,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    slots: int,
+    workers: int,
+    most: int,
+) -> None:
+    """Of less than four, it takes only one, as before."""
+    monkeypatch.setattr(opal_common_config, "FETCHING_WORKER_COUNT", workers)
+    client.updater._max_concurrent_data_updates = slots
+    client.updater._make_slots()
+    for _ in range(6):
+        await client.send(_entry(ALICE, "/users/alice"))
+    await loop_turns()
+    for _ in range(5):
+        clock.advance(1)
+        await loop_turns()
+
+    assert len(client.sources.under_way()) == most
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_later_updates_pass_a_slow_fetch_once_few_others_are_under_way(
+    client: _HeldClient, clock: LoopClock
+) -> None:
+    await client.send(_entry(ALICE, "/users/alice"))
+    hanging = await client.sources.begun(ALICE)
+    for url in (USERS, BOB):
+        await client.send(_entry(url, f"/{url.rpartition('/')[2]}-copy"))
+        other = await client.sources.begun(url)
+    clock.advance(PATIENCE)
+    newer = await client.send(_put("/users/alice", {"version": 2}))
+    await loop_turns()
+    assert not client.reports
+
+    other.answer({})
+
+    assert _saved(await client.first_report(newer)) == [True]
+    assert not hanging.answered.done()
 
 
 @pytest.mark.asyncio
@@ -726,10 +786,10 @@ class _World:
         elif roll < 0.5:
             fetch = self._random.choice(fetches)
             self._read.setdefault(fetch, self._document(fetch.url))
-        elif roll < 0.9:
+        elif roll < 0.75:
             self.end(self._random.choice(fetches), fails=self._random.random() < 0.15)
         else:
-            self._clock.advance(4 * PATIENCE)
+            self._clock.advance(PATIENCE)
         await loop_turns()
 
     async def _change(self) -> None:
@@ -756,7 +816,7 @@ class _World:
             while self._client.sources.under_way() or not self._client.has_no_retry_left():
                 for fetch in self._client.sources.under_way():
                     self.end(fetch)
-                self._clock.advance(4 * PATIENCE)
+                self._clock.advance(PATIENCE)
                 stuck.reschedule(asyncio.get_running_loop().time() + STUCK)
                 await loop_turns()
 
