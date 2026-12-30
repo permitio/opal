@@ -567,7 +567,7 @@ opal_server.scopes.orphans module
 opal_server.scopes.orphans:OrphanCloneSweeper class ()
 opal_server.scopes.orphans:OrphanCloneSweeper.__init__ function (base_dir, scopes, *, clock=..., wall_clock=...)
 opal_server.scopes.orphans:OrphanCloneSweeper.run async function ()
-opal_server.scopes.orphans:OrphanCloneSweeper.sweep_once async function (interval)
+opal_server.scopes.orphans:OrphanCloneSweeper.sweep_once async function (interval, started=...)
 opal_server.scopes.orphans:SweepOutcome class ()
 opal_server.scopes.orphans:SweepOutcome.__init__ function (outcome, counted=..., unused=..., removed=..., failed=..., busy=..., used_again=..., waiting=..., marks_removed=..., lock_files_removed=...)
 opal_server.scopes.orphans:SweepOutcome.busy attribute

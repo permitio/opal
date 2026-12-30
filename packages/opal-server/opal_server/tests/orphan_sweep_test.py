@@ -454,6 +454,107 @@ async def test_waiting_counts_the_clones_first_seen_less_than_an_interval_ago(
     assert not second.exists()
 
 
+class _SlowStore(FakeStore):
+    """A store whose next listing of the keys takes ``slow`` seconds of the test's clock."""
+
+    def __init__(self, scopes: Iterable[Scope], clock: Clock) -> None:
+        super().__init__(scopes)
+        self._clock = clock
+        self.slow = 0.0
+
+    @override
+    async def ids(self) -> list[str]:
+        self._clock.advance(self.slow)
+        self.slow = 0.0
+        return await super().ids()
+
+
+@pytest.mark.parametrize("slow_part", ["the read of the store", "the lock files"])
+@pytest.mark.asyncio
+async def test_a_first_look_slower_than_the_second_puts_no_removal_off(
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch, slow_part: str
+) -> None:
+    """The interval between two sightings is counted between the starts of their looks.
+
+    The first look takes 5 seconds longer than the second, which starts an
+    interval after the first started.
+
+    Mutation: dating the sighting when the store was read, or once the lock
+    files are gone, leaves the clone 5 seconds short at the second look.
+    """
+    live, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
+    store = _SlowStore(live.scopes.values(), clock)
+    sweeper = _sweeper(tmp_path, store, clock)
+    if slow_part == "the read of the store":
+        store.slow = 5.0
+    else:
+        _lock_of(clones, _source_id(_scope("long-gone")))
+        real = orphans.remove_gone_clone_lock_file
+
+        def slowly(path: str) -> bool:
+            clock.advance(5.0)
+            return real(path)
+
+        monkeypatch.setattr(orphans, "remove_gone_clone_lock_file", slowly)
+    started = clock.now
+
+    first = await sweeper.sweep_once(INTERVAL)
+    assert clock.now == started + 5.0
+    clock.now = started + INTERVAL
+    second = await sweeper.sweep_once(INTERVAL)
+
+    assert (first.removed, first.waiting) == (0, 1)
+    assert (second.removed, second.waiting) == (1, 0)
+    assert not (clones / orphan).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_removal_of_a_slow_look_is_tried_again_one_interval_later(
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait after a failed removal is counted from the start of the look that failed.
+
+    Mutation: counting it from when that look had read the store, 5 seconds
+    later, makes the look an interval later pass the clone by.
+    """
+    live, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
+    store = _SlowStore(live.scopes.values(), clock)
+    sweeper = _sweeper(tmp_path, store, clock)
+    started = clock.now
+    await sweeper.sweep_once(INTERVAL)
+    real = orphans.reclaim_clone_dir_unless_busy
+
+    def failing(path: str) -> bool | None:
+        raise PermissionError(errno.EPERM, "Operation not permitted", path)
+
+    monkeypatch.setattr(orphans, "reclaim_clone_dir_unless_busy", failing)
+    clock.now = started + INTERVAL
+    store.slow = 5.0
+    assert (await sweeper.sweep_once(INTERVAL)).failed == 1
+    monkeypatch.setattr(orphans, "reclaim_clone_dir_unless_busy", real)
+    clock.now = started + 2 * INTERVAL
+
+    assert (await sweeper.sweep_once(INTERVAL)).removed == 1
+    assert not (clones / orphan).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_look_is_dated_with_the_start_it_is_given(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """``run`` gives each look the time it waited for, whatever the clock reads by then."""
+    store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
+    sweeper = _sweeper(tmp_path, store, clock)
+    started = clock.now
+    clock.advance(1.0)
+    await sweeper.sweep_once(INTERVAL, started)
+
+    early = await sweeper.sweep_once(INTERVAL, started + INTERVAL - 0.5)
+    assert (early.removed, early.waiting) == (0, 1)
+    assert (await sweeper.sweep_once(INTERVAL, started + INTERVAL)).removed == 1
+    assert not (clones / orphan).exists()
+
+
 @pytest.mark.asyncio
 async def test_a_stored_scope_not_on_git_uses_no_clone(
     tmp_path: Path, clones: Path, clock: Clock
@@ -2028,10 +2129,12 @@ async def test_the_sweep_looks_once_an_interval(
     """
     loop = asyncio.get_running_loop()
     looks: list[tuple[float, float]] = []
+    dated: list[float] = []  # the start each look was given, which dates what it finds
     looked_four_times = asyncio.Event()
 
-    async def _look(interval: float) -> None:
+    async def _look(interval: float, look_started: float) -> None:
         looks.append((loop.time() - started, interval))
+        dated.append(look_started - started)
         if len(looks) == 2:
             msg = "a look that fails"
             raise RuntimeError(msg)
@@ -2052,6 +2155,7 @@ async def test_the_sweep_looks_once_an_interval(
 
     times = [at for at, _ in looks]
     assert times == pytest.approx([INTERVAL * n for n in (1, 2, 3, 4)])
+    assert dated == times
     assert {interval for _, interval in looks} == {INTERVAL}
 
 
@@ -2064,7 +2168,7 @@ async def test_run_survives_a_sweep_that_raises(
 
     class Raising(OrphanCloneSweeper):
         @override
-        async def sweep_once(self, interval: float) -> Never:
+        async def sweep_once(self, interval: float, started: float | None = None) -> Never:
             calls.append(1)
             if len(calls) == 1:
                 msg = "a bug"

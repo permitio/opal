@@ -30,9 +30,9 @@ Every interval, the first one an interval after the leader starts, one look:
    when more than that share of the clones the store must vouch for (all but
    the required ones) are unused: an empty or wrong store looks the same as
    one whose scopes were deleted.
-4. A clone unused at two looks at least an interval apart, with no look in
-   between finding it used, goes (reclaim_clone_dir_unless_busy), at most 16
-   tried per look, the longest unused first. Right before, holding its
+4. A clone unused at two looks that started at least an interval apart, with
+   no look in between finding it used, goes (reclaim_clone_dir_unless_busy),
+   at most 16 tried per look, the longest unused first. Right before, holding its
    lock_source, the store is read again: a scope stored since that uses it
    keeps it, as does one a branch of the clone names
    (``refs/heads/scopes/<id>``) that maps to it. One that cannot be removed
@@ -61,7 +61,10 @@ every sighting; after a refusal a clone goes only once two looks in a row
 found the store no bigger, so a store being refilled keeps the clones of
 the scopes still to come. The sightings live in this process's memory, on
 the monotonic clock: a restart or a new leader starts over, which delays a
-removal and never hastens one. No broadcast: each server owns its own
+removal and never hastens one. Everything a look finds is dated with the
+look's start, which is what the interval is counted from: dated when its read
+of the store ended, a clone would wait one more interval whenever the next
+look read the store faster. No broadcast: each server owns its own
 clones, and a worker that is not the leader caches no handle of them.
 """
 
@@ -372,7 +375,8 @@ class OrphanCloneSweeper:
         self._scopes = scopes
         self._clock = clock
         self._wall_clock = wall_clock
-        # source id -> when a look first found it unused, since none found it used.
+        # source id -> the start of the look that first found it unused, since none
+        # found it used.
         self._first_seen: dict[str, float] = {}
         self._backoff: dict[str, _Backoff] = {}
         # Symlinks named like a clone this sweeper warned about, once each.
@@ -405,25 +409,29 @@ class OrphanCloneSweeper:
                 await asyncio.sleep(left)
             last = self._clock()
             try:
-                await self.sweep_once(interval)
+                await self.sweep_once(interval, last)
             except Exception:
                 self._first_seen.clear()
                 logger.exception("Orphan sweep failed; it forgot what it saw")
 
-    async def sweep_once(self, interval: float) -> SweepOutcome:
+    async def sweep_once(self, interval: float, started: float | None = None) -> SweepOutcome:
         """One look; see the module docstring.
 
         Args:
-            interval: Seconds between looks: the least time between a
-                clone's two sightings, and the unit of a failed removal's
-                wait.
+            interval: Seconds between looks: the least time between the
+                starts of the two looks that see a clone unused, and the
+                unit of a failed removal's wait.
+            started: When the look started, by the sweeper's clock; now, when
+                not given.
 
         Returns:
             What the look did.
         """
+        if started is None:
+            started = self._clock()
         lock_files_removed = await self._remove_gone_lock_files()
         try:
-            outcome = await self._look(interval)
+            outcome = await self._look(started, interval)
         except _UndecidedError as e:
             if e.forget:
                 self._first_seen.clear()
@@ -506,7 +514,7 @@ class OrphanCloneSweeper:
                 if not existed and GitPolicyFetcher.repo_locks.get(source_id) is minted:
                     GitPolicyFetcher.repo_locks.pop(source_id, None)
 
-    async def _look(self, interval: float) -> SweepOutcome:
+    async def _look(self, started: float, interval: float) -> SweepOutcome:
         counted = await self._list_clones()
         if not counted:
             self._first_seen.clear()
@@ -530,12 +538,11 @@ class OrphanCloneSweeper:
         except _UndecidedError as e:
             e.counted = len(counted)
             raise
-        now = self._clock()
-        self._note_unused(unused, len(scopes), now)
-        due = self._due(now, interval)
-        waiting = sum(1 for s in unused if now - self._first_seen[s] < interval)
+        self._note_unused(unused, len(scopes), started)
+        due = self._due(started, interval)
+        waiting = sum(1 for s in unused if started < self._first_seen[s] + interval)
         try:
-            tally = await self._remove_due(due, now, interval)
+            tally = await self._remove_due(due, started, interval)
         except _UndecidedError as e:
             e.counted, e.unused = len(counted), len(unused)
             raise
@@ -575,10 +582,10 @@ class OrphanCloneSweeper:
             )
         return counted
 
-    def _note_unused(self, unused: set[str], stored: int, now: float) -> None:
+    def _note_unused(self, unused: set[str], stored: int, started: float) -> None:
         """Date the first sighting of each of ``unused``, and forget the clones used again.
 
-        ``stored`` is how many scopes the look read; ``now`` the look's time.
+        ``stored`` is how many scopes the look read; ``started`` the look's start.
         """
         for source_id in list(self._first_seen):
             if source_id not in unused:
@@ -595,21 +602,25 @@ class OrphanCloneSweeper:
             else:
                 self._refused_since = None
         for source_id in unused:
-            self._first_seen.setdefault(source_id, now)
+            self._first_seen.setdefault(source_id, started)
 
-    def _due(self, now: float, interval: float) -> list[str]:
-        """The clones unused for an interval and not waiting out a failure, longest first."""
+    def _due(self, started: float, interval: float) -> list[str]:
+        """The clones unused for an interval and not waiting out a failure, longest first.
+
+        The sum is the one ``run`` waits for, so rounding never makes a clone
+        seen at one look too young at the next.
+        """
         return sorted(
             (
                 source_id
                 for source_id, seen in self._first_seen.items()
-                if now - seen >= interval
-                and (source_id not in self._backoff or now >= self._backoff[source_id].retry_at)
+                if started >= seen + interval
+                and (source_id not in self._backoff or started >= self._backoff[source_id].retry_at)
             ),
             key=lambda source_id: (self._first_seen[source_id], source_id),
         )
 
-    async def _remove_due(self, due: list[str], now: float, interval: float) -> dict[str, int]:
+    async def _remove_due(self, due: list[str], started: float, interval: float) -> dict[str, int]:
         """Try to remove the first _MAX_REMOVALS_PER_SWEEP of ``due`` no task of this process holds.
 
         Returns:
@@ -629,7 +640,7 @@ class OrphanCloneSweeper:
                 continue
             tried += 1
             try:
-                result = await self._reclaim(source_id, now, interval)
+                result = await self._reclaim(source_id, started, interval)
             except _UndecidedError as e:
                 e.removed = tally["removed"]
                 raise
@@ -770,7 +781,7 @@ class OrphanCloneSweeper:
                 )
         return None
 
-    async def _reclaim(self, source_id: str, now: float, interval: float) -> str | None:
+    async def _reclaim(self, source_id: str, started: float, interval: float) -> str | None:
         """Remove one unused clone that no task of this process holds (source_busy).
 
         Returns "removed", "busy", "failed", "used" (a scope stored since the
@@ -798,7 +809,7 @@ class OrphanCloneSweeper:
                 except _UndecidedError as e:
                     if e.outcome != "store_error":
                         raise
-                    wait = self._back_off(source_id, now, interval)[1]
+                    wait = self._back_off(source_id, started, interval)[1]
                     msg = "store_error"
                     raise _UndecidedError(
                         msg,
@@ -824,7 +835,7 @@ class OrphanCloneSweeper:
                 try:
                     reclaimed = await run_sync(reclaim_clone_dir_unless_busy, path)
                 except OSError as e:
-                    return self._failed(source_id, now, interval, e)
+                    return self._failed(source_id, started, interval, e)
             finally:
                 # No repo_locks entry for a source no scope uses.
                 if GitPolicyFetcher.repo_locks.get(source_id) is minted:
@@ -834,14 +845,14 @@ class OrphanCloneSweeper:
             return None
         if not reclaimed:
             return self._kept_busy(source_id, "a repack or a git op holds its lock")
-        unused_since = self._first_seen.pop(source_id, now)
+        first_seen = self._first_seen.pop(source_id, started)
         self._backoff.pop(source_id, None)
         metrics.increment("opal_server.scopes.orphan_clone_removed")
         logger.info(
             "Orphan sweep: removed scope clone {source_id}, which no stored scope "
-            "has used for at least {seconds:.0f}s",
+            "uses, as a look {seconds:.0f}s before this one found too",
             source_id=source_id,
-            seconds=now - unused_since,
+            seconds=started - first_seen,
         )
         return "removed"
 
@@ -853,20 +864,21 @@ class OrphanCloneSweeper:
         )
         return "busy"
 
-    def _back_off(self, source_id: str, now: float, interval: float) -> tuple[int, float]:
+    def _back_off(self, source_id: str, started: float, interval: float) -> tuple[int, float]:
         """Put off the clone's next try: one interval after its first failure in a row.
 
-        Then two, four and so on; returns the failures so far, and the wait.
+        Then two, four and so on, from the look's start; returns the failures
+        so far, and the wait.
         """
         entry = self._backoff.get(source_id)
         failures = 1 if entry is None else entry.failures + 1
         # 2 ** (failures - 1), as an int.
         wait = interval * min(1 << (failures - 1), _MAX_BACKOFF_INTERVALS)
-        self._backoff[source_id] = _Backoff(failures=failures, retry_at=now + wait)
+        self._backoff[source_id] = _Backoff(failures=failures, retry_at=started + wait)
         return failures, wait
 
-    def _failed(self, source_id: str, now: float, interval: float, err: OSError) -> str:
-        failures, wait = self._back_off(source_id, now, interval)
+    def _failed(self, source_id: str, started: float, interval: float, err: OSError) -> str:
+        failures, wait = self._back_off(source_id, started, interval)
         metrics.increment("opal_server.scopes.orphan_clone_remove_failed")
         logger.warning(
             "Orphan sweep: could not remove scope clone {source_id} (failure "
