@@ -46,6 +46,7 @@ from opal_server.tests.redis_db_reconnect_test import _Store, requires_redis
 from opal_server.tests.scope_fakes import DisabledAuthenticator, RecordingPubSub, git_scope
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 # The Redis of the tests at the end: that module's fixture.
 store = redis_db_reconnect_test.store
@@ -62,7 +63,8 @@ class _Redis:
     ``before_write`` holds what happens in Redis between a PUT's read of the
     record and its write over it (its script, or its SET NX of a new scope),
     one entry per write: another server's write. ``read_between`` holds what a
-    reader gets after each command.
+    reader gets after each command. ``read_errors`` holds what each of the next
+    reads fails with, and ``read_error`` what every read fails with.
     """
 
     def __init__(self) -> None:
@@ -71,6 +73,8 @@ class _Redis:
         self.read_between: list[bytes | None] = []
         self.scripts = 0
         self.read_error: Exception | None = None
+        self.read_errors: list[Exception] = []
+        self.reads = 0
         self.reply_error: Exception | None = None
 
     def others_write(self) -> None:
@@ -81,6 +85,9 @@ class _Redis:
         self.read_between.append(self.values.get("permit.io/Scope:a"))
 
     async def get(self, key: str) -> bytes | None:
+        self.reads += 1
+        if self.read_errors:
+            raise self.read_errors.pop(0)
         if self.read_error is not None:
             raise self.read_error
         self.let_a_reader_in()
@@ -559,6 +566,59 @@ def test_a_store_that_cannot_be_read_does_not_pass_for_a_scope_without_a_revisio
     server.redis.read_error = None
     assert server.stored() == _scope(10, _NEW_URL)
     assert server.pubsub.published == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RedisConnectionError("Connection closed by server."),
+        RedisTimeoutError("Timeout reading from socket"),
+        ConnectionResetError("reset by peer"),
+        TimeoutError("timed out"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_a_put_without_a_revision_reads_again_when_redis_fails_the_read(
+    server: _Server, error: Exception
+) -> None:
+    """Mutation: with a single read the PUT drops the stored revision, and the late 9 is stored."""
+    server.write(_scope(10, _OLD_URL, header="same"))
+    server.redis.read_errors = [error]
+
+    unnumbered = server.put(_scope(None, _NEW_URL, header="same"))
+    late = server.put(_scope(9, _OLD_URL))
+
+    assert (unnumbered.status_code, late.status_code) == (201, 200)
+    assert server.stored() == _scope(10, _NEW_URL, header="same")
+    assert server.purged() == [_source_id(_OLD_URL)]
+
+
+def test_a_put_without_a_revision_is_stored_when_the_second_read_fails_too(
+    server: _Server,
+) -> None:
+    """It reads twice and no more, and is stored with a plain SET, as before."""
+    server.write(_scope(10, _OLD_URL))
+    server.redis.read_error = RedisConnectionError("Redis is down")
+
+    with capture_records() as logs:
+        assert server.put(_scope(None, _NEW_URL)).status_code == 201
+
+    assert server.redis.reads == 2
+    assert len(starting_with(logs.deployed, "Could not read previous record for scope a")) == 1
+    server.redis.read_error = None
+    assert server.stored() == _scope(None, _NEW_URL)
+
+
+def test_a_record_that_cannot_be_opened_is_read_once_before_it_is_replaced(
+    server: _Server,
+) -> None:
+    """A second read finds the same. Mutation: reading again after any error reads it twice."""
+    server.redis.values["permit.io/Scope:a"] = b'{"scope_id": "a"'
+
+    assert server.put(_scope(None, _NEW_URL)).status_code == 201
+
+    assert server.redis.reads == 1
+    assert server.stored() == _scope(None, _NEW_URL)
 
 
 def test_a_script_that_ran_and_lost_its_reply_still_purges_the_old_source(

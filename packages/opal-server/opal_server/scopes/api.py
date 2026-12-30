@@ -2241,18 +2241,37 @@ class _PutChanges:
 async def _previous_record(scopes: ScopeRepository, scope_in: Scope) -> _PreviousRecord:
     """What a PUT of ``scope_in`` replaces, read from the stored record.
 
-    Without a revision, in the PUT or in the stored scope, a store that
-    cannot be read does not block the PUT. With one it does (the read
-    raises): a PUT that could not compare its revision must not be stored.
+    A PUT without a revision is not blocked by a store that cannot be read,
+    twice in a row. One with a revision is (the read raises): a PUT that
+    could not compare its revision must not be stored.
     """
     scope_id = scope_in.scope_id
     if scope_in.revision is None:
-        previous = await _replaced_by(scope_in, scopes.get(scope_id))
+        previous = await _replaced_by(scope_in, _read_for_a_put(scopes, scope_id))
         if previous.revision is None:
             return previous
     record = await scopes.read_record(scope_id)
     previous = await _replaced_by(scope_in, scopes.open_record(scope_id, record))
     return replace(previous, record=record)
+
+
+async def _read_for_a_put(scopes: ScopeRepository, scope_id: str) -> Scope:
+    """The stored scope ``scope_id``, read once more when Redis failed the first read.
+
+    A PUT without a revision that cannot read the scope drops the stored
+    revision, purges no old source and has the scope's clients load their data
+    again: one lost reply must not do that. A record that was read and cannot be
+    opened stays so, and is not read again.
+    """
+    try:
+        return await scopes.get(scope_id)
+    except (RedisError, OSError) as e:
+        logger.info(
+            "Could not read scope {scope_id} before storing it, reading it once more: {err}",
+            scope_id=scope_id,
+            err=describe_error(e),
+        )
+    return await scopes.get(scope_id)
 
 
 async def _replaced_by(scope_in: Scope, stored: Awaitable[Scope]) -> _PreviousRecord:
