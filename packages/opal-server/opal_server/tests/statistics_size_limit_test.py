@@ -13,13 +13,15 @@ limit (``OPAL_MAX_CHANNELS_PER_CLIENT``) is in statistics_record_per_peer_test.p
 import json
 import tracemalloc
 from collections.abc import Callable, Iterable
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint
 from fastapi_websocket_pubsub.event_notifier import Subscription
 from loguru import logger
 from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.loop_clock import loop_turns
 from opal_server.config import opal_server_config
 from opal_server.statistics import (
     ChannelStats,
@@ -27,7 +29,7 @@ from opal_server.statistics import (
     SyncResponse,
     held_bytes,
 )
-from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
+from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT, TopicListPubSub
 
 _FULL = "The statistics table is full"
 # What the broadcaster hands each statistics callback with its message.
@@ -178,6 +180,39 @@ def _typical(number: int) -> dict[str, Any]:
         "client_id": f"CLIENT_{number:032x}",
         "topics": [f"tenant-{number}:data:policy_data/{k}" for k in range(3)],
     }
+
+
+@pytest.mark.parametrize("limited", ["table", "client"])
+@pytest.mark.asyncio
+async def test_the_removal_of_a_client_the_table_had_no_place_for_is_published(
+    monkeypatch: pytest.MonkeyPatch, limited: str
+) -> None:
+    """Another worker's table may have had a place, and listed the client until this one went.
+
+    A channel that left without a record is nobody's to remove, and one that another worker
+    reported is that worker's.
+
+    Mutation: with the own table as the only word on it, nothing was published.
+    """
+    records = [
+        {**_record("client-0", rpc), "worker_id": worker}
+        for rpc, worker in [("rpc-0", "this-worker"), ("rpc-1", "this-worker"), ("rpc-2", "other")]
+    ]
+    if limited == "table":
+        monkeypatch.setattr(opal_server_config, "STATISTICS_MAX_BYTES", _size(records[0]))
+    else:
+        monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", 1)
+    endpoint = TopicListPubSub()
+    stats = OpalStatistics(cast("PubSubEndpoint", endpoint), "this-worker")
+    for record in records:
+        await stats._add_client(STATISTICS, record)
+    assert _records(stats) == ["rpc-0"]
+
+    for rpc in ("rpc-1", "rpc-1", "rpc-2", "rpc-3"):
+        await stats.remove_client(rpc, [])
+    await loop_turns()
+
+    assert endpoint.published == [([opal_common_config.STATISTICS_REMOVE_CLIENT_CHANNEL], "rpc-1")]
 
 
 def _many_topics(number: int) -> dict[str, Any]:

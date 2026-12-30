@@ -292,6 +292,9 @@ class OpalStatistics:
         # This worker's own channels that left, and when, oldest first (at most _LEFT_KEPT):
         # it sends their removals again with its clients' records (_send_own_records).
         self._left_recently: dict[str, datetime] = {}
+        # This worker's own channels whose record its table had no place for, oldest first
+        # (at most _LEFT_KEPT): another worker may have kept it, and is told when they leave.
+        self._not_kept: dict[str, None] = {}
         self._publish_tasks = TasksPool()
         self._seen_servers: dict[str, datetime] = {}
         # The workers dropped for silence, oldest first (at most _DROPPED_SERVERS_KEPT).
@@ -937,6 +940,7 @@ class OpalStatistics:
         """
         if stats.rpc_id in self._rpc_id_to_client_id:
             self._forget(stats.rpc_id)
+        self._not_kept.pop(stats.rpc_id, None)
         records = self._state.clients.get(stats.client_id, [])
         limit = opal_server_config.MAX_CHANNELS_PER_CLIENT
         reported = sum(1 for record in records if record.reporter == stats.reporter)
@@ -949,17 +953,27 @@ class OpalStatistics:
                 client_id=topic_for_log(stats.client_id),
                 limit=limit,
             )
+            self._remember_not_kept(stats)
             return
         size = held_bytes(stats)
         max_bytes = opal_server_config.STATISTICS_MAX_BYTES
         if max_bytes > 0 and self._state_bytes + size > max_bytes:
             self._drop_for_room(size, max_bytes)
+            self._remember_not_kept(stats)
             return
         records.append(stats)
         self._state.clients[stats.client_id] = records
         self._rpc_id_to_client_id[stats.rpc_id] = stats.client_id
         self._record_bytes[stats.rpc_id] = size
         self._state_bytes += size
+
+    def _remember_not_kept(self, stats: ChannelStats) -> None:
+        """Remember a channel of this worker's own whose record is not kept here."""
+        if stats.worker_id != self._worker_id:
+            return
+        self._not_kept[stats.rpc_id] = None
+        if len(self._not_kept) > _LEFT_KEPT:
+            del self._not_kept[next(iter(self._not_kept))]
 
     def _drop_for_room(self, size: int, max_bytes: int) -> None:
         """Log a record dropped because the table is full.
@@ -1001,7 +1015,9 @@ class OpalStatistics:
         While this worker may take a list of clients from a worker of an earlier
         release, it remembers the channel, which that list may still name. It
         remembers a channel of its own, whose removal it publishes, to publish it
-        again for a worker that missed it (``_send_own_records``).
+        again for a worker that missed it (``_send_own_records``). It publishes the
+        removal of a channel of its own that its table had no place for too: another
+        worker's table may have had one.
 
         Args:
             rpc_id (str): channel id of rpc channel used as identifier to client id
@@ -1010,7 +1026,9 @@ class OpalStatistics:
         """
         if not self._synced_after_wakeup.is_set():
             self._left_before_list[rpc_id] = datetime.now(UTC)
-        if rpc_id not in self._rpc_id_to_client_id:
+        may_be_kept_elsewhere = publish and rpc_id in self._not_kept
+        self._not_kept.pop(rpc_id, None)
+        if rpc_id not in self._rpc_id_to_client_id and not may_be_kept_elsewhere:
             logger.debug(
                 "Statistics.remove_client() got unknown rpc id: {} (probably broadcaster)", rpc_id
             )
