@@ -140,6 +140,14 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return now
 
 
+@pytest_asyncio.fixture
+async def loop_errors() -> list[dict[str, Any]]:
+    """What the event loop reports, such as an error in the callback of a POST that ended."""
+    errors: list[dict[str, Any]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, error: errors.append(error))
+    return errors
+
+
 def _outcomes(counted: _Counted) -> list[str]:
     outcomes: list[str] = []
     for metric, tags in counted:
@@ -337,14 +345,42 @@ async def test_a_scope_whose_post_failed_is_posted_again_ten_seconds_after_it_be
 
 
 @pytest.mark.asyncio
+async def test_a_post_cancelled_at_the_server_s_stop_is_neither_counted_nor_logged(
+    receiver: _Receiver,
+    counted: _Counted,
+    clock: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    loop_errors: list[dict[str, Any]],
+) -> None:
+    """Mutation: taking the cancellation for a fault of the server's own logs an ERROR."""
+    with capture_records() as logs:
+        async with _client() as client:
+            await _a_post_that_ends("cancelled", client, receiver, monkeypatch, clock)
+
+    assert _outcomes(counted) == []
+    assert starting_with(logs.emitted, _NOT_REPORTED) == []
+    assert loop_errors == []
+
+
+@pytest.mark.parametrize(("status", "outcome"), [(204, "sent"), (500, "rejected")])
+@pytest.mark.asyncio
 async def test_a_scope_is_not_posted_while_its_last_post_is_under_way(
-    receiver: _Receiver, counted: _Counted, clock: list[float], monkeypatch: pytest.MonkeyPatch
+    receiver: _Receiver,
+    counted: _Counted,
+    clock: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    loop_errors: list[dict[str, Any]],
+    *,
+    status: int,
+    outcome: str,
 ) -> None:
     """However long the POST takes, and also once the limit has forgotten the scope.
 
-    Mutation: looking at the scopes remembered only, both requests for ghost post it again.
+    Mutation: looking at the scopes remembered only, both requests for ghost post it again;
+    expecting to find a scope whose POST failed among those remembered is an error.
     """
     monkeypatch.setattr(missing_scope, "_WEBHOOK_TRACKED_MAX", 1)
+    receiver.status = status
     receiver.answers.clear()
 
     async with _client() as client:
@@ -358,12 +394,13 @@ async def test_a_scope_is_not_posted_while_its_last_post_is_under_way(
         await _posts_end()
 
         assert sorted(p["body"]["scope_id"] for p in receiver.posts) == ["ghost", "phantom"]
-        assert _outcomes(counted) == ["sent", "sent"]
+        assert _outcomes(counted) == [outcome] * 2
 
         await client.get("/scopes/ghost/data")
         await _posts_end()
 
-    assert _outcomes(counted) == ["sent"] * 3
+    assert _outcomes(counted) == [outcome] * 3
+    assert loop_errors == []
 
 
 def _scopes_posted(receiver: _Receiver) -> list[str]:
@@ -621,22 +658,31 @@ async def test_a_redirect_is_not_followed_and_the_token_goes_nowhere_else(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("clock")
 async def test_at_most_a_hundred_posts_at_once_and_a_shed_scope_is_posted_later(
     receiver: _Receiver, counted: _Counted, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Only a scope that is due counts as shed.
+
+    Mutation: looking at the limit first counts the requests for ghost, whose POST is under way,
+    and for known, which was posted, too.
+    """
     monkeypatch.setattr(missing_scope, "_WEBHOOK_MAX_INFLIGHT", 1)
-    receiver.answers.clear()
 
     async with _client() as client:
-        await client.get("/scopes/ghost/policy")
-        await client.get("/scopes/phantom/policy")
-        assert _outcomes(counted) == ["shed"]
+        await client.get("/scopes/known/policy")
+        await _posts_end()
+        receiver.answers.clear()
+        for scope_id in ("ghost", "ghost", "known", "phantom"):
+            await client.get(f"/scopes/{scope_id}/policy")
+        assert _outcomes(counted) == ["sent", "shed"]
         receiver.answers.set()
-        await _until(lambda: _outcomes(counted) == ["shed", "sent"])
+        await _posts_end()
         await client.get("/scopes/phantom/policy")
-        await _until(lambda: _outcomes(counted) == ["shed", "sent", "sent"])
+        await _posts_end()
 
-    assert [p["body"]["scope_id"] for p in receiver.posts] == ["ghost", "phantom"]
+    assert _outcomes(counted) == ["sent", "shed", "sent", "sent"]
+    assert _scopes_posted(receiver) == ["known", "ghost", "phantom"]
 
 
 def test_the_cap_is_a_hundred() -> None:
