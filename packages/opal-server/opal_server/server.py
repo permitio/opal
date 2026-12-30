@@ -634,7 +634,8 @@ class OpalServer:
 
         On app startup we launch our long running processes (async tasks)
         on the event loop. On app shutdown, whether the app stops cleanly or
-        on an error, we stop these long running tasks.
+        on an error, we stop these long running tasks. The worker takes no
+        request before it looked for the scopes' token cutoffs.
         """
         logger.info("*** OPAL Server Startup ***")
 
@@ -649,6 +650,7 @@ class OpalServer:
             raise SystemExit(1) from error
 
         try:
+            await self._start_token_cutoffs()
             yield
         finally:
             logger.info("triggered shutdown event")
@@ -657,21 +659,25 @@ class OpalServer:
             finally:
                 await self._loop_watchdog.stop()
 
+    async def _start_token_cutoffs(self) -> None:
+        """Read the scopes' token cutoffs, and start the task that keeps them as they are stored.
+
+        In scopes mode, on every worker. With authentication off there is no token to refuse.
+        """
+        if self._token_cutoffs is None or not self.signer.enabled:
+            return
+        await self._token_cutoffs.first_look()
+        self._token_cutoffs_task = asyncio.create_task(self._token_cutoffs.run())
+
     async def start_server_background_tasks(self) -> None:
         """Starts the background processes (as asyncio tasks) if such are configured.
 
         all workers will start these tasks:
         - publisher: a client that is used to publish updates to the client.
-        - token cutoffs: in scopes mode, keeps the scopes' token cutoffs as they are stored.
 
         only the leader worker (first to obtain leadership lock) will start these tasks:
         - (repo) watcher: monitors the policy git repository for changes.
         """
-        # First: what follows waits for the broadcaster and the leadership lock. With
-        # authentication off there is no token to refuse.
-        if self._token_cutoffs is not None and self.signer.enabled:
-            self._token_cutoffs_task = asyncio.create_task(self._token_cutoffs.run())
-
         if self.publisher is not None:
             async with self.publisher:
                 if self.broadcast_listening_context is not None:

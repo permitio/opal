@@ -913,6 +913,12 @@ is. A token whose `iat` is lower, or that has none, gets 401 on every route and
 token that lists several scopes, the cutoff of any of them counts. A token
 without `allowed_scopes` is not affected.
 
+The cutoff counts for every type of token that names the scope: `client`,
+`listener` and `datasource`. A service that writes the scope with a `datasource`
+token limited to it is refused too, on every route, until it has a newer token.
+Issue such a service a new token as well before you set the cutoff, and use the
+lowest `iat` of the tokens that must go on working.
+
 Set it in this order, so that the new token is never refused:
 
 1. Issue the scope's new token with `POST /token`, and store it where its
@@ -962,10 +968,11 @@ a minute for each scope. Each connection it closes logs
 
 While a worker cannot read Redis, the cutoffs it read before stay in force. It
 logs one WARNING (`Could not read the token cutoffs of the scopes from Redis`)
-and counts `opal_server.scopes.token_cutoff_read_errors`. A worker that has just
-started has no cutoffs until it first reads them, which it tries every second,
-and accepts the older tokens until then. That read closes the connections opened
-with them meanwhile.
+and counts `opal_server.scopes.token_cutoff_read_errors`. A worker that starts
+reads the cutoffs before it takes its first request, and waits up to 5 seconds
+for them. When it cannot read them, it logs the same WARNING, serves without
+them, and accepts the older tokens until a read succeeds, which it tries every
+second. That read closes the connections opened with them meanwhile.
 
 A Redis that loses its data loses the cutoffs with the scopes. A running worker
 keeps those it read, and logs an ERROR

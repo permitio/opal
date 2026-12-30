@@ -737,6 +737,7 @@ opal_server.scopes.token_cutoffs:TokenCutoff.issued_before attribute required
 opal_server.scopes.token_cutoffs:TokenCutoffs class ()
 opal_server.scopes.token_cutoffs:TokenCutoffs.__init__ function (redis_db, on_change=...)
 opal_server.scopes.token_cutoffs:TokenCutoffs.delete async function (scope_id)
+opal_server.scopes.token_cutoffs:TokenCutoffs.first_look async function ()
 opal_server.scopes.token_cutoffs:TokenCutoffs.put async function (scope_id, issued_before)
 opal_server.scopes.token_cutoffs:TokenCutoffs.refresh async function ()
 opal_server.scopes.token_cutoffs:TokenCutoffs.refuses function (claims)

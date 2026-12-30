@@ -7,6 +7,7 @@ scope were issued to be refused. Every route of the server that takes a token re
 import asyncio
 import fnmatch
 import re
+import socket
 import time
 from collections.abc import AsyncIterator
 from functools import partial
@@ -17,8 +18,11 @@ from uuid import uuid4
 import httpx2
 import pytest
 import pytest_asyncio
+import uvicorn
 from fastapi.testclient import TestClient
 from opal_common.config import opal_common_config
+from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.loop_clock import loop_turns
 from opal_common.utils import get_authorization_header
 from opal_server.config import opal_server_config
 from opal_server.redis_utils import RedisDB
@@ -28,7 +32,6 @@ from opal_server.scopes.token_cutoffs import TokenCutoffs
 from opal_server.server import OpalServer
 from opal_server.tests.redis_db_reconnect_test import REDIS_HOST, REDIS_PORT, requires_redis
 from opal_server.tests.scope_fakes import git_scope
-from opal_server.tests.scope_policy_clone_wait_test import until
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
     ISSUER,
@@ -317,7 +320,57 @@ def test_a_server_without_scopes_has_neither_the_routes_nor_the_check(
     assert server.signer._cutoff_check is None
 
 
-# --- the task that keeps a worker's cutoffs current -------------------------------
+# --- a worker's start and stop --------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_request_during_the_start_waits_for_the_first_read(
+    worker: _Server, store: CutoffHash
+) -> None:
+    """The socket listens before the worker serves, as gunicorn's does.
+
+    Mutation: with the first read in the background, the worker serves while it still runs, and
+    answers the token.
+    """
+    store.write({"a": CUTOFF})
+    store.gate = gate = asyncio.Event()
+    listening = socket.create_server(("127.0.0.1", 0))
+    url = f"http://127.0.0.1:{listening.getsockname()[1]}"
+    server = uvicorn.Server(
+        uvicorn.Config(worker.server.app, log_config=None, log_level="warning", lifespan="on")
+    )
+    serving = asyncio.create_task(server.serve(sockets=[listening]))
+    try:
+        await asyncio.wait_for(store.paused.wait(), TIMEOUT)
+        async with httpx2.AsyncClient(base_url=url, timeout=TIMEOUT) as http:
+            asking = asyncio.create_task(
+                http.get("/scopes/a/data", headers=_headers(_client_token(OLD, "a")))
+            )
+            await loop_turns()
+            assert not server.started
+            assert not asking.done()
+
+            gate.set()
+            assert _error(await asking) == (401, REFUSAL)
+    finally:
+        gate.set()
+        server.should_exit = True
+        await serving
+
+
+@pytest.mark.asyncio
+async def test_a_worker_whose_first_read_fails_serves_without_the_cutoffs(
+    worker: _Server, store: CutoffHash
+) -> None:
+    """A Redis that is down keeps out no client, also where nobody set a cutoff."""
+    store.write({"a": CUTOFF})
+    store.failing = {"version"}
+    app = worker.server.app
+    with capture_records() as logs:
+        async with app.router.lifespan_context(app):
+            assert await asyncio.to_thread(worker.takes, _client_token(OLD, "a"))
+    [record] = starting_with(logs.deployed, "Could not read the token cutoffs of the scopes")
+    assert record["level"].name == "WARNING"
 
 
 @pytest.mark.asyncio
@@ -325,27 +378,25 @@ async def test_a_worker_looks_for_the_cutoffs_until_it_stops(
     worker: _Server, store: CutoffHash
 ) -> None:
     store.write({"a": CUTOFF})
-    old = _client_token(OLD, "a")
-    await worker.server.start_server_background_tasks()
-    await until(lambda: worker.server.signer.is_before_cutoff({"allowed_scopes": ["a"]}))
-    assert not await asyncio.to_thread(worker.takes, old)
-
-    task = worker.server._token_cutoffs_task
-    assert task is not None
-    assert not task.done()
-    await worker.server.stop_server_background_tasks()
+    app = worker.server.app
+    async with app.router.lifespan_context(app):
+        assert not await asyncio.to_thread(worker.takes, _client_token(OLD, "a"))
+        task = worker.server._token_cutoffs_task
+        assert task is not None
+        assert not task.done()
     assert task.cancelled()
 
 
 @pytest.mark.asyncio
-async def test_a_worker_reads_them_before_it_waits_for_anything_else(
+async def test_a_worker_reads_them_also_while_its_background_tasks_wait(
     worker: _Server, store: CutoffHash, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A worker that is not the leader waits for the leadership lock as long as it runs.
 
-    Mutation: with the task started after the publisher, or by the leader alone, it is never
-    started here.
+    Mutation: with the read after the publisher's start, or by the leader alone, it is never
+    made here.
     """
+    store.write({"a": CUTOFF})
 
     class _NeverStarts:
         async def __aenter__(self) -> Self:
@@ -355,24 +406,26 @@ async def test_a_worker_reads_them_before_it_waits_for_anything_else(
         async def __aexit__(self, *exc: object) -> None:
             pass
 
+        async def stop(self) -> None:
+            pass
+
     monkeypatch.setattr(worker.server, "publisher", _NeverStarts())
-    starting = asyncio.create_task(worker.server.start_server_background_tasks())
-    try:
-        await until(lambda: store.calls)
-    finally:
-        looking = worker.server._token_cutoffs_task
-        assert looking is not None
-        starting.cancel()
-        looking.cancel()
-        await asyncio.wait({starting, looking})
+    app = worker.server.app
+    async with app.router.lifespan_context(app):
+        waiting = worker.server._task
+        assert waiting is not None
+        assert not waiting.done()
+        assert worker.server.signer.is_before_cutoff({"allowed_scopes": ["a"]})
+        waiting.cancel()
+        await asyncio.wait({waiting})
 
 
 @pytest.mark.usefixtures("auth_off")
 @pytest.mark.asyncio
 async def test_with_authentication_off_a_worker_reads_no_cutoffs(store: CutoffHash) -> None:
     server = _Server(store).server
-    await server.start_server_background_tasks()
-    assert server._token_cutoffs_task is None
+    async with server.app.router.lifespan_context(server.app):
+        assert server._token_cutoffs_task is None
     assert store.calls == []
 
 

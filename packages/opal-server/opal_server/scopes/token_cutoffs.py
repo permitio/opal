@@ -50,6 +50,9 @@ _CLOCK_DIFFERENCE_SECONDS = 60
 _LOOK_SECONDS = 10.0
 # How often it tries until its first look succeeds.
 _FIRST_LOOK_SECONDS = 1.0
+# How long a worker that starts waits for its first look before it serves without one. Far below
+# gunicorn's timeout, 30 seconds by default, after which it kills a worker that does not serve.
+_START_LOOK_SECONDS = 5.0
 # How long a scope's further refusals log at DEBUG after one at INFO.
 _REFUSAL_LOG_SECONDS = 60.0
 # How many scopes a line about unusable stored cutoffs names; it counts the rest.
@@ -127,9 +130,10 @@ def _listed(scope_ids: list[str]) -> str:
 class TokenCutoffs:
     """The cutoffs of every scope: this worker's copy of them, and the store it reads them from.
 
-    A worker that cannot read the store keeps the cutoffs it has. One that has read none yet
-    refuses no token for a cutoff: refusing every token until the first read would let a Redis
-    that is down keep out every client, also where nobody set a cutoff.
+    A worker reads them before it serves (``first_look``), and from then on again and again
+    (``run``). One that cannot read the store keeps the cutoffs it has. One that could not when it
+    started refuses no token for a cutoff until it can: refusing every token until then would let
+    a Redis that is down keep out every client, also where nobody set a cutoff.
     """
 
     def __init__(self, redis_db: RedisDB, on_change: Callable[[], None] = lambda: None) -> None:
@@ -254,16 +258,29 @@ class TokenCutoffs:
             if self._cutoffs is not held:
                 self._on_change()
 
-    async def run(self) -> None:
-        """Keep this worker's cutoffs as the stored ones are, until cancelled."""
-        while True:
-            await self._look()
-            await asyncio.sleep(_LOOK_SECONDS if self._was_read else _FIRST_LOOK_SECONDS)
+    async def first_look(self) -> None:
+        """Take over the stored cutoffs before this worker serves, so its first request meets them.
 
-    async def _look(self) -> None:
-        """Refresh the cutoffs; a failure is counted, and logged once until a look succeeds."""
+        It returns after ``_START_LOOK_SECONDS`` at the latest, and raises nothing when they could
+        not be read by then: ``run`` tries again.
+        """
+        await self._look(within=_START_LOOK_SECONDS)
+
+    async def run(self) -> None:
+        """From ``first_look`` on, keep the cutoffs as the stored ones are, until cancelled."""
+        while True:
+            await asyncio.sleep(_LOOK_SECONDS if self._was_read else _FIRST_LOOK_SECONDS)
+            await self._look()
+
+    async def _look(self, within: float | None = None) -> None:
+        """Refresh the cutoffs; a failure is counted, and logged once until a look succeeds.
+
+        Args:
+            within: How many seconds it may take, longer being a failure; None for no limit.
+        """
         try:
-            await self.refresh()
+            async with asyncio.timeout(within):
+                await self.refresh()
         except Exception as error:  # noqa: BLE001  # whatever fails, the next look tries again (logged)
             metrics.increment(READ_ERRORS_METRIC)
             if not self._failing:

@@ -509,10 +509,12 @@ async def test_a_worker_tries_soon_until_its_first_read_and_then_looks_less_ofte
     worker = cutoffs_of(store)
 
     with capture_records() as logs:
+        await worker.first_look()
+        assert not worker.refuses(OLD)
         running = asyncio.create_task(worker.run())
         try:
-            await until(lambda: store.calls.count("version") == 1)
-            assert not worker.refuses(OLD)
+            await loop_turns()
+            assert store.calls.count("version") == 1
             loop_clock.advance(3601)
             await until(lambda: store.calls.count("version") == 2)
 
@@ -533,6 +535,37 @@ async def test_a_worker_tries_soon_until_its_first_read_and_then_looks_less_ofte
     [warning] = _lines(logs, "WARNING")
     assert "it refuses no token for a cutoff" in warning
     assert len(counted) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_first_read_that_does_not_end_is_given_up_and_made_again(
+    monkeypatch: pytest.MonkeyPatch, counted: list[tuple[str, dict[str, str] | None]]
+) -> None:
+    """Mutation: without the limit, the first look never returns, and the worker never serves."""
+    monkeypatch.setattr(token_cutoffs, "_START_LOOK_SECONDS", 3600.0)
+    loop_clock = LoopClock()
+    store = CutoffHash()
+    store.write({"a": CUTOFF})
+    store.gate = asyncio.Event()
+    worker = cutoffs_of(store)
+
+    with capture_records() as logs:
+        looking = asyncio.create_task(worker.first_look())
+        await store.paused.wait()
+        await loop_turns()
+        assert not looking.done()
+        loop_clock.advance(3601)
+        await until(looking.done)
+        await looking
+        assert not worker.refuses(OLD)
+
+        await worker._look()
+        assert worker.refuses(OLD)
+
+    [warning] = _lines(logs, "WARNING")
+    assert "TimeoutError" in warning
+    assert "it refuses no token for a cutoff" in warning
+    assert counted == [("opal_server.scopes.token_cutoff_read_errors", None)]
 
 
 @pytest.mark.asyncio
