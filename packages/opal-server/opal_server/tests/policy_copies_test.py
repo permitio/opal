@@ -888,6 +888,41 @@ async def test_a_redis_that_does_not_answer_holds_no_policy_request_for_long(
     assert await reading is None
 
 
+@pytest.mark.asyncio
+async def test_a_copy_that_redis_gave_in_time_is_served_once_it_is_open(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The threads that open it build the bundles of other scopes too, and may all be busy.
+
+    Mutation: with one time limit for both, it is refused, and the log says Redis failed.
+    """
+    server = await fleet.server("old")
+    await server.hears(lost=fleet.deletes("dev"))
+    began, is_free = threading.Event(), threading.Event()
+    bundle_of = server.copies._bundle_of
+
+    def _once_free(key: str, stored: bytes) -> PolicyBundle:
+        began.set()
+        is_free.wait()
+        return bundle_of(key, stored)
+
+    monkeypatch.setattr(server.copies, "_bundle_of", _once_free)
+    clock, is_over = LoopClock(), asyncio.Event()
+    with capture_records() as logs:
+        reading = asyncio.create_task(server.reads("s1"))
+        try:
+            await until(began.is_set)
+            limit = opal_server_config.SCOPES_STORE_READ_TIMEOUT
+            asyncio.get_running_loop().call_later(limit, is_over.set)
+            clock.advance(limit)
+            await is_over.wait()
+        finally:
+            is_free.set()
+        assert await reading is not None
+
+    assert _warnings(logs) == []
+
+
 # --- what the servers of other releases read -----------------------------------------
 
 

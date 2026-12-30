@@ -2201,7 +2201,10 @@ class OpalServerConfig(Confi):
         "and nothing is purged, after a DELETE as after a repoint: each worker "
         "keeps its few cache entries for the source, and the worker that served "
         "the DELETE keeps its clone, as another scope may use them. A clone dir "
-        "left that way is removed by SCOPES_ORPHAN_SWEEP_INTERVAL's sweep. A "
+        "left that way is removed by SCOPES_ORPHAN_SWEEP_INTERVAL's sweep. It is "
+        "also how long a policy request, and the scopes leader, wait for Redis to "
+        "give them a copy of a lost branch's policy (SCOPES_KEEP_LAST_POLICY at "
+        "redis); on expiry they go on as without one. A "
         "timeout of 0 or less means no timeout.",
     )
 

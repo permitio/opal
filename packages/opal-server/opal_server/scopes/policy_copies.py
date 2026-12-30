@@ -419,10 +419,10 @@ class PolicyCopies:
     # --- every worker: a copy instead of a clone ------------------------------------
 
     async def read(self, source_id: str, branch: str, filters: str) -> ReadCopy:
-        """Read the copy of a policy, if there is one, within SCOPES_STORE_READ_TIMEOUT.
+        """Read the copy of a policy, if there is one and Redis gives it in time.
 
-        It never raises: what fails is logged, once until it works again. Who asks for a copy
-        while it is read shares that read.
+        In time is within SCOPES_STORE_READ_TIMEOUT. It never raises: what fails is logged, once
+        until it works again. Who asks for a copy while it is read shares that read.
 
         Args:
             source_id: The clone of the scope's source, as its stored record names it.
@@ -465,7 +465,7 @@ class PolicyCopies:
         try:
             async with _store_timeout():
                 stored = await self._db.get(_COPY_PREFIX + key)
-                bundle = None if stored is None else await run_sync(self._bundle_of, key, stored)
+            bundle = None if stored is None else await run_sync(self._bundle_of, key, stored)
         except ScopeRecordError as e:
             self._log_unopened(e)
             return ReadCopy("unreadable")
