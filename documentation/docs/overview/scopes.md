@@ -166,6 +166,50 @@ scope read from them and sent back with `PUT /scopes` stores those masked
 values; the stored scope, and the entries `GET /scopes/<scope_id>/data` serves
 its clients, keep the real ones.
 
+### Keep an older version of a scope from replacing a newer one {#scope-revision}
+
+Two `PUT /scopes` of one scope can arrive in another order than they were sent:
+one is retried, or they go to two servers. The one that arrives last wins, also
+when it is the older one. Since 0.10.2 a scope can carry a `revision`, a whole
+number from 0 to 9223372036854775807 (2^63 - 1) beside `scope_id`, `policy` and
+`data`, that whatever writes the scopes raises with each version of the scope, for
+example the time of the change or a row's version in a database:
+
+```json
+{ "scope_id": "internal", "revision": 10, "policy": { "...": "..." } }
+```
+
+| The stored scope has | The `PUT` has | What happens |
+| --- | --- | --- |
+| `revision` 10 | `revision` 9 | Ignored: `200` with `{"ignored": true, "revision": 10}`. Nothing is stored, no client is told anything, and no repository is fetched. The server logs it at INFO and counts [`opal_server.scopes.put_ignored`](/tutorials/monitoring_opal#scope-git-metrics). |
+| `revision` 10 | `revision` 10 or 11 | Stored, `201` |
+| `revision` 10 | none | Stored, `201`; the scope keeps `revision` 10 |
+| none | any, or none | Stored, `201` |
+
+- The number is compared and the scope stored in one step in Redis, so this also
+  holds for two servers that get two `PUT`s at the same moment. While other
+  requests keep changing the scope, a `PUT` tries 5 times and then answers `503`
+  with `Retry-After: 1`: nothing was stored, so send it again. The step is a
+  script: a Redis user limited by an ACL needs the `EVAL` command for it.
+- Send the number with every `PUT` of a scope. A `PUT` without one is not
+  compared: it replaces the stored scope, however new that is. One that is stored
+  at the same moment as the scope's first `PUT` with a number can also drop that
+  number.
+- `DELETE /scopes/<scope_id>` removes the number with the scope. So to go back
+  from a number that was set too high, delete the scope and `PUT` it again. It
+  also means that a `PUT` that arrives after the `DELETE` creates the scope
+  again, whatever its number.
+- `GET /scopes` and `GET /scopes/<scope_id>` show the number of a scope that has
+  one. A scope without one is stored and shown as before.
+- The server itself stores the `default` scope of
+  [`OPAL_POLICY_REPO_URL`](/getting-started/configuration#opal_policy_repo_url),
+  without a number, each time a leader starts.
+- A server of an earlier release takes a `PUT` with a `revision` and stores the
+  scope without it. While one still runs beside the new ones, as in a rolling
+  upgrade, a `PUT` that it gets is not compared, and drops the number the scope
+  had. Nothing else changes for it, but count on the number only once every
+  server runs 0.10.2, and send each scope once more then.
+
 ### A scope's data sources
 
 A client of a scope fetches the scope's `data.entries` from

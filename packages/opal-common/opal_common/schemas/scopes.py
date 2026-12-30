@@ -8,6 +8,10 @@ from pydantic import ConfigDict, Field, ValidationInfo, field_validator
 # was stored, so that a scope stored before ids were checked is still read.
 STORED_SCOPE_CONTEXT = {"stored_scope": True}
 
+# The largest revision: a signed 64-bit integer's, which every JSON reader and
+# database a writer may keep it in can hold.
+_MAX_REVISION = 2**63 - 1
+
 
 def scope_id_refusal(scope_id: str) -> str | None:
     """Why ``scope_id`` cannot be a new scope's id; None when it can.
@@ -40,6 +44,18 @@ class Scope(BaseSchema):
     policy: GitPolicyScopeSource = Field(..., description="Policy source")
     data: DataSourceConfig = Field(
         DataSourceConfig(entries=[]), description="Data source configuration"
+    )
+    # Left out of every dump while it is None, so the record of a scope that has
+    # none is stored as it was before there were revisions.
+    revision: int | None = Field(
+        None,
+        ge=0,
+        le=_MAX_REVISION,
+        strict=True,
+        exclude_if=lambda value: value is None,
+        description="The number the writer of the scopes gives this version of the "
+        "scope, higher for each newer one: a PUT with a lower revision than the "
+        "stored scope's is ignored",
     )
 
     @field_validator("scope_id")

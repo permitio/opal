@@ -279,15 +279,40 @@ class ScopeRepository:
             ScopeRecordError: a sealed record that does not open.
             ValidationError: the record is not a scope.
         """
-        key = self._redis_key(scope_id)
-        value = await self._redis_db.get(key)
+        return await self.open_record(scope_id, await self.read_record(scope_id))
 
-        if value is not None and value:
-            scope = _parse_scope(self._keys, scope_id, value)
-            # The policy route and a sync compute its clone id next.
-            await compute_clone_ids([scope.policy])
-            return scope
-        raise ScopeNotFoundError(scope_id)
+    async def read_record(self, scope_id: str) -> bytes:
+        """The record of ``scope_id`` as Redis holds it, for ``open_record`` and ``put_over``.
+
+        Args:
+            scope_id: The id of the scope.
+
+        Returns:
+            The record, empty when no scope is stored under ``scope_id``.
+        """
+        return await self._redis_db.get(self._redis_key(scope_id)) or b""
+
+    async def open_record(self, scope_id: str, record: bytes) -> Scope:
+        """The scope in a record that ``read_record`` read.
+
+        Args:
+            scope_id: The id of the scope.
+            record: What ``read_record`` returned for it.
+
+        Returns:
+            The scope.
+
+        Raises:
+            ScopeNotFoundError: ``record`` is empty: no scope was stored.
+            ScopeRecordError: a sealed record that does not open.
+            ValidationError: the record is not a scope.
+        """
+        if not record:
+            raise ScopeNotFoundError(scope_id)
+        scope = _parse_scope(self._keys, scope_id, record)
+        # The policy route and a sync compute its clone id next.
+        await compute_clone_ids([scope.policy])
+        return scope
 
     async def get_many(self, scope_ids: Sequence[str]) -> dict[str, Scope]:
         """The stored scopes of ``scope_ids``, by id; an id with no record is left out.
@@ -321,8 +346,30 @@ class ScopeRepository:
         if self._keys.sealing_key_id is None:
             await self._redis_db.set(key, scope)
             return
-        record = scope.model_dump_json().encode("utf-8")
-        await self._redis_db.set_text(key, self._keys.seal(scope.scope_id, record))
+        await self._redis_db.set_text(key, self._sealed(scope))
+
+    async def put_over(self, scope: Scope, record: bytes) -> bool:
+        """Store ``scope`` as ``put`` does, but only over the record ``read_record`` read.
+
+        Redis compares and stores in one step, so of two servers that read
+        the same record, one stores its scope and the other gets False.
+
+        Args:
+            scope: The scope to store.
+            record: What ``read_record`` returned for its id.
+
+        Returns:
+            Whether it was stored: False when the scope was stored or
+            deleted since ``record`` was read.
+        """
+        text = scope.model_dump_json() if self.sealing_key_id is None else self._sealed(scope)
+        [stored] = await self._redis_db.replace_many(
+            [(self._redis_key(scope.scope_id), record, text)]
+        )
+        return stored
+
+    def _sealed(self, scope: Scope) -> str:
+        return self._keys.seal(scope.scope_id, scope.model_dump_json().encode("utf-8"))
 
     async def delete(self, scope_id: str) -> None:
         """Delete the stored scope ``scope_id``; nothing happens when there is none.

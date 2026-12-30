@@ -647,8 +647,11 @@ opal_server.scopes.scope_repository:ScopeRepository.delete async function (scope
 opal_server.scopes.scope_repository:ScopeRepository.get async function (scope_id)
 opal_server.scopes.scope_repository:ScopeRepository.get_many async function (scope_ids)
 opal_server.scopes.scope_repository:ScopeRepository.ids async function ()
+opal_server.scopes.scope_repository:ScopeRepository.open_record async function (scope_id, record)
 opal_server.scopes.scope_repository:ScopeRepository.plan_reseal async function ()
 opal_server.scopes.scope_repository:ScopeRepository.put async function (scope)
+opal_server.scopes.scope_repository:ScopeRepository.put_over async function (scope, record)
+opal_server.scopes.scope_repository:ScopeRepository.read_record async function (scope_id)
 opal_server.scopes.scope_repository:ScopeRepository.sealing_key_id attribute
 opal_server.scopes.scope_repository:reseal_at_start async function (repository, *, refuse)
 opal_server.scopes.service module

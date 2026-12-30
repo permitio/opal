@@ -19,9 +19,16 @@ _SCAN_COUNT = 1000
 
 # replace_many(): sets KEYS[1] to ARGV[2] only while it holds ARGV[1]. One script on
 # one key, so nothing runs between the comparison and the SET, in cluster mode
-# too. A key that is gone is never set: a nil reply is false in Lua.
+# too. A key that is gone (a nil reply, false in Lua) holds the empty string
+# here, so only an empty ARGV[1] sets it. A key that holds ARGV[2] already
+# counts as set: the client sends the script again when its connection is lost
+# before the reply, and the first one may have set the key.
 _REPLACE_SCRIPT = """
-if redis.call('GET', KEYS[1]) == ARGV[1] then
+local held = redis.call('GET', KEYS[1]) or ''
+if held == ARGV[2] then
+  return 1
+end
+if held == ARGV[1] then
   redis.call('SET', KEYS[1], ARGV[2])
   return 1
 end
@@ -32,7 +39,8 @@ return 0
 # redis-py before 8, whose limit of 100 fails each command past it at once.
 _MAX_CONNECTIONS = 2**31
 
-#: A key, the value read from it, and the value to store in its place.
+#: A key, the value read from it (empty when Redis did not hold the key), and
+#: the value to store in its place.
 Replacement = tuple[bytes | str, bytes, bytes | str]
 
 
@@ -52,9 +60,9 @@ class RedisDB:
         # closes idle connections, the pool hands out closed connections as
         # open ones, and the first command on each would fail. A Redis that
         # is down fails the second try too. GET, SET, DEL, SCAN and a
-        # pipeline of GETs can each be sent twice. replace_many()'s pipeline
-        # sent twice stores the same values; a key it stored before its
-        # connection was lost is then reported as not stored.
+        # pipeline of GETs can each be sent twice, and so can replace_many()'s
+        # pipeline: a key it stored before its connection was lost is reported
+        # as stored, unless another write changed it in between.
         #
         # RESP2, as every redis-py before 8 spoke, unless the URL's query says
         # protocol=3 (the URL's parameters win). redis-py 8 opens each
@@ -112,10 +120,12 @@ class RedisDB:
 
         Args:
             replacements: The ``(key, expected, value)`` of each replacement.
+                An empty ``expected`` stands for a key Redis does not hold.
 
         Returns:
-            For each, whether it was stored: False when another write
-            changed or deleted ``key`` since ``expected`` was read.
+            For each, whether ``key`` holds the value now: False when
+            another write changed or deleted ``key`` since ``expected`` was
+            read, and left something else in it.
         """
         stored: list[bool] = []
         for start in range(0, len(replacements), _SCAN_COUNT):

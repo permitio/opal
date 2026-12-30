@@ -921,6 +921,7 @@ opal_common.schemas.scopes:Scope class (opal_common.schemas.policy.BaseSchema)
 opal_common.schemas.scopes:Scope.data attribute
 opal_common.schemas.scopes:Scope.model_config attribute
 opal_common.schemas.scopes:Scope.policy attribute required
+opal_common.schemas.scopes:Scope.revision attribute
 opal_common.schemas.scopes:Scope.scope_id attribute required
 opal_common.schemas.scopes:scope_id_refusal function (scope_id)
 opal_common.schemas.security module
