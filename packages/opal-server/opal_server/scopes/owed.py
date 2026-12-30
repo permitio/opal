@@ -5,7 +5,8 @@ backbone gap, a publish that fails, a clone that cannot be read), nothing else w
 before the branch's next commit, so the scope goes on this list and is tried again until its
 clients were told. A try tells them the head the clone has by then, not the one that was lost.
 
-A scope whose branch a fetch for another scope moved goes on it too, due at once.
+A scope whose branch a fetch for another scope moved goes on it too, due at once. A branch can
+have thousands of scopes: those whose clients wait for that fetch come first (OwedScopes.first).
 """
 
 import asyncio
@@ -13,6 +14,10 @@ import heapq
 import itertools
 from collections import deque
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 # Seconds to the next try after the first failure, the second and so on; the last one is the
 # wait after every failure beyond them.
@@ -24,6 +29,14 @@ _FAILURES_THAT_END_A_RUN = 8
 
 # How many due scopes next_clone hands to their clones before the event loop gets a turn.
 _HANDED_OVER_AT_ONCE = 1000
+
+# The rank of a scope that comes first (OwedScopes.first): below all that owe and failed are given.
+_FIRST = -1
+
+# For how many seconds a scope comes first, longer than a slow fetch takes, and how many do at
+# most. Past that the ones named last do, and the others have their plain rank.
+FIRST_FOR = 300.0
+MOST_FIRST = 1000
 
 # A due scope in one of its clone's heaps: its order there, its place, and its id.
 type _Due = tuple[tuple[int, ...], int, str]
@@ -47,6 +60,8 @@ class _Owed:
     # Names its place in the one queue it waits in; None while it is being tried. A queue's
     # other places of the scope are left behind, and skipped when they come up.
     place: int | None = None
+    # Whether that queue is its clone's: it is due.
+    due: bool = False
 
 
 @dataclass(slots=True)
@@ -85,6 +100,8 @@ class OwedScopes:
         self._waiting: list[tuple[float, int, str]] = []
         # Such heaps whose scopes are all due, whatever their times say (all_due_now).
         self._released: deque[list[tuple[float, int, str]]] = deque()
+        # Until when a scope comes first (``first``), the one named longest ago first.
+        self._first: dict[str, float] = {}
         self._numbers = itertools.count(1)
         self._changed = asyncio.Event()
 
@@ -136,6 +153,30 @@ class OwedScopes:
         owed = self._owe(scope_id, source_id, rank)
         if owed.place is None:
             self._put_off(scope_id, owed)
+
+    def first(self, scope_ids: Iterable[str]) -> None:
+        """Have scopes tried before the others of their clones, on the list or not on it yet.
+
+        It puts none on the list. One that is due moves to the front, behind those moved there
+        before. One that waits after a failed try, or that comes on the list within FIRST_FOR
+        seconds, goes there when it is due.
+        """
+        until = _now() + FIRST_FOR
+        for scope_id in scope_ids:
+            self._first.pop(scope_id, None)
+            self._first[scope_id] = until
+            owed = self._scopes.get(scope_id)
+            if owed is None or owed.rank == _FIRST:
+                continue
+            owed.rank = _FIRST
+            if owed.due and owed.place is not None:
+                self._hand_over(scope_id, owed)
+        for scope_id in list(itertools.islice(self._first, max(0, len(self._first) - MOST_FIRST))):
+            del self._first[scope_id]
+
+    def coming_first(self) -> list[str]:
+        """The scopes that come first now, those named longest ago first."""
+        return [scope_id for scope_id in self._first if self._comes_first(scope_id)]
 
     def drop(self, scope_id: str) -> None:
         """Take a scope off the list that is no longer stored."""
@@ -232,13 +273,18 @@ class OwedScopes:
         owed = self._scopes.get(scope_id)
         if owed is None:
             owed = self._scopes[scope_id] = _Owed(source_id)
-        owed.source_id, owed.rank = source_id, rank
+        owed.source_id = source_id
+        owed.rank = _FIRST if self._comes_first(scope_id) else rank
         owed.number = next(self._numbers)
         return owed
 
+    def _comes_first(self, scope_id: str) -> bool:
+        until = self._first.get(scope_id)
+        return until is not None and _now() < until
+
     def _put_off(self, scope_id: str, owed: _Owed) -> None:
         owed.failures += 1
-        owed.place = next(self._numbers)
+        owed.place, owed.due = next(self._numbers), False
         heapq.heappush(self._waiting, (_now() + retry_delay(owed.failures), owed.place, scope_id))
         self._changed.set()
 
@@ -263,7 +309,7 @@ class OwedScopes:
 
     def _hand_over(self, scope_id: str, owed: _Owed) -> None:
         """Give a scope, which is due, to its clone."""
-        owed.place = next(self._numbers)
+        owed.place, owed.due = next(self._numbers), True
         clone = self._clones.setdefault(owed.source_id, _Clone())
         heapq.heappush(clone.by_rank, ((owed.rank,), owed.place, scope_id))
         heapq.heappush(clone.by_failures, ((owed.failures, owed.rank), owed.place, scope_id))

@@ -13,6 +13,10 @@ repository lost, from the copy that another server stored in Redis (policy_copie
 Only the leader of the server that refused does: the client may ask that server again, and be
 refused again for as long as another one tells it. An older server is not on the topic. A leader
 that stops forgets the scopes it kept.
+
+The same notes name the scopes whose clients were answered before the fetch they asked for was
+over. When it brings a commit, the leader tells them of it before the other scopes on the branch
+(ScopesService.note_answered_early).
 """
 
 import asyncio
@@ -20,6 +24,7 @@ import hashlib
 import socket
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from opal_common.async_utils import run_sync
@@ -31,7 +36,7 @@ from opal_server.git_fetcher import clone_has_branch, fetch_mark_after
 from pydantic import BaseModel, ValidationError
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Container, Iterable
+    from collections.abc import Callable, Collection, Container, Iterable
     from pathlib import Path
 
     from fastapi_websocket_pubsub import PubSubEndpoint
@@ -39,7 +44,8 @@ if TYPE_CHECKING:
 # Seconds between two of a worker's notes on one branch of a clone.
 NOTE_PACE = 1.0
 
-# A note names no more scopes than this. One of more means every scope on the branch.
+# A note names no more scopes than this. More refused ones mean every scope on the branch. Of
+# those answered early the others are not named.
 MOST_NAMED = 100
 
 # How many of a worker's notes may be on their way at once. Past it they are collected on.
@@ -85,12 +91,17 @@ def this_server() -> str:
 
 
 class RefusedScopesNote(BaseModel):
-    """What a worker tells its server's leader: scopes on one branch it refused their policy."""
+    """What a worker tells its server's leader: scopes on one branch it refused their policy.
+
+    Or gave one that a fetch of the branch may replace. The other fields are of the refused ones.
+    """
 
     source_id: str
     branch: str
     # None for every scope on the branch: there were too many to name.
     scope_ids: list[str] | None
+    # Those whose clients were answered before the fetch they asked for was over.
+    answered_early: list[str] = []
     # The server whose leader is to act on it (this_server).
     refused_by: str
     # When the last of them was refused. This and the next one are epoch seconds.
@@ -127,6 +138,8 @@ class _Collected:
     since: float = 0.0
     ahead: bool = False
     copy_failed: bool = False
+    # An ordered set too, of MOST_NAMED at most.
+    answered_early: dict[str, None] = field(default_factory=dict)
 
     def add(self, scope_id: str, *, since: float, ahead: bool, copy_failed: bool) -> None:
         if self.scope_ids is not None:
@@ -138,7 +151,12 @@ class _Collected:
         self.ahead = self.ahead or ahead
         self.copy_failed = self.copy_failed or copy_failed
 
-    def note(self, place: _Place) -> dict[str, Any]:
+    def add_answered_early(self, scope_id: str) -> None:
+        if len(self.answered_early) < MOST_NAMED:
+            self.answered_early[scope_id] = None
+
+    def note(self, place: _Place) -> tuple[dict[str, Any], _Collected | None]:
+        """The note of it, and what is left for the next one: names that did not fit."""
         source_id, branch = place
         note = RefusedScopesNote(
             source_id=source_id,
@@ -150,26 +168,38 @@ class _Collected:
             ahead=self.ahead,
             copy_failed=self.copy_failed,
         ).model_dump()
-        size = broadcast_bytes(opal_server_config.SCOPES_REFUSED_TOPIC, note)
-        if size >= POSTGRES_NOTIFY_MAX_BYTES:
+        if _is_too_long(note):
             note["scope_ids"] = None
-        return note
+        early = list(self.answered_early)
+        fits = len(early)
+        while fits and _is_too_long({**note, "answered_early": early[:fits]}):
+            fits //= 2
+        note["answered_early"] = early[:fits]
+        # One that doesn't fit in a note by itself never will.
+        left = early[fits:] if fits or note["scope_ids"] else []
+        return note, _Collected(answered_early=dict.fromkeys(left)) if left else None
+
+
+def _is_too_long(note: dict[str, Any]) -> bool:
+    size = broadcast_bytes(opal_server_config.SCOPES_REFUSED_TOPIC, note)
+    return size >= POSTGRES_NOTIFY_MAX_BYTES
 
 
 class RefusalNotes:
     """A worker's notes to its server's leader of the scopes it refused their policy.
 
-    The first refusal on a branch of a clone goes out at once. From then on there is at most one
-    note every NOTE_PACE seconds, of what was refused since the one before: when the clone of a
-    branch with thousands of scopes is gone, all of them are refused within seconds.
+    And of those it answered early. The first one on a branch of a clone goes out at once. From
+    then on there is at most one note every NOTE_PACE seconds, of what came since the one before:
+    when the clone of a branch with thousands of scopes is gone, all of them are refused within
+    seconds.
 
     Used on one event loop.
     """
 
     def __init__(self, pubsub_endpoint: PubSubEndpoint) -> None:
         self._pubsub_endpoint = pubsub_endpoint
-        # What was refused on a branch since its last note, None for nothing. A branch leaves it
-        # NOTE_PACE seconds after a note with nothing refused since.
+        # What is to be noted of a branch since its last note, None for nothing. A branch leaves
+        # it NOTE_PACE seconds after a note with nothing to note since.
         self._collected: dict[_Place, _Collected | None] = {}
         self._publishes: set[asyncio.Future[None]] = set()
         # Whether the last note did not go out, which is logged once.
@@ -195,10 +225,26 @@ class RefusalNotes:
             ahead: The client held a commit the clone had not reached.
             copy_failed: Redis did not give the copy of its policy, if there is one.
         """
-        place = (source_id, branch)
+        self._collect(
+            (source_id, branch),
+            partial(
+                _Collected.add, scope_id=scope_id, since=since, ahead=ahead, copy_failed=copy_failed
+            ),
+        )
+
+    def answered_early(self, source_id: str, branch: str, scope_id: str) -> None:
+        """Note that a scope's client got its policy before the fetch it asked for was over.
+
+        The arguments are ``refused``'s.
+        """
+        self._collect(
+            (source_id, branch), partial(_Collected.add_answered_early, scope_id=scope_id)
+        )
+
+    def _collect(self, place: _Place, add: Callable[[_Collected], None]) -> None:
         noted_a_moment_ago = place in self._collected
         collected = self._collected.get(place) or _Collected()
-        collected.add(scope_id, since=since, ahead=ahead, copy_failed=copy_failed)
+        add(collected)
         self._collected[place] = collected
         if not noted_a_moment_ago:
             self._send(place)
@@ -209,10 +255,10 @@ class RefusalNotes:
         if collected is None:
             return
         if len(self._publishes) < _MOST_PUBLISHES:
-            publish = asyncio.ensure_future(self._publish(collected.note(place)))
+            note, collected = collected.note(place)
+            publish = asyncio.ensure_future(self._publish(note))
             self._publishes.add(publish)
             publish.add_done_callback(self._published)
-            collected = None
         self._collected[place] = collected
         asyncio.get_running_loop().call_later(NOTE_PACE, self._send, place)
 
@@ -225,9 +271,9 @@ class RefusalNotes:
         if error is not None:
             logger.log(
                 "DEBUG" if self._failing else "WARNING",
-                "Could not tell this server's leader which scopes were refused their policy: "
-                "{err}. A client that does not ask again gets it with its branch's next commit "
-                "(logged at DEBUG until a note goes out)",
+                "Could not tell this server's leader which scopes were refused their policy, or "
+                "got one from before a fetch: {err}. A refused client that does not ask again "
+                "gets it with its branch's next commit (logged at DEBUG until a note goes out)",
                 err=describe_error(error),
             )
         self._failing = error is not None
@@ -300,7 +346,7 @@ class RefusedScopes:
                     note.refused_at if note.copy_failed else 0.0,
                 ),
             )
-        self._look_at([place])
+        self.look_at(*place)
 
     def fetched(self, source_id: str, asked: Collection[str] | None) -> None:
         """Have the refused branches of a clone looked at that a fetch, which worked, asked for.
@@ -318,7 +364,7 @@ class RefusedScopes:
         )
 
     def look_at(self, source_id: str, branch: str) -> None:
-        """Have a branch looked at because of a copy, if a scope on it was refused."""
+        """Have a branch looked at, if a scope on it was refused."""
         if (source_id, branch) in self._refused:
             self._look_at([(source_id, branch)])
 

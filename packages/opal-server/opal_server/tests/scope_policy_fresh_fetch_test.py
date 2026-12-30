@@ -1478,10 +1478,82 @@ async def test_a_wait_of_0_asks_for_a_fetch_and_never_waits(
         assert r.json()["hash"] == old
         assert held == 0
         assert _published(bed) == [_SYNC] * asked
-        assert bed.leader.refused == []
+        assert all(note["scope_ids"] == [] for note in bed.leader.refused)
 
     assert [data["fresh_within"] for data in bed.leader.published] == [10.0, 10.0]
     assert _outcomes(emitted) == ["asked"] * 3
+
+
+@pytest.mark.parametrize(
+    ("outcome", "most_held"), [("asked", 64), ("timeout", 64), ("shed", 1)], ids=str
+)
+@pytest.mark.asyncio
+async def test_a_client_served_before_the_fetch_it_shares_is_over_has_its_scope_named(
+    *,
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: Emitted,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    most_held: int,
+) -> None:
+    """The leader then tells it first of the commit that the fetch brings.
+
+    Not the scope that the ask for the fetch names, whose own sync tells it. One new client makes
+    no message but that ask.
+    """
+    wait = 0.0 if outcome == "asked" else _WAIT
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", wait)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", most_held)
+    bed, origin, old = await _bed(tmp_path, git_http, make_origin)
+    origin.commit("master")
+
+    async with bed.client() as client:
+        with idle_clock.driving():
+            both = [client.get("/scopes/live/policy") for _ in range(2)]
+            answers = await asyncio.gather(*both)
+        await until(lambda: bed.leader.refused)
+
+    assert [r.json()["hash"] for r in answers] == [old, old]
+    assert outcome in _outcomes(emitted)
+    assert _published(bed) == [_SYNC]
+    [note] = bed.leader.refused
+    assert (note["source_id"], note["branch"]) == (
+        GitPolicyFetcher.source_id(bed.scope.policy),
+        "master",
+    )
+    assert (note["scope_ids"], note["answered_early"]) == ([], ["live"])
+
+
+@pytest.mark.parametrize("worked", [True, False], ids=["fetched", "failed"])
+@pytest.mark.asyncio
+async def test_a_client_is_named_after_a_fetch_that_failed_and_not_after_one_that_worked(
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: Emitted,
+    *,
+    worked: bool,
+) -> None:
+    """The leader tries a failed one again. After one that worked the client has its commit."""
+    bed, origin, old = await _bed(tmp_path, git_http, make_origin)
+    pushed = origin.commit("master")
+    if worked:
+        bed.leader.on_publish = bed.sync_after(0.0)
+        await _get(bed)
+    else:
+        failed = git_fetcher._fetch_failed_mark_name("master")
+        marks = bed.clone / ".git" / "opal-fetched"
+        git_fetcher._write_fetch_marks(marks, [failed], time.time() - 1)
+
+    r = await _get(bed)
+    await loop_turns()
+
+    assert r.json()["hash"] == (pushed if worked else old)
+    assert _outcomes(emitted)[-1] == ("fetched" if worked else "failed")
+    named = [(note["scope_ids"], note["answered_early"]) for note in bed.leader.refused]
+    assert named == ([] if worked else [([], ["live"])])
 
 
 @pytest.mark.asyncio

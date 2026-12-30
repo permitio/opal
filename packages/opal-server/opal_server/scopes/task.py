@@ -421,12 +421,13 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
     async def _on_refused(self, _subscription: object, data: object) -> None:
         """Take a worker's note of the scopes it refused their policy (scopes/refused.py).
 
-        It only goes on the list: publish() waits for its subscribers, a policy request's worker
-        among them.
+        And of those it answered early. They only go on the lists: publish() waits for its
+        subscribers, a policy request's worker among them.
         """
         note = note_for_this_server(data)
         if note is not None:
             self._service.refused.note(note)
+            self._service.note_answered_early(note.source_id, note.answered_early)
 
     @override
     async def _catch_up_after_gap(self) -> None:

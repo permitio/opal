@@ -699,13 +699,17 @@ opal_server.scopes.orphans:SweepOutcome.waiting attribute
 opal_server.scopes.orphans:orphan_sweep_interval function ()
 opal_server.scopes.orphans:orphan_sweep_max_share function ()
 opal_server.scopes.owed module
+opal_server.scopes.owed:FIRST_FOR attribute
+opal_server.scopes.owed:MOST_FIRST attribute
 opal_server.scopes.owed:OwedScopes class ()
 opal_server.scopes.owed:OwedScopes.__contains__ function (scope_id)
 opal_server.scopes.owed:OwedScopes.__init__ function ()
 opal_server.scopes.owed:OwedScopes.__len__ function ()
 opal_server.scopes.owed:OwedScopes.all_due_now function ()
+opal_server.scopes.owed:OwedScopes.coming_first function ()
 opal_server.scopes.owed:OwedScopes.drop function (scope_id)
 opal_server.scopes.owed:OwedScopes.failed function (scope_id, source_id, *, rank=...)
+opal_server.scopes.owed:OwedScopes.first function (scope_ids)
 opal_server.scopes.owed:OwedScopes.next_clone async function ()
 opal_server.scopes.owed:OwedScopes.next_on function (source_id)
 opal_server.scopes.owed:OwedScopes.number function (scope_id)
@@ -813,6 +817,7 @@ opal_server.scopes.refused:MOST_NAMED attribute
 opal_server.scopes.refused:NOTE_PACE attribute
 opal_server.scopes.refused:RefusalNotes class ()
 opal_server.scopes.refused:RefusalNotes.__init__ function (pubsub_endpoint)
+opal_server.scopes.refused:RefusalNotes.answered_early function (source_id, branch, scope_id)
 opal_server.scopes.refused:RefusalNotes.refused function (source_id, branch, scope_id, *, since, ahead=..., copy_failed=...)
 opal_server.scopes.refused:RefusedScopes class ()
 opal_server.scopes.refused:RefusedScopes.__init__ function ()
@@ -835,6 +840,7 @@ opal_server.scopes.refused:RefusedScopes.wait_for_copy function (source_id, bran
 opal_server.scopes.refused:RefusedScopes.waits_since function (source_id, branch)
 opal_server.scopes.refused:RefusedScopesNote class (pydantic.BaseModel)
 opal_server.scopes.refused:RefusedScopesNote.ahead attribute
+opal_server.scopes.refused:RefusedScopesNote.answered_early attribute
 opal_server.scopes.refused:RefusedScopesNote.branch attribute required
 opal_server.scopes.refused:RefusedScopesNote.copy_failed attribute
 opal_server.scopes.refused:RefusedScopesNote.refused_at attribute required
@@ -944,6 +950,7 @@ opal_server.scopes.service:ScopesService.fetch_owed_clones async function ()
 opal_server.scopes.service:ScopesService.fetches attribute
 opal_server.scopes.service:ScopesService.forget_scope function (scope_id)
 opal_server.scopes.service:ScopesService.note_answer function (source_id, clone, behind, *, again)
+opal_server.scopes.service:ScopesService.note_answered_early function (source_id, scope_ids)
 opal_server.scopes.service:ScopesService.open_clone async function (source_id)
 opal_server.scopes.service:ScopesService.owed attribute
 opal_server.scopes.service:ScopesService.refused attribute

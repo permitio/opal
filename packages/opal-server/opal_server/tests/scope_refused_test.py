@@ -8,6 +8,9 @@ Now a worker that refuses a scope its policy says so to the leader of its server
 second for each branch, and the leader has the scope's clients told to fetch the whole policy once
 it can be served.
 
+The same notes name the scopes whose clients got an older policy while a fetch they asked for was
+still to come. The leader has them told of the commit it brings before the others on the branch.
+
 The routes, the leader and the clones are real ones here, of a repository on local disk. What the
 policy route says in which case is in scope_policy_fresh_fetch_test and scope_policy_base_hash_test.
 """
@@ -15,7 +18,7 @@ policy route says in which case is in scope_policy_fresh_fetch_test and scope_po
 import asyncio
 import contextlib
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 from typing import Any, cast, override
 
@@ -34,7 +37,7 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes import refused as refused_module
 from opal_server.scopes import service as service_module
-from opal_server.scopes.owed import RETRY_PACE
+from opal_server.scopes.owed import RETRY_PACE, OwedScopes
 from opal_server.scopes.refused import (
     MOST_NAMED,
     NOTE_PACE,
@@ -51,7 +54,7 @@ from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.repoint_notify_all_test import SCOPE_ID, PubSub
 from opal_server.tests.scope_fakes import RecordingPubSub, git_scope
 from opal_server.tests.scope_filter_changes_test import _Bed
-from opal_server.tests.scope_leader import GitHost, Leader, _running
+from opal_server.tests.scope_leader import GitHost, Leader, _running, polled
 from opal_server.tests.scope_move_test import _HeldFetches
 from opal_server.tests.scope_policy_clone_wait_test import until
 from opal_server.tests.token_cutoff_fakes import ManualTime
@@ -110,6 +113,10 @@ class _TimedPubSub(RecordingPubSub):
         assert {topics for topics, _ in self.published} <= {_REFUSED_TOPIC}
         return [data["scope_ids"] for _, data in self.published]
 
+    def named_early(self) -> list[list[str]]:
+        """The scopes each note names whose clients were answered early."""
+        return [data["answered_early"] for _, data in self.published]
+
 
 @pytest.fixture
 def pubsub() -> _TimedPubSub:
@@ -165,6 +172,67 @@ async def test_a_note_of_too_many_scopes_means_every_scope_on_the_branch(
     await asyncio.sleep(1.5 * NOTE_PACE)
 
     assert pubsub.named() == [["first"], scope_ids if are_named else None]
+    sizes = [broadcast_bytes(_REFUSED_TOPIC, data) for _, data in pubsub.published]
+    assert max(sizes) < POSTGRES_NOTIFY_MAX_BYTES
+
+
+@pytest.mark.usefixtures("on_idle_clock")
+@pytest.mark.asyncio
+async def test_the_scopes_answered_early_go_in_the_same_notes_as_the_refused_ones(
+    pubsub: _TimedPubSub, notes: RefusalNotes
+) -> None:
+    """One message a second for a branch, whatever happens on it."""
+    started = asyncio.get_running_loop().time()
+    notes.answered_early(*_PLACE, "a")
+    for scope_id in ("b", "c", "b"):
+        notes.answered_early(*_PLACE, scope_id)
+    notes.refused(*_PLACE, "d", since=1.0)
+    await asyncio.sleep(2.5 * NOTE_PACE)
+
+    assert pubsub.named_early() == [["a"], ["b", "c"]]
+    assert pubsub.named() == [[], ["d"]]
+    assert [at - started for at in pubsub.times] == pytest.approx([0.0, 1.0], abs=0.001)
+
+
+@pytest.mark.usefixtures("on_idle_clock")
+@pytest.mark.asyncio
+async def test_no_more_than_100_scopes_answered_early_are_named_and_no_refused_one_is_lost(
+    pubsub: _TimedPubSub, notes: RefusalNotes
+) -> None:
+    """The leader tells the others in its usual order. It would not hear of a refused one."""
+    early = [f"s{n}" for n in range(MOST_NAMED + 1)]
+    notes.refused(*_PLACE, "first", since=1.0)
+    for scope_id in early:
+        notes.answered_early(*_PLACE, scope_id)
+    notes.refused(*_PLACE, "last", since=1.0)
+    await asyncio.sleep(3.5 * NOTE_PACE)
+
+    assert pubsub.named_early() == [[], early[:MOST_NAMED]]
+    assert pubsub.named() == [["first"], ["last"]]
+
+
+@pytest.mark.usefixtures("on_idle_clock")
+@pytest.mark.asyncio
+async def test_long_names_that_do_not_fit_in_a_note_are_in_the_next_one(
+    pubsub: _TimedPubSub, notes: RefusalNotes
+) -> None:
+    """Postgres's NOTIFY refuses a message that is too long. One that never fits is left out."""
+    refused = [f"{n}-{'r' * 300}" for n in range(24)]
+    early = [f"{n}-{'x' * 600}" for n in range(30)]
+    notes.refused(*_PLACE, "first", since=1.0)
+    for scope_id in refused:
+        notes.refused(*_PLACE, scope_id, since=1.0)
+    for scope_id in early:
+        notes.answered_early(*_PLACE, scope_id)
+    await asyncio.sleep(9.5 * NOTE_PACE)
+    assert [scope_id for named in pubsub.named_early() for scope_id in named] == early
+    assert pubsub.named()[:2] == [["first"], refused]
+    assert pubsub.named_early()[:2] == [[], []], "the refused ones left room for one"
+
+    sent = len(pubsub.published)
+    notes.answered_early(*_PLACE, "y" * POSTGRES_NOTIFY_MAX_BYTES)
+    await asyncio.sleep(3.5 * NOTE_PACE)
+    assert pubsub.named_early()[sent:] == [[]]
     sizes = [broadcast_bytes(_REFUSED_TOPIC, data) for _, data in pubsub.published]
     assert max(sizes) < POSTGRES_NOTIFY_MAX_BYTES
 
@@ -596,6 +664,249 @@ async def test_a_look_that_fails_is_logged_and_does_not_end_the_looking(
     assert leader.clients.told("s")[0] == _head(git_origin)
 
 
+# --- the leader, and who was answered early ------------------------------------------
+
+
+@pytest.fixture
+def one_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run over what is owed syncs one scope after the other, so the notices keep its order."""
+    monkeypatch.setattr(service_module, "_SCOPES_IN_FLIGHT_PER_CLONE", 1)
+
+
+def _early(origin: GitOrigin, *scope_ids: str) -> dict[str, Any]:
+    """What a worker of this server says of scopes on master it gave an older policy."""
+    return {**_note(origin, None), "scope_ids": [], "answered_early": list(scope_ids)}
+
+
+async def _many(tmp_path: Path, origin: GitOrigin) -> tuple[Leader, list[str]]:
+    """A leader of 30 scopes on master, and their ids."""
+    scope_ids = [f"s{n}" for n in range(30)]
+    return await _leader(tmp_path, *(git_scope(s, origin.url, "master") for s in scope_ids)), (
+        scope_ids
+    )
+
+
+async def _all_told(leader: Leader) -> list[str]:
+    """Have everything that is owed told; the scopes in the order they were told in."""
+    async with leader.telling_owed_scopes():
+        await until(lambda: not leader.service.owed)
+    return [scope_id for scope_id, _ in leader.clients.notices]
+
+
+@pytest.mark.usefixtures("one_at_a_time")
+@pytest.mark.parametrize("noted", ["before the fetch", "after the fetch", "during the run"])
+@pytest.mark.asyncio
+async def test_the_scopes_answered_early_are_told_of_the_new_commit_before_the_others(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch, noted: str
+) -> None:
+    """Their clients have an older policy, and the branch can have thousands of scopes."""
+    leader, scope_ids = await _many(tmp_path, git_origin)
+    pushed = git_origin.commit()
+    note = _early(git_origin, "s20", "s11")
+    told_before = 5 if noted == "during the run" else 1
+    publish = leader.clients.publish
+
+    async def _publish(topics: list[str], data: object = None) -> None:
+        await publish(topics, data)
+        if noted == "during the run" and len(leader.clients.notices) == told_before:
+            await leader.hears_of_refusals(note)
+
+    monkeypatch.setattr(leader.clients, "publish", _publish)
+    if noted == "before the fetch":
+        await leader.hears_of_refusals(note)
+    await leader.refresh("s0")
+    if noted == "after the fetch":
+        await leader.hears_of_refusals(note)
+    told = await _all_told(leader)
+
+    assert sorted(told[told_before : told_before + 2]) == ["s11", "s20"]
+    assert sorted(leader.clients.notices) == sorted((s, pushed) for s in scope_ids)
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_that_brings_nothing_tells_nobody_who_was_answered_early(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    """The usual case: they got the newest policy. A notice has each client fetch it again."""
+    leader, _ = await _many(tmp_path, git_origin)
+
+    await leader.hears_of_refusals(_early(git_origin, "s20", "s11"))
+    await leader.refresh("s0", fresh_within=10.0)
+
+    assert not leader.service.owed
+    assert leader.clients.notices == []
+    assert leader.service.refused._due == {}, "looked for scopes that were refused"
+
+
+@pytest.mark.usefixtures("one_at_a_time")
+@pytest.mark.asyncio
+async def test_each_worker_s_scopes_answered_early_are_told_first(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    leader, scope_ids = await _many(tmp_path, git_origin)
+    git_origin.commit()
+
+    class _ToTheLeader:
+        async def publish(self, _topic: str, data: dict[str, Any]) -> None:
+            await leader.hears_of_refusals(data)
+
+    for scope_id in ("s20", "s11"):
+        worker = RefusalNotes(cast(PubSubEndpoint, _ToTheLeader()))
+        worker.answered_early(_source_id(git_origin), "master", scope_id)
+    await loop_turns()
+    await leader.refresh("s0")
+    told = await _all_told(leader)
+
+    assert sorted(told[1:3]) == ["s11", "s20"]
+    assert sorted(told) == sorted(scope_ids)
+
+
+@pytest.mark.usefixtures("one_at_a_time")
+@pytest.mark.asyncio
+async def test_a_scope_deleted_or_moved_since_its_client_was_answered_holds_up_no_other(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    """By another server, and this leader did not hear of it."""
+    leader, scope_ids = await _many(tmp_path, git_origin)
+    pushed = git_origin.commit()
+    await leader.hears_of_refusals(_early(git_origin, "s20", "s21", "s11"))
+    del leader.store.scopes["s20"]
+    await leader.store.put(git_scope("s21", git_origin.url, "dev"))
+
+    await leader.refresh("s0")
+    told = await _all_told(leader)
+
+    assert sorted(told[1:3]) == ["s11", "s21"]
+    assert leader.clients.told("s21") == [_head(git_origin, "dev")]
+    others = sorted((s, pushed) for s in scope_ids if s not in {"s20", "s21"})
+    assert sorted(n for n in leader.clients.notices if n[0] != "s21") == others
+
+
+@pytest.mark.usefixtures("one_at_a_time")
+@pytest.mark.asyncio
+async def test_the_scope_whose_ask_for_a_fetch_failed_is_told_first_once_one_works(
+    tmp_path: Path, git_origin: GitOrigin, host: GitHost
+) -> None:
+    """The ask names it, and no note does."""
+    leader, scope_ids = await _many(tmp_path, git_origin)
+    git_origin.commit()
+    host.fails = _NO_ANSWER
+    await leader.refresh("s20", fresh_within=10.0)
+    assert leader.clients.notices == []
+    host.fails = None
+
+    await leader.refresh("s0")
+    told = await _all_told(leader)
+
+    assert told[:2] == ["s0", "s20"]
+    assert sorted(told) == sorted(scope_ids)
+
+
+@pytest.mark.parametrize("noted_first", [True, False], ids=["before the fetch", "after it"])
+@pytest.mark.asyncio
+async def test_while_a_pass_runs_those_answered_early_are_told_before_it_ends(
+    *,
+    tmp_path: Path,
+    git_origin: GitOrigin,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    host: GitHost,
+    noted_first: bool,
+) -> None:
+    """A pass tells the scopes of a branch with many in its own order, or compares them at its end.
+
+    Here it is held at a scope of another repository. A scope that the note names and that is not
+    stored any more, or has nothing new, is told nothing.
+    """
+    held_origin = make_origin(tmp_path / "held.git")
+    many = [f"s{n}" for n in range(30)]
+    leader = await _leader(
+        tmp_path,
+        git_scope("held", held_origin.url, "master"),
+        *(git_scope(s, git_origin.url, "master") for s in many),
+    )
+    held_origin.commit()
+    held, go_on = asyncio.Event(), asyncio.Event()
+    publish = leader.clients.publish
+
+    async def _publish(topics: list[str], data: object = None) -> None:
+        if topics[0].startswith("held:"):
+            held.set()
+            await go_on.wait()
+        await publish(topics, data)
+
+    monkeypatch.setattr(leader.clients, "publish", _publish)
+    note = _early(git_origin, "s20", "gone", "s11")
+    a_pass = asyncio.create_task(leader.runs_pass())
+    async with leader.telling_owed_scopes():
+        await until(held.is_set)
+        await until(lambda: len(host.asked) == 2)
+        if noted_first:
+            await leader.hears_of_refusals(note)
+            assert "gone" not in leader.service.owed
+            await until(lambda: not leader.service.owed)
+            assert leader.clients.notices == [], "told of nothing new"
+        pushed = git_origin.commit()
+        await leader.refresh("s0")
+        if not noted_first:
+            await leader.hears_of_refusals(note)
+        await until(lambda: not leader.service.owed)
+
+        assert leader.clients.notices[0] == ("s0", pushed)
+        assert sorted(leader.clients.notices[1:]) == [("s11", pushed), ("s20", pushed)]
+        assert not a_pass.done()
+        assert len(host.asked) == 3
+        go_on.set()
+        await a_pass
+        await until(lambda: not leader.service.owed)
+
+    on_master = [notice for notice in leader.clients.notices if notice[0] != "held"]
+    assert sorted(on_master) == sorted((s, pushed) for s in many), "told twice, or not at all"
+
+
+@pytest.mark.asyncio
+async def test_the_commit_a_poll_brings_is_told_to_those_answered_early_before_the_poll_ends(
+    tmp_path: Path,
+    git_origin: GitOrigin,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The scopes on the branch that are not polled are told once it is through with every one.
+
+    That can take long: here it is held at a scope of another repository.
+    """
+    held_origin = make_origin(tmp_path / "held.git")
+    scope_ids = ["s1", "s2", "s3"]
+    leader = await _leader(
+        tmp_path,
+        polled(git_scope("held", held_origin.url, "master")),
+        polled(git_scope("polled", git_origin.url, "master")),
+        *(git_scope(s, git_origin.url, "master") for s in scope_ids),
+    )
+    held_origin.commit()
+    pushed = git_origin.commit()
+    go_on = asyncio.Event()
+    publish = leader.clients.publish
+
+    async def _publish(topics: list[str], data: object = None) -> None:
+        if topics[0].startswith("held:"):
+            await go_on.wait()
+        await publish(topics, data)
+
+    monkeypatch.setattr(leader.clients, "publish", _publish)
+    await leader.hears_of_refusals(_early(git_origin, "s2"))
+    poll = asyncio.create_task(leader.runs_pass(only_poll_updates=True))
+    async with leader.telling_owed_scopes():
+        await until(lambda: len(leader.clients.notices) == 2)
+        assert leader.clients.notices == [("polled", pushed), ("s2", pushed)]
+        assert not poll.done()
+        go_on.set()
+        await poll
+        await until(lambda: not leader.service.owed)
+
+    assert all(leader.clients.told(scope_id) == [pushed] for scope_id in scope_ids)
+
+
 # --- a server: its routes and its leader -------------------------------------------
 
 
@@ -653,6 +964,11 @@ class _Server(_Bed):
     async def policy_of(self, scope_id: str) -> httpx.Response:
         return await self._http.get(f"/scopes/{scope_id}/policy")
 
+    @property
+    def owed(self) -> OwedScopes:
+        """The leader's list of what it owes."""
+        return self._leader._service.owed
+
     def asks(self) -> list[dict[str, Any]]:
         """The syncs the policy requests asked for."""
         return [data for data in self.syncs() if "fresh_within" in data]
@@ -674,6 +990,67 @@ async def _has_a_clone(server: _Server, origin: GitOrigin) -> None:
     """The scope is on master, and the server has its clone."""
     assert (await server.put(_on("master", origin.url))).status_code == 201
     await server.settled()
+
+
+@pytest.mark.usefixtures("one_at_a_time")
+@pytest.mark.parametrize("most_named", [MOST_NAMED, 2])
+@pytest.mark.asyncio
+async def test_new_clients_that_get_the_older_policy_are_told_before_the_rest_of_the_branch(
+    server: _Server,
+    git_origin: GitOrigin,
+    monkeypatch: pytest.MonkeyPatch,
+    host: GitHost,
+    most_named: int,
+) -> None:
+    """They share one ask, which names the first one's scope. The notes name the others.
+
+    When more ask than the notes name, everybody is still told, in the usual order.
+    """
+    monkeypatch.setattr(refused_module, "MOST_NAMED", most_named)
+    # However long the requests take here.
+    monkeypatch.setattr(scopes_api, "_ASK_AGAIN_SECONDS", 3600.0)
+    scope_ids = [f"s{n}" for n in range(30)]
+    for scope_id in scope_ids:
+        put = await server.put(git_scope(scope_id, git_origin.url, "master"))
+        assert put.status_code == 201
+    await server.settled()
+    old, pushed = _head(git_origin), git_origin.commit()
+    fetches = _HeldFetches(monkeypatch)
+    asked_before, fetched_before = len(server.asks()), len(host.asked)
+    before = len(server.backbone.published)
+    askers = scope_ids[10:20]
+
+    async with server.running():
+        answers = await asyncio.gather(*(server.policy_of(scope_id) for scope_id in askers))
+        assert {answer.json()["hash"] for answer in answers} == {old}
+        if most_named == MOST_NAMED:
+            await until(lambda: set(server.owed.coming_first()) == set(askers))
+        fetches.let_go.set()
+        await until(lambda: len(server.backbone.told(before)) == len(scope_ids))
+        await server.settled()
+
+    told = server.backbone.told(before)
+    assert sorted(told) == sorted((scope_id, pushed) for scope_id in scope_ids)
+    if most_named == MOST_NAMED:
+        assert {scope_id for scope_id, _ in told[: len(askers)]} == set(askers)
+    assert len(server.asks()) - asked_before == 1
+    assert len(host.asked) - fetched_before == 1
+
+
+@pytest.mark.asyncio
+async def test_one_new_client_of_an_up_to_date_server_makes_no_message_but_its_ask(
+    server: _Server, git_origin: GitOrigin
+) -> None:
+    await _has_a_clone(server, git_origin)
+    before = len(server.backbone.published)
+
+    async with server.running():
+        assert (await server.policy()).status_code == 200
+        await until(lambda: len(server.backbone.published) > before)
+        await server.settled()
+        await loop_turns()
+
+    assert [topics for topics, _ in server.backbone.published[before:]] == [_WEBHOOK_TOPIC]
 
 
 @pytest.mark.parametrize("setting", [0.0, 0.05])

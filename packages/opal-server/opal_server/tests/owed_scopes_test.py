@@ -7,7 +7,7 @@ from typing import override
 import pytest
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server.scopes import owed as owed_module
-from opal_server.scopes.owed import RETRY_PACE, OwedScopes
+from opal_server.scopes.owed import FIRST_FOR, RETRY_PACE, OwedScopes
 
 CLONE = "a-0"
 
@@ -111,6 +111,81 @@ async def test_an_owed_scope_is_due_at_once_those_with_the_lowest_rank_first() -
     clock.advance(RETRY_PACE[0])
     assert await _tried(await _started(owed, told=True)) == ["failed"]
     assert len(owed) == 0
+
+
+@pytest.mark.asyncio
+async def test_those_that_are_to_come_first_do_whether_due_waiting_or_not_yet_owed() -> None:
+    """In the order they were named in. A second time changes nothing: a client may ask again.
+
+    One that waits after a failed try goes on waiting: what kept it from being told may still do.
+    """
+    clock = _StoppedClock()
+    owed = OwedScopes()
+    owed.failed("failed", CLONE, rank=3)
+    for scope_id, rank in (("own", 1), ("many-1", 3), ("many-2", 3), ("many-3", 3)):
+        owed.owe(scope_id, CLONE, rank=rank)
+
+    owed.first(["many-3", "later", "failed"])
+    owed.first(["many-2", "many-3"])
+
+    assert "later" not in owed
+    owed.owe("later", CLONE, rank=3)
+    owed.owe("many-3", CLONE, rank=3)
+    assert await _tried(await _started(owed, told=True)) == [
+        *("many-3", "many-2", "later"),
+        *("own", "many-1"),
+    ]
+    owed.owe("own", CLONE, rank=1)
+    clock.advance(RETRY_PACE[0])
+    assert await _tried(await _started(owed, told=True)) == ["failed", "own"]
+    assert len(owed) == 0
+
+
+@pytest.mark.asyncio
+async def test_one_that_is_to_come_first_does_so_in_a_run_that_is_under_way() -> None:
+    owed = OwedScopes()
+    for n in range(4):
+        owed.owe(f"s{n}", CLONE, rank=4)
+    assert await owed.next_clone() == CLONE
+    assert owed.next_on(CLONE) == "s0"
+
+    owed.first(["s3", "s0"])
+
+    assert [owed.next_on(CLONE) for _ in range(4)] == ["s3", "s1", "s2", None]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "order"),
+    [(FIRST_FOR - 1, ["asked", "s"]), (FIRST_FOR, ["s", "asked"])],
+    ids=["before", "after"],
+)
+@pytest.mark.asyncio
+async def test_a_scope_comes_first_for_five_minutes(seconds: float, order: list[str]) -> None:
+    """The fetch its client waits for is long over then, and the next commit is like any other."""
+    clock = _StoppedClock()
+    owed = OwedScopes()
+    owed.first(["asked"])
+    clock.advance(seconds)
+    assert owed.coming_first() == (["asked"] if order[0] == "asked" else [])
+    for scope_id in ("s", "asked"):
+        owed.owe(scope_id, CLONE, rank=2)
+    assert await _tried(await _started(owed, told=True)) == order
+    assert FIRST_FOR == 300.0
+
+
+@pytest.mark.asyncio
+async def test_when_too_many_are_to_come_first_all_are_tried_and_the_last_ones_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every client of a branch may come back at once. What is kept of them has a bound."""
+    monkeypatch.setattr(owed_module, "MOST_FIRST", 2)
+    owed = OwedScopes()
+    owed.first(["s1", "s2"])
+    owed.first(["s3", "s1"])
+    assert owed.coming_first() == ["s3", "s1"]
+    for n in range(4):
+        owed.owe(f"s{n}", CLONE, rank=4)
+    assert await _tried(await _started(owed, told=True)) == ["s1", "s3", "s0", "s2"]
 
 
 @pytest.mark.asyncio

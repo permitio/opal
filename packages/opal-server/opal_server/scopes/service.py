@@ -811,7 +811,8 @@ class ScopesService:
         self.branches = TrackedBranches()
         # When (the event loop's time) the last read of every stored scope began.
         self._read_all_at: float | None = None
-        # Sync passes of every scope that are running their syncs.
+        # Sync passes that are running their syncs, and those of every scope among them.
+        self._passes = 0
         self._full_passes = 0
         # The clones that _owe_scopes_behind left a branch of to such a pass, each with its
         # source's URL.
@@ -1002,6 +1003,8 @@ class ScopesService:
 
             self._note_read(scope)
             told_as = _ToldAs(source_id, source.branch, filters_fingerprint(source))
+            # When the fetch a policy request asked for fails, a later one brings the commit.
+            self.owed.first([scope.scope_id] if fresh_within is not None else ())
             owed_number = self.owed.number(scope.scope_id)
             callbacks = PolicyFetcherCallbacks()
             record: _Told | None = None
@@ -1559,6 +1562,8 @@ class ScopesService:
             refreshed: Those that a failed refresh had asked for. Their scopes are looked at
                 also when the branch did not move: one that moved there may not have been told.
         """
+        if self._passes:
+            self._owe_during_a_pass(source_id, self.owed.coming_first())
         if GitPolicyFetcher.current_pass_started() is not None:
             asked = refreshed
         await self._owe_scopes_behind(
@@ -1669,6 +1674,30 @@ class ScopesService:
             for scope_id in lot:
                 self.owed.owe(scope_id, source_id, rank=self.branches.rank(scope_id))
             await asyncio.sleep(0)
+
+    def note_answered_early(self, source_id: str, scope_ids: Collection[str]) -> None:
+        """Have scopes told before the others whose clients got a policy that a fetch may replace.
+
+        That is once the fetch they asked for has them on the owed list, or at once when it did
+        already. A fetch that brings nothing puts none there, and nobody is told.
+
+        Args:
+            source_id: The scopes' clone.
+            scope_ids: The scopes.
+        """
+        self.owed.first(scope_ids)
+        if self._passes:
+            self._owe_during_a_pass(source_id, scope_ids)
+
+    def _owe_during_a_pass(self, source_id: str, scope_ids: Iterable[str]) -> None:
+        """Put those of the scopes on the owed list that are on a clone, whether behind or not.
+
+        The pass tells the scopes in an order of its own, and has them compared at its end. A
+        scope that there is nothing new for leaves the list, and its clients are told nothing.
+        """
+        for scope_id in scope_ids:
+            if self.branches.source_of(scope_id) == source_id:
+                self.owed.owe(scope_id, source_id, rank=self.branches.rank(scope_id))
 
     def _owes_every_directory(self, scope_id: str) -> bool:
         """Whether a scope's clients are owed a repoint's notice of every directory (_told)."""
@@ -2514,7 +2543,7 @@ class ScopesService:
             # included.
             started = time.monotonic()
             with (
-                self._full_pass(every_scope=not only_poll_updates),
+                self._pass_running(every_scope=not only_poll_updates),
                 GitPolicyFetcher.sync_pass(
                     tracked_branches, complete=every_scope_read
                 ) as sync_pass,
@@ -2640,12 +2669,14 @@ class ScopesService:
             )
 
     @contextmanager
-    def _full_pass(self, *, every_scope: bool) -> Generator[None]:
-        """Count a pass of every scope as running (_owe_scopes_behind); any other is not."""
+    def _pass_running(self, *, every_scope: bool) -> Generator[None]:
+        """Count a pass as running, and one of every scope as such (_owe_scopes_behind)."""
+        self._passes += 1
         self._full_passes += every_scope
         try:
             yield
         finally:
+            self._passes -= 1
             self._full_passes -= every_scope
 
     async def _sync_scopes_concurrently(

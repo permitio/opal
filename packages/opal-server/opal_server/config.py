@@ -1800,7 +1800,8 @@ class OpalServerConfig(Confi):
     )
     # The topic the event of the webhook will publish
     POLICY_REPO_WEBHOOK_TOPIC = "webhook"
-    # The topic on which a worker names the scopes it refused a policy (scopes/refused.py)
+    # The topic on which a worker names the scopes it refused a policy, or gave one before a
+    # fetch of it was over (scopes/refused.py)
     SCOPES_REFUSED_TOPIC = "__opal_scopes_refused__"
     # Should we check the incoming webhook mentions the branch by name- and not just in the URL
     POLICY_REPO_WEBHOOK_ENFORCE_BRANCH: bool = confi.bool(

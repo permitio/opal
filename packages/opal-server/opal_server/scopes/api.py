@@ -230,6 +230,10 @@ _MOVE_SLACK_SECONDS = 60.0
 # shed at the in-flight cap, which is served without waiting even when a slot
 # is free again by the time its bundle is built.
 _FRESH_FETCH_NO_BRANCH_WAIT = frozenset({"fetched", "failed", "timeout", "shed"})
+# How one can end with the fetch still to come that the client is to have the
+# branch's newest commit from (RefusalNotes.answered_early): the one it asked
+# for or took, or after a failed one the leader's next try.
+_FRESH_FETCH_TO_COME = frozenset({"asked", "failed", "timeout", "shed"})
 _fresh_fetch_clamp_logged = False
 # What a fresh-fetch claim is for: a clone and one of its branches, whichever of
 # the scopes on it asks. One fetch serves them all, and a branch can have very
@@ -3293,7 +3297,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         moved_at = await _unfetched_since_move(fetcher, repo_path, changes.moved_at)
         setting = _bounded_fresh_fetch_wait()
 
-        async def _request_fresh_fetch(wait: float) -> None:
+        async def _publish_the_ask(wait: float) -> None:
             # Every leader fetches the scope's branch (batched with its other
             # syncs), honouring the source's backoff, unless a fetch of it
             # that started after this reached it stands in: the requests that
@@ -3309,6 +3313,14 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                     "fresh_within": wait if wait > 0 else _ASK_AGAIN_SECONDS,
                 },
             )
+
+        # Whether the ask for a fetch names this scope: its sync tells the scope's clients.
+        named_in_the_ask = False
+
+        def _request_fresh_fetch(wait: float) -> Awaitable[None]:
+            nonlocal named_in_the_ask
+            named_in_the_ask = True
+            return _publish_the_ask(wait)
 
         async def _wait_for_a_fetch(client: str, wait: float) -> str | None:
             return await _fresh_fetch_wait(
@@ -3642,6 +3654,8 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 headers={"Retry-After": _RETRY_AFTER_CLONE_UNAVAILABLE},
             ) from exc
         else:
+            if fresh in _FRESH_FETCH_TO_COME and not named_in_the_ask:
+                refusal_notes.answered_early(*branch_key, scope_id)
             return bundle
 
     async def _generate_default_scope_bundle(
