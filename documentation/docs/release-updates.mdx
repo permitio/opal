@@ -81,7 +81,9 @@ Use these three once every server runs 0.10.2.
 - **A new server can serve a branch that its repository lost.** With
   `OPAL_SCOPES_KEEP_LAST_POLICY=redis`, which also does what `disk` does, the servers whose clone
   has such a branch keep an encrypted copy of its policy in Redis for those without. A client that
-  holds another commit than the copy's gets a 503 and keeps the policy it has. A copy goes when the
+  holds another commit than the copy's gets a 503 and keeps the policy it has. Clients that were
+  refused before there was a copy are told once there is one. The counter
+  `opal_server.scopes.policy_from_copy` says how often a copy was served. A copy goes when the
   repository has the branch again, and otherwise 7 days after the last check that found it gone. It
   needs `OPAL_SCOPES_SECRETS_KEY` and the regular check below. All copies together take
   at most `OPAL_SCOPES_KEEP_LAST_POLICY_MAX_MB` (200 by default). It does not cover a new server
