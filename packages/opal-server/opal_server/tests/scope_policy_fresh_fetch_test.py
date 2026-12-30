@@ -1943,6 +1943,43 @@ async def test_a_sync_a_request_waits_for_is_not_skipped_while_a_refresh_may_end
     assert git_fetcher._asked_syncs == [], "the refresh is over, and still waited for"
 
 
+@pytest.mark.asyncio
+async def test_a_sync_for_a_missing_branch_waits_for_a_refresh_that_may_end_the_backoff(
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request for a scope whose branch the clone lacks asks for a sync without a wait of its own.
+
+    Mutation: skipped in the backoff while the refresh fetches, it writes the failed mark, which
+    is every branch's: the requests that wait for the refresh give up, and its branch stays away.
+    """
+    bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
+    origin.branch("later")
+    new = origin.commit("later")
+    source = bed.scope.policy.model_copy(update={"branch": "later"})
+    fetcher = GitPolicyFetcher(tmp_path, "on-later", source)
+    fetcher._record_source_failure(RuntimeError("down"))
+    assert "refs/remotes/origin/later" not in remote_refs(bed.clone)
+    refresh_fetches, goes_on = _hold_fetches(monkeypatch)
+    refresh = asyncio.ensure_future(
+        bed.service.sync_scope(scope_id="live", force_fetch=True, req_time=_now())
+    )
+    await refresh_fetches.wait()
+    before = time.time()
+
+    syncing = asyncio.ensure_future(
+        fetcher.fetch_and_notify_on_changes(honor_backoff=True, req_time=_now())
+    )
+    await loop_turns()
+    goes_on.set()
+    await asyncio.gather(refresh, syncing)
+
+    assert fetch_mark_after(bed.clone, "master", before) is not False
+    assert remote_refs(bed.clone)["refs/remotes/origin/later"] == new
+
+
 async def _try_again(bed: _Bed) -> None:
     await bed.service.sync_scope(
         scope_id="live",

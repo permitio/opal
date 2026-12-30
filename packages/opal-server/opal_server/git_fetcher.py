@@ -6119,14 +6119,15 @@ class GitPolicyFetcher(PolicyFetcher):
         # consume no git-executor slot, so it can never be refused by (or
         # contribute to) the SCOPES_GIT_MAX_ZOMBIES cap.
         #
-        # Not for a sync a policy request waits for while one that somebody
-        # asked for (a refresh, a PUT) has the clone or waits for it: that one
-        # does not honour the backoff, and its fetch may be about to end it.
-        # Skipped now, this sync would write the FAILED mark, and the request
-        # would give up on a fetch that works. A pass, or a fetch tried again,
+        # Not outside a pass, where a policy request asked for the sync, while
+        # one that somebody asked for (a refresh, a PUT) has the clone or waits
+        # for it: that one does not honour the backoff, and its fetch may be
+        # about to end it. Skipped now, this sync would write the FAILED mark,
+        # which every request that waits for a fetch of the clone reads: they
+        # would give up on one that works. A pass, or a fetch tried again,
         # is not waited for: while the host hangs one of them has the clone for
         # a whole timeout, again and again, and every request would be held.
-        waits_for_another = fresh_within is not None and self._source_id in _asked_syncs
+        waits_for_another = self._source_id in _asked_syncs and _running_sync_pass() is None
         if honor_backoff and not waits_for_another and await self._skipped_in_backoff():
             return False
         # Into the clone's batch before waiting for its lock: a fetch that
