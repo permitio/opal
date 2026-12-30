@@ -205,8 +205,10 @@ Fetches and git:
 - **A server that missed a refresh catches up.** A server whose fetch brings new commits tells the
   other servers, and one that lacks them fetches.
 - **Repositories with `poll_updates` are polled while a long sync pass runs**, and each poll reads
-  only the scopes it polls from Redis. A server that missed the message of a `PUT` or a `DELETE`
-  finds out when it reads every scope, once in 10 minutes.
+  only the scopes it polls from Redis. With `OPAL_POLICY_REFRESH_INTERVAL` set, a server that missed
+  the message of a `PUT` or a `DELETE` finds out when it reads every scope, once in 10 minutes. It
+  then tells the clients of a scope that moved to another branch or repository, or whose filters
+  changed.
 - **A commit on a branch that many scopes use costs less.** The change is compared, and its message
   built, once and not once for each scope.
 - **Git sends TCP keepalives over http(s)**, as it does over ssh, so a connection that the git host
