@@ -24,13 +24,19 @@ def test_a_scope_is_on_the_branch_it_was_noted_with_last() -> None:
     assert _on(tracked, "repo-a") == {"main": ["s2"]}
     assert _on(tracked, "repo-b") == {"dev": ["s1"]}
     assert tracked.source_of("s1") == "repo-b"
+    assert tracked.place_of("s1") == ("repo-b", "dev")
     assert (tracked.rank("s1"), tracked.rank("s2")) == (1, 1)
 
     tracked.forget("s1")
     tracked.forget("s1")
     assert _on(tracked, "repo-b") == {}
     assert tracked.source_of("s1") is None
+    assert tracked.place_of("s1") is None
     assert tracked.rank("s1") == 0
+    assert [tracked.has(*place) for place in (("repo-a", "main"), ("repo-b", "dev"))] == [
+        True,
+        False,
+    ]
 
 
 def test_a_fetch_brings_the_branches_whose_names_start_with_one_it_asked_for() -> None:

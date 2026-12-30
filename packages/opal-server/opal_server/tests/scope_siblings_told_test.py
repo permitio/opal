@@ -486,3 +486,27 @@ async def test_nothing_is_kept_of_a_scope_that_left_a_clone_that_others_use(
     assert set(GitPolicyFetcher.told_heads[source_id]) == {"stays"}
     assert set(GitPolicyFetcher.scope_branches[source_id]) == {"stays"}
     assert set(GitPolicyFetcher.compared_heads[source_id]) == {"master"}
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_kept_of_a_branch_that_its_last_scope_left_for_another(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    """The scope is still on the clone, so what it was told stays.
+
+    Mutation: with only a scope's clone compared, not its branch, each branch keeps an entry.
+    """
+    leader = Leader(
+        tmp_path / "base",
+        [git_scope("stays", git_origin.url, "master"), git_scope("moves", git_origin.url, "dev")],
+    )
+    source_id = GitPolicyFetcher.source_id(leader.store.scopes["stays"].policy)
+    await leader.service.sync_scopes()
+    await leader.refresh("moves")
+    assert set(GitPolicyFetcher.compared_heads[source_id]) == {"master", "dev"}
+
+    await leader.store.put(git_scope("moves", git_origin.url, "master"))
+    await leader.refresh("moves")
+
+    assert set(GitPolicyFetcher.told_heads[source_id]) == {"stays", "moves"}
+    assert set(GitPolicyFetcher.compared_heads[source_id]) == {"master"}

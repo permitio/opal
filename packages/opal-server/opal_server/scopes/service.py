@@ -829,11 +829,22 @@ class ScopesService:
         POST /scopes/refresh.
         """
         self._told.pop(scope_id, None)
-        source_id = self.branches.source_of(scope_id)
+        left = self.branches.place_of(scope_id)
         self.branches.forget(scope_id)
         self.refused.forget(scope_id)
-        if source_id is not None:
-            GitPolicyFetcher.forget_scope(source_id, scope_id, self.branches.on(source_id))
+        if left is not None:
+            self._forget_place(scope_id, *left)
+
+    def _forget_place(self, scope_id: str, source_id: str, branch: str) -> None:
+        """Drop what is kept of a scope on the clone and the branch it left.
+
+        Looks at these two only: a clone can have tens of thousands of branches, and as many
+        scopes can go at once.
+        """
+        if self.branches.source_of(scope_id) != source_id:
+            GitPolicyFetcher.forget_scope(source_id, scope_id)
+        if not self.branches.has(source_id, branch):
+            GitPolicyFetcher.forget_branch(source_id, branch)
 
     async def _note_changed_filters(self, scope_id: str, told_as: _ToldAs) -> _ToldAs:
         """Store that the scope's filters changed, when its clients were last told of other ones.
@@ -1289,7 +1300,7 @@ class ScopesService:
         """Have the index say what a scope's record, just read, says; the source id it is on."""
         source = scope.policy
         source_id = GitPolicyFetcher.source_id(source)
-        before = self.branches.source_of(scope.scope_id)
+        before = self.branches.place_of(scope.scope_id)
         self.branches.note(
             scope.scope_id,
             source_id,
@@ -1297,8 +1308,8 @@ class ScopesService:
             filters_fingerprint(source),
             polled=source.poll_updates,
         )
-        if before is not None and before != source_id:
-            GitPolicyFetcher.forget_scope(before, scope.scope_id, self.branches.on(before))
+        if before is not None and before != (source_id, source.branch):
+            self._forget_place(scope.scope_id, *before)
         return source_id
 
     def source_ids(self) -> Collection[str]:

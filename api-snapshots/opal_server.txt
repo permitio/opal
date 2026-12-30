@@ -317,10 +317,11 @@ opal_server.git_fetcher:GitPolicyFetcher.fetch_and_notify_on_changes async funct
 opal_server.git_fetcher:GitPolicyFetcher.fetch_failed attribute
 opal_server.git_fetcher:GitPolicyFetcher.fetch_failures attribute
 opal_server.git_fetcher:GitPolicyFetcher.fetched attribute
+opal_server.git_fetcher:GitPolicyFetcher.forget_branch staticmethod function (source_id, branch)
 opal_server.git_fetcher:GitPolicyFetcher.forget_fetches staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.forget_repack_due staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.forget_repo staticmethod function (path)
-opal_server.git_fetcher:GitPolicyFetcher.forget_scope staticmethod function (source_id, scope_id, tracked)
+opal_server.git_fetcher:GitPolicyFetcher.forget_scope staticmethod function (source_id, scope_id)
 opal_server.git_fetcher:GitPolicyFetcher.forget_source_backoff staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.has_branch_ref function ()
 opal_server.git_fetcher:GitPolicyFetcher.hint_unmet attribute
@@ -623,9 +624,11 @@ opal_server.scopes.branches:TrackedBranches.__init__ function ()
 opal_server.scopes.branches:TrackedBranches.by_filters function (source_id, branch)
 opal_server.scopes.branches:TrackedBranches.count function ()
 opal_server.scopes.branches:TrackedBranches.forget function (scope_id)
+opal_server.scopes.branches:TrackedBranches.has function (source_id, branch)
 opal_server.scopes.branches:TrackedBranches.mark function ()
 opal_server.scopes.branches:TrackedBranches.note function (scope_id, source_id, branch, filters, *, polled=...)
 opal_server.scopes.branches:TrackedBranches.on function (source_id, asked=...)
+opal_server.scopes.branches:TrackedBranches.place_of function (scope_id)
 opal_server.scopes.branches:TrackedBranches.polled function ()
 opal_server.scopes.branches:TrackedBranches.rank function (scope_id)
 opal_server.scopes.branches:TrackedBranches.replace function (stored, *, since, asked=...)

@@ -5794,24 +5794,19 @@ class GitPolicyFetcher(PolicyFetcher):
             del GitPolicyFetcher.history_checked[checked]
 
     @staticmethod
-    def forget_scope(source_id: str, scope_id: str, tracked: Collection[str]) -> None:
-        """Forget what this process keeps of a scope that is no longer on a clone.
-
-        Args:
-            source_id: The clone's.
-            scope_id: The scope.
-            tracked: The branches of the clone that scopes are still on. What is kept of the
-                others goes too.
-        """
+    def forget_scope(source_id: str, scope_id: str) -> None:
+        """Forget what this process keeps of a scope that is no longer on a clone."""
         for kept in (GitPolicyFetcher.scope_branches, GitPolicyFetcher.told_heads):
             by_scope = kept.get(source_id, {})
             by_scope.pop(scope_id, None)
             if not by_scope:
                 kept.pop(source_id, None)
-        compared = GitPolicyFetcher.compared_heads.get(source_id, {})
-        for branch in [b for b in compared if b not in tracked]:
-            del compared[branch]
-            GitPolicyFetcher.history_checked.pop((source_id, branch), None)
+
+    @staticmethod
+    def forget_branch(source_id: str, branch: str) -> None:
+        """Forget what this process keeps of a clone's branch that no scope is on any more."""
+        GitPolicyFetcher.compared_heads.get(source_id, {}).pop(branch, None)
+        GitPolicyFetcher.history_checked.pop((source_id, branch), None)
 
     async def fetch_and_notify_on_changes(
         self,

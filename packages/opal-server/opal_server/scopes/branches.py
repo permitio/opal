@@ -120,6 +120,15 @@ class TrackedBranches:
         entry = self._scopes.get(scope_id)
         return None if entry is None else entry.source_id
 
+    def place_of(self, scope_id: str) -> tuple[str, str] | None:
+        """The source id and branch a scope is on, or None for one that is not known."""
+        entry = self._scopes.get(scope_id)
+        return None if entry is None else (entry.source_id, entry.branch)
+
+    def has(self, source_id: str, branch: str) -> bool:
+        """Whether a scope is on this branch of a clone."""
+        return branch in self._on.get(source_id, {})
+
     def rank(self, scope_id: str) -> int:
         """How many scopes are on the scope's branch, itself included; 0 when it is not known."""
         entry = self._scopes.get(scope_id)
