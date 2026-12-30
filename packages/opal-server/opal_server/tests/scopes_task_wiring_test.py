@@ -7,6 +7,7 @@ subscriber id. Unit-pins them so a refactor can't silently drop one.
 """
 
 import asyncio
+import datetime as dt
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
@@ -19,7 +20,7 @@ from fastapi_websocket_pubsub import EventBroadcaster, PubSubEndpoint, event_bro
 from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
-from opal_server import git_cli
+from opal_server import git_cli, health
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
@@ -541,6 +542,37 @@ async def test_the_remote_check_runs_on_the_leader_when_on(
         else:
             assert _IdleCheck.made == []
             assert service.remote_check is None
+    finally:
+        for task in t._tasks:
+            task.cancel()
+        await asyncio.gather(*t._tasks, return_exceptions=True)
+
+
+class _FailingService(_Recorder):
+    """A service one of whose required clones cannot be fetched."""
+
+    def required_failing(self) -> dict[str, dt.datetime]:
+        return {"a-0": dt.datetime(2026, 1, 1, tzinfo=dt.UTC)}
+
+
+@pytest.mark.usefixtures("_noop_base_start")
+@pytest.mark.parametrize("required", [["https://git.example.com/org/policy.git"], []])
+@pytest.mark.asyncio
+async def test_the_leader_s_heartbeat_says_what_its_service_knows_of_the_required_repositories(
+    required: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a required repository it says nothing of them."""
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", required)
+    monkeypatch.setattr(health, "leader_heartbeat", health.LeaderHeartbeat())
+    t = _task(_FailingService([]))
+
+    await t.start()
+    try:
+        health.leader_heartbeat.beat(1)
+        written = (tmp_path / health.HEARTBEAT_FILE_NAME).read_text()
+        assert ('"policy_updates": "degraded"' in written) == bool(required)
     finally:
         for task in t._tasks:
             task.cancel()

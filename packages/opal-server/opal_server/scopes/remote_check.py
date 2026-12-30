@@ -13,6 +13,7 @@ makes a branch look lost.
 
 import asyncio
 import contextlib
+import datetime as dt
 import enum
 import math
 from collections import Counter
@@ -24,6 +25,7 @@ from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
 from opal_common.monitoring import metrics
+from opal_server import source_trouble
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
     GitCliBusyError,
@@ -115,8 +117,22 @@ class RemoteCheck(Protocol):
         us, which is an answer, and when this server does not get to ask it.
         """
 
+    def required_failing(self) -> Mapping[str, dt.datetime]:
+        """The clones of SCOPES_READY_REQUIRED_REPOS that cannot be brought up to date now.
+
+        One counts from its second failure in a row, whether a list or a fetch failed, and at
+        once while its host does not answer: its own turn may be long in coming then. It no
+        longer counts once the host answers or a fetch worked, unless its next list fails.
+
+        Returns:
+            Their source ids, each with when the first of the failures was.
+        """
+
     def fetched(self, source_id: str) -> None:
-        """Note that a fetch of the source worked: due now if it had lost or missing branches."""
+        """Note that a fetch of the source worked, so its host answers.
+
+        Its next check is due now if it had lost or missing branches, or gave no list.
+        """
 
 
 class CheckedClone(Protocol):
@@ -261,6 +277,8 @@ class _Host:
     # The sources that got no answer since one of its sources last did; while it
     # is silent, those tried since all of them were.
     unanswered: set[str] = field(default_factory=set)
+    # When the first of them got none.
+    unanswered_since: dt.datetime | None = None
 
 
 @dataclass(slots=True, eq=False)
@@ -287,13 +305,15 @@ class _Source:
     awaited: bool = False
     # Why the remote gave no list the last time it was asked; None after a good one.
     failure: _Failure | None = None
-    # Checks in a row that the remote did not answer or refused, and those of
-    # them that it refused, in a row.
+    # Checks in a row that the remote did not answer or refused, those of them
+    # that it refused, in a row, and when the first of them ended.
     failures: int = 0
     refusals: int = 0
+    failed_since: dt.datetime | None = None
     # It got no answer where another source of its host did.
     alone: bool = False
-    # Its host, which was down, answers again, and it was not asked itself since.
+    # Its host, which was down, answers again, or a fetch worked after its checks had
+    # failed; and it was not asked itself since.
     cut_off: bool = False
     # Trouble of this server's own kept its last check from its end.
     own_trouble: bool = False
@@ -415,10 +435,32 @@ class RemoteCheckTask:
         awaited = source_id in self._early if source is None else source.awaited
         return self._running and awaited
 
+    def required_failing(self) -> Mapping[str, dt.datetime]:
+        """See RemoteCheck. By the failed fetches alone for a clone the check does not know."""
+        failing = source_trouble.required_failing()
+        if not self._running:
+            return failing
+        for source in self._sources.values():
+            if not source.required:
+                continue
+            since = _failing_since(source)
+            if since is None:
+                failing.pop(source.source_id, None)
+            else:
+                failing[source.source_id] = since
+        return failing
+
     def fetched(self, source_id: str) -> None:
         """See RemoteCheck."""
         source = self._sources.get(source_id)
-        if source is not None and source.gone:
+        if source is None:
+            return
+        if source.host.silent:
+            self._host_answered(source)
+            self._changed.set()
+        if source.failures:
+            source.cut_off = True
+        if source.gone or source.failures:
             self.hurry(source_id)
 
     # --- which source is checked next ---------------------------------------------
@@ -690,6 +732,7 @@ class RemoteCheckTask:
                 failures=source.failures,
             )
         source.failure, source.failures, source.refusals = None, 0, 0
+        source.failed_since = None
         source.cut_off = source.awaited = False
         self._host_answered(source)
 
@@ -700,6 +743,8 @@ class RemoteCheckTask:
             self._not_asked(source, error)
             return
         source.cut_off = False
+        if source.failed_since is None:
+            source.failed_since = dt.datetime.now(dt.UTC)
         source.failures += 1
         source.refusals = source.refusals + 1 if failure is _Failure.REFUSED else 0
         source.awaited = failure is _Failure.NO_ANSWER
@@ -767,6 +812,8 @@ class RemoteCheckTask:
         host = source.host
         if host.silent or source.alone:
             return
+        if not host.unanswered:
+            host.unanswered_since = dt.datetime.now(dt.UTC)
         host.unanswered.add(source.source_id)
         others = [other for other in host.sources if other is not source and not other.alone]
         if others and len(host.unanswered) == 1:
@@ -784,6 +831,22 @@ class RemoteCheckTask:
                 count=len(host.sources),
                 pace=_RETRY_PACE,
             )
+
+
+def _failing_since(source: _Source) -> dt.datetime | None:
+    """When a source's failures in a row began, once they count (RemoteCheck.required_failing)."""
+    if source.cut_off:
+        return None
+    trouble, host = source_trouble.troubles.get(source.source_id), source.host
+    fetches = 0 if trouble is None else trouble.failures
+    if not host.silent and source.failures + fetches < source_trouble.FAILURES_THAT_COUNT:
+        return None
+    began = (
+        source.failed_since,
+        None if trouble is None else trouble.since,
+        host.unanswered_since if host.silent else None,
+    )
+    return min(since for since in began if since is not None)
 
 
 def _just_asked_for(source: _Source, behind: Mapping[str, str]) -> bool:

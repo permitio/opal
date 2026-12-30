@@ -165,9 +165,10 @@ def _reconnecting(server: OpalServer) -> None:
     server.pubsub.broadcaster = cast("Any", _Broadcaster(is_healthy=True))
 
 
-def _heartbeat(base: Path, at: float) -> Path:
+def _heartbeat(base: Path, at: float, **says: str) -> Path:
     path = base / HEARTBEAT_FILE_NAME
-    path.write_text(json.dumps({"pid": 1, "at": at, "last_attempt_at": None, "last_attempt": None}))
+    beat = {"pid": 1, "at": at, "last_attempt_at": None, "last_attempt": None, **says}
+    path.write_text(json.dumps(beat))
     return path
 
 
@@ -726,6 +727,43 @@ def test_the_subscription_503_comes_before_the_clones(
     assert _get(scopes, "/healthcheck").json()["pubsub"] == "no backbone subscription"
     scopes.health.backbone_subscribed = True
     assert _get(scopes, "/healthcheck").json()["scopes"] == "clones missing"
+
+
+@pytest.mark.usefixtures("no_network")
+def test_readiness_stays_200_and_says_that_policy_updates_are_degraded(
+    scopes: OpalServer, tmp_path: Path, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """For as long as the leader says so: a heartbeat it stopped writing is not believed."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [_REQUIRED])
+    scopes.health.backbone_subscribed = True
+    _landed(tmp_path, _REQUIRED)
+
+    def _answer() -> object:
+        response = _get(scopes, "/healthcheck")
+        assert response.status_code == 200
+        return response.json()
+
+    assert _answer() == {"status": "ok"}, "no heartbeat was written yet"
+    _heartbeat(tmp_path, clock.time(), policy_updates="degraded")
+    assert _answer() == {"status": "ok", "policy_updates": "degraded"}
+    clock.advance(290)
+    assert _answer() == {"status": "ok", "policy_updates": "degraded"}
+    clock.advance(11)
+    assert _answer() == {"status": "ok"}
+    _heartbeat(tmp_path, clock.time())
+    assert _answer() == {"status": "ok"}
+
+
+def test_degraded_policy_updates_change_neither_liveness_nor_startup(
+    scopes: OpalServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [_REQUIRED])
+    _landed(tmp_path, _REQUIRED)
+    _started(scopes)
+    _heartbeat(tmp_path, _started_at(scopes) + 1, policy_updates="degraded")
+    for path in ("/healthz/live", "/healthz/started"):
+        response = _get(scopes, path)
+        assert (response.status_code, response.json()) == (200, {"status": "ok"}), path
 
 
 def test_readiness_is_503_without_the_ws_route(

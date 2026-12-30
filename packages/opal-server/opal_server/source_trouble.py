@@ -14,6 +14,9 @@ import datetime as dt
 import enum
 from dataclasses import dataclass
 
+# A repository counts as failing from this failure in a row on: a single one may be a hiccup.
+FAILURES_THAT_COUNT = 2
+
 
 class TroubleKind(enum.Enum):
     """What it takes for a clone to be fetched again."""
@@ -34,17 +37,19 @@ class SourceTrouble:
     # The first of the failures in a row, and how many there were.
     since: dt.datetime
     failures: int = 1
+    # Whether readiness waits for its repository (SCOPES_READY_REQUIRED_REPOS).
+    required: bool = False
 
 
 # Source id -> its trouble, until a clone or fetch of it works, or the remote check ends it.
 troubles: dict[str, SourceTrouble] = {}
 
 
-def note_failure(source_id: str, kind: TroubleKind) -> None:
+def note_failure(source_id: str, kind: TroubleKind, *, required: bool = False) -> None:
     """Note one more failed clone or fetch of a source."""
     trouble = troubles.get(source_id)
     if trouble is None:
-        troubles[source_id] = SourceTrouble(kind, since=dt.datetime.now(dt.UTC))
+        troubles[source_id] = SourceTrouble(kind, dt.datetime.now(dt.UTC), required=required)
     else:
         trouble.kind = kind
         trouble.failures += 1
@@ -54,6 +59,19 @@ def kind_of(source_id: str) -> TroubleKind | None:
     """What keeps a source from being fetched; None when its last clone or fetch worked."""
     trouble = troubles.get(source_id)
     return None if trouble is None else trouble.kind
+
+
+def required_failing() -> dict[str, dt.datetime]:
+    """The clones of required repositories whose clones or fetches failed twice in a row or more.
+
+    Returns:
+        Their source ids, each with when the first of these failures was.
+    """
+    return {
+        source_id: trouble.since
+        for source_id, trouble in troubles.items()
+        if trouble.required and trouble.failures >= FAILURES_THAT_COUNT
+    }
 
 
 def clear(source_id: str) -> None:

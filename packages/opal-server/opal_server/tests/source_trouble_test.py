@@ -63,6 +63,19 @@ def test_a_trouble_lasts_from_its_first_failure_to_the_next_success() -> None:
     assert source_trouble.kind_of("a") is None
 
 
+def test_a_required_repository_fails_from_its_second_failed_fetch_in_a_row() -> None:
+    """One failure may be a hiccup, and nobody waits for a repository that is not required."""
+    for source_id, required in (("a", True), ("b", False)):
+        source_trouble.note_failure(source_id, TroubleKind.UNREACHABLE, required=required)
+    assert source_trouble.required_failing() == {}
+    for source_id, required in (("a", True), ("b", False)):
+        source_trouble.note_failure(source_id, TroubleKind.NO_ACCESS, required=required)
+    assert source_trouble.required_failing() == {"a": source_trouble.troubles["a"].since}
+
+    source_trouble.clear("a")
+    assert source_trouble.required_failing() == {}
+
+
 @pytest.mark.asyncio
 async def test_a_name_that_could_not_be_looked_up_is_trouble_without_a_backoff(
     tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch

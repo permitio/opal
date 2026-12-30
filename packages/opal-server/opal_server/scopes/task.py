@@ -338,6 +338,8 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             check = RemoteCheckTask(self._service)
             self._service.remote_check = check
             self._tasks.append(asyncio.create_task(check.run()))
+        if opal_server_config.SCOPES_READY_REQUIRED_REPOS:
+            health.leader_heartbeat.follow_updates(self._service.required_failing)
 
     @override
     async def stop(self) -> None:

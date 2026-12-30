@@ -200,6 +200,26 @@ async def test_a_failed_refresh_is_fetched_as_soon_as_its_host_answers(
 
 
 @pytest.mark.asyncio
+async def test_a_required_repository_fails_until_its_host_answers(
+    tmp_path: Path, git_origin: GitOrigin, remote: _Remote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Though no fetch of it is tried again meanwhile, by which it would count otherwise."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [git_origin.url])
+    clock = LoopClock()
+    leader = await _leader(tmp_path, git_scope("s0", git_origin.url, "master"))
+    failing = leader.service.required_failing
+    remote.fails = NO_ANSWER
+    async with leader.checking():
+        await leader.refresh("s0")
+        await until(failing)
+        assert list(failing()) == [_source_id(leader)]
+
+        remote.fails = None
+        clock.advance(30)
+        await until(lambda: not failing())
+
+
+@pytest.mark.asyncio
 async def test_while_the_check_waits_for_a_host_no_failed_fetch_is_tried_again(
     tmp_path: Path, git_origin: GitOrigin, remote: _Remote
 ) -> None:

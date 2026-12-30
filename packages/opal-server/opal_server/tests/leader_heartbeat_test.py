@@ -9,6 +9,7 @@ restart.
 """
 
 import asyncio
+import datetime as dt
 import json
 import os
 import time
@@ -219,6 +220,65 @@ def test_the_fetch_metrics_failing_does_not_stop_the_heartbeat(
     monkeypatch.setattr(health, "emit_repo_fetch_metrics", _broken)
     LeaderHeartbeat().beat(0)
     assert _read(base)["pid"] == os.getpid()
+
+
+_SINCE = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
+
+
+def test_a_beat_says_that_policy_updates_are_degraded_for_as_long_as_they_are(
+    base: Path, logs: list[tuple[str, str]]
+) -> None:
+    """One line is logged as that begins, and one as it ends."""
+    failing: dict[str, dt.datetime] = {}
+    heartbeat = LeaderHeartbeat()
+    heartbeat.follow_updates(lambda: failing)
+    heartbeat.beat(1)
+    assert "policy_updates" not in _read(base)
+
+    for number, source_id in ((2, "a-0"), (4, "b-0")):
+        failing[source_id] = _SINCE
+        heartbeat.beat(number)
+        assert _read(base)["policy_updates"] == "degraded"
+    failing.clear()
+    heartbeat.beat(5)
+    assert "policy_updates" not in _read(base)
+
+    assert [level for level, message in logs if "degraded" in message] == ["warning", "info"]
+
+
+def test_every_third_beat_sends_whether_policy_updates_are_degraded(sink: _Sent) -> None:
+    """Not where no repository is required: a 0 would say that somebody looks."""
+    failing: dict[str, dt.datetime] = {}
+    following = LeaderHeartbeat()
+    following.follow_updates(lambda: failing)
+    for number in range(7):
+        if number == 2:
+            failing["a-0"] = _SINCE
+        following.beat(number)
+        LeaderHeartbeat().beat(number)
+
+    name = "opal_server.scopes.policy_updates_degraded"
+    assert _gauges(sink, name) == [(0, None), (1, None), (1, None)]
+
+
+def test_a_beat_is_written_when_the_policy_updates_cannot_be_looked_at(base: Path) -> None:
+    """Without it liveness restarts the pod. What the last beat found stands."""
+    failing: dict[str, dt.datetime] | None = {"a-0": _SINCE}
+
+    def _look() -> dict[str, dt.datetime]:
+        if failing is None:
+            msg = "a bug in the look"
+            raise RuntimeError(msg)
+        return failing
+
+    heartbeat = LeaderHeartbeat()
+    heartbeat.follow_updates(_look)
+    heartbeat.beat(1)
+    (base / HEARTBEAT_FILE_NAME).unlink()
+    failing = None
+    heartbeat.beat(2)
+
+    assert _read(base)["policy_updates"] == "degraded"
 
 
 @pytest.mark.asyncio

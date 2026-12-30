@@ -7,6 +7,7 @@ it is due. The last tests use real git and a scope's clone.
 
 import asyncio
 import contextlib
+import datetime as dt
 import math
 import shutil
 from collections.abc import AsyncGenerator, Collection, Generator, Mapping
@@ -18,6 +19,7 @@ from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource
 from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_common.tests.loop_clock import LoopClock, loop_turns
+from opal_server import source_trouble
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
     CLONE_ID_MARKER,
@@ -46,6 +48,7 @@ from opal_server.scopes.remote_check import (
     remote_check_interval,
 )
 from opal_server.scopes.source_url import ScopeSourceRefusedError
+from opal_server.source_trouble import TroubleKind
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import RecordedUpdates, fresh_fetcher_state, git_source
 
@@ -795,6 +798,196 @@ async def test_once_a_host_answers_no_answer_is_awaited_from_its_other_sources(
 
         assert len(server.under_way) == 1, "the next list did not begin"
         assert _awaited() == []
+
+
+# --- which required repositories cannot be read -----------------------------------
+
+
+def _requires(monkeypatch: pytest.MonkeyPatch, repo: _Repo) -> None:
+    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [repo.url])
+
+
+@pytest.mark.asyncio
+async def test_a_required_repository_fails_with_its_host_and_no_longer_once_that_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whatever number of repositories the host has, which are tried in turn while it is down.
+
+    By its own failures alone it would count when its turn comes again, after all the others'.
+    """
+    _every(monkeypatch, 300)
+    repos = [_Repo(f"r{i}") for i in range(50)]
+    required = repos[25]
+    _requires(monkeypatch, required)
+    for repo in repos:
+        repo.hangs = True
+    server = _Server(*repos)
+    async with _Kit(server).running() as kit:
+        await kit.advance(10)
+        await kit.advance(_HANGS_FOR)
+        assert len(server.asked) == 2, "the first list did not fail"
+        assert kit.check.required_failing() == {}, "one failure may be a hiccup"
+        first_failed_by = dt.datetime.now(dt.UTC)
+        await kit.advance(_HANGS_FOR)
+        assert required.name not in server.asked
+        assert list(kit.check.required_failing()) == [required.name]
+
+        await kit.advance(30)
+        assert server.under_way == [required.name]
+        await kit.advance(_HANGS_FOR)
+        assert kit.check.required_failing()[required.name] <= first_failed_by
+
+        for repo in repos:
+            repo.hangs = False
+        required.held = asyncio.Event()
+        asked = len(server.asked)
+        await kit.advance(30)
+        assert server.under_way == [required.name], "it is not the first one checked"
+        assert kit.check.required_failing() == {}, "another repository of the host was read"
+        required.held.set()
+        await kit.settled()
+
+    assert sorted(server.asked[asked:]) == sorted(server.repos)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        GitCliTimeoutError("git ran past its timeout"),
+        GitCliError(128, "remote: Repository not found."),
+        UnusableBranchListError(0, "the list breaks off in the middle of a line"),
+    ],
+    ids=["no answer", "refused", "no list"],
+)
+@pytest.mark.asyncio
+async def test_a_required_repository_fails_from_its_second_failed_list_in_a_row(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """While its host answers others. One that readiness does not wait for never counts."""
+    _every(monkeypatch, 100_000)
+    required, healthy, other = _Repo("r0"), _Repo("r1"), _Repo("r2")
+    _requires(monkeypatch, required)
+    required.error = other.error = error
+    server = _Server(required, healthy, other)
+    async with _Kit(server).running() as kit:
+        await kit.hurry("r0")
+        await kit.hurry("r2")
+        assert kit.check.required_failing() == {}
+        await kit.advance(30)
+        assert (len(required.asked_at), len(other.asked_at)) == (2, 2)
+        assert list(kit.check.required_failing()) == ["r0"]
+
+        required.error = None
+        await kit.advance(60)
+        assert kit.check.required_failing() == {}
+
+
+@pytest.mark.asyncio
+async def test_the_only_repository_of_a_host_fails_with_its_first_unanswered_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """There is no other one to tell whether the host is down."""
+    _every(monkeypatch, 3600)
+    repo = _Repo("r0")
+    _requires(monkeypatch, repo)
+    repo.error = GitCliTimeoutError("git ran past its timeout")
+    async with _Kit(_Server(repo)).running() as kit:
+        await kit.hurry("r0")
+
+        assert list(kit.check.required_failing()) == ["r0"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_fetch_and_a_failed_list_are_two_failures_in_a_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It fails since the first of the two."""
+    _every(monkeypatch, 3600)
+    required, healthy = _Repo("r0"), _Repo("r1")
+    _requires(monkeypatch, required)
+    required.error = GitCliTimeoutError("git ran past its timeout")
+    async with _Kit(_Server(required, healthy)).running() as kit:
+        source_trouble.note_failure("r0", TroubleKind.UNREACHABLE, required=True)
+        assert kit.check.required_failing() == {}
+        await kit.hurry("r0")
+        assert kit.check.required_failing() == {"r0": source_trouble.troubles["r0"].since}
+
+        required.error = None
+        await kit.advance(30)
+        assert kit.check.required_failing() == {}
+
+
+@pytest.mark.asyncio
+async def test_fetches_that_fail_although_the_lists_work_count_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Also of a clone the check does not know yet: its record could not be read, say."""
+    _every(monkeypatch, 3600)
+    repo = _Repo("r0")
+    _requires(monkeypatch, repo)
+    async with _Kit(_Server(repo)).running() as kit:
+        await kit.hurry("r0")
+        for name in ("r0", "r1"):
+            for _ in range(2):
+                source_trouble.note_failure(name, TroubleKind.UNREACHABLE, required=True)
+
+        assert kit.lists
+        assert sorted(kit.check.required_failing()) == ["r0", "r1"]
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_that_worked_has_a_source_that_gave_no_list_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a repaired key, say, its next check may be an hour away.
+
+    It counts as failing no more, unless that check fails too.
+    """
+    _every(monkeypatch, 100_000)
+    repo = _Repo("r0")
+    _requires(monkeypatch, repo)
+    repo.error = GitCliError(128, "remote: Repository not found.")
+    async with _Kit(_Server(repo)).running() as kit:
+        await kit.hurry("r0")
+        for wait in (30, 60, 120, 240):
+            await kit.asked_again_after(repo, wait)
+        failing = kit.check.required_failing()
+        assert list(failing) == ["r0"]
+
+        kit.check.fetched("r0")
+        assert kit.check.required_failing() == {}
+        await kit.settled()
+        assert kit.check.required_failing() == failing
+
+        repo.error = None
+        kit.check.fetched("r0")
+        await kit.settled()
+        assert kit.check.required_failing() == {}
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_that_worked_shows_that_a_silent_host_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """All of its sources are checked then, without a wait for the next try."""
+    _every(monkeypatch, 3600)
+    repos = [_Repo(f"r{i}") for i in range(4)]
+    _requires(monkeypatch, repos[3])
+    for repo in repos:
+        repo.error = GitCliTimeoutError("git ran past its timeout")
+    server = _Server(*repos)
+    async with _Kit(server).running() as kit:
+        await kit.hurry("r0")
+        assert list(kit.check.required_failing()) == ["r3"]
+        asked = len(server.asked)
+
+        for repo in repos:
+            repo.error = None
+        kit.check.fetched("r1")
+        assert kit.check.required_failing() == {}
+        await kit.settled()
+
+    assert {"r0", "r2", "r3"} <= set(server.asked[asked:])
 
 
 @pytest.mark.asyncio

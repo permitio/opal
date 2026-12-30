@@ -5267,7 +5267,7 @@ class GitPolicyFetcher(PolicyFetcher):
         """Note that a clone or fetch of this sync was tried and failed (``fetch_failed``)."""
         self._note_trouble(kind)
         self.fetch_failed = True
-        source_trouble.note_failure(self._source_id, kind)
+        source_trouble.note_failure(self._source_id, kind, required=self._is_required_repo())
 
     def _is_required_repo(self) -> bool:
         """Whether readiness waits for this source's repository (SCOPES_READY_REQUIRED_REPOS)."""

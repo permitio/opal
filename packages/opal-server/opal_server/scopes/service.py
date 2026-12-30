@@ -1263,6 +1263,22 @@ class ScopesService:
             and self.remote_check.awaits_answer(source_id)
         )
 
+    def required_failing(self) -> dict[str, dt.datetime]:
+        """The clones of SCOPES_READY_REQUIRED_REPOS that cannot be brought up to date now.
+
+        Those that stored scopes use, as the remote check says (RemoteCheck.required_failing);
+        with it off, those whose fetches failed twice in a row or more.
+
+        Returns:
+            Their source ids, each with when the first of the failures was.
+        """
+        if self.remote_check is None:
+            failing: Mapping[str, dt.datetime] = source_trouble.required_failing()
+        else:
+            failing = self.remote_check.required_failing()
+        used = set(self.branches.source_ids())
+        return {source_id: since for source_id, since in failing.items() if source_id in used}
+
     async def fetch_owed_clones(self) -> None:
         """Fetch the clones on the ``fetches`` list as they come due, until cancelled.
 

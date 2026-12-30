@@ -1442,6 +1442,18 @@ restarts the server. `/healthz/started`, for a startup probe, waits for the
 same clones, and for a heartbeat of the scopes leader; it answers `200`
 from then on (see [health checks](/tutorials/monitoring_opal#health-checks)).
 
+If the server can't fetch a required repository later on, it stays in service
+with the policy that its clone has. `/healthcheck` still answers `200`, and its
+body says that new policy may not arrive:
+
+```json
+{"status": "ok", "policy_updates": "degraded"}
+```
+
+The gauge `opal_server.scopes.policy_updates_degraded` is 1 for as long. When
+this begins and ends is described in
+[Degraded policy updates](/tutorials/monitoring_opal#degraded-policy-updates).
+
 To move probes off scripts that read the clones' `FETCH_HEAD` files, point
 the readiness probe at `/healthcheck` with this setting, the startup probe at
 `/healthz/started` and the liveness probe at `/healthz/live`. They need no

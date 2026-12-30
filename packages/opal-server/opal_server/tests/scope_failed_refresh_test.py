@@ -112,6 +112,41 @@ async def test_a_refresh_that_failed_is_tried_until_it_works_and_tells_every_sco
 
 
 @pytest.mark.asyncio
+async def test_without_the_remote_check_failed_fetches_say_that_a_required_repository_fails(
+    tmp_path: Path, git_origin: GitOrigin, host: GitHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From the second in a row until one works, and only while a stored scope uses the clone."""
+    monkeypatch.setattr(
+        opal_server_config,
+        "SCOPES_READY_REQUIRED_REPOS",
+        [f"{git_origin.url}-other", git_origin.url],
+    )
+    clock = LoopClock()
+    leader = await _leader(tmp_path, git_scope("s0", git_origin.url, "master"))
+    source_id = _source_id(leader)
+    failing = leader.service.required_failing
+    host.fails = NO_ANSWER
+    await leader.refresh("s0")
+    assert failing() == {}
+    async with leader.trying_again():
+        await loop_turns()
+        clock.advance(RETRY_PACE[0])
+        await until(failing)
+        assert failing() == {source_id: source_trouble.troubles[source_id].since}
+        await leader.between_tries()
+
+        host.fails = None
+        clock.advance(RETRY_PACE[-1])
+        await until(lambda: not failing())
+
+    for _ in range(2):
+        source_trouble.note_failure(source_id, TroubleKind.UNREACHABLE, required=True)
+    assert list(failing()) == [source_id]
+    leader.service.forget_scope("s0")
+    assert failing() == {}
+
+
+@pytest.mark.asyncio
 async def test_the_next_request_after_an_outage_of_an_hour_fetches_at_once(
     tmp_path: Path, git_origin: GitOrigin, host: GitHost, monotonic: ManualClock
 ) -> None:

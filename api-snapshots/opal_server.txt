@@ -429,6 +429,7 @@ opal_server.health:HEARTBEAT_FILE_NAME attribute
 opal_server.health:LeaderHeartbeat class ()
 opal_server.health:LeaderHeartbeat.__init__ function ()
 opal_server.health:LeaderHeartbeat.beat function (number)
+opal_server.health:LeaderHeartbeat.follow_updates function (failing)
 opal_server.health:LeaderHeartbeat.note_attempt function (ok)
 opal_server.health:LeaderHeartbeat.run async function ()
 opal_server.health:WorkerHealth class ()
@@ -774,12 +775,14 @@ opal_server.scopes.remote_check:RemoteCheck.awaits_answer function (source_id)
 opal_server.scopes.remote_check:RemoteCheck.check_now async function (source_id)
 opal_server.scopes.remote_check:RemoteCheck.fetched function (source_id)
 opal_server.scopes.remote_check:RemoteCheck.hurry function (source_id, *, noted_elsewhere=...)
+opal_server.scopes.remote_check:RemoteCheck.required_failing function ()
 opal_server.scopes.remote_check:RemoteCheckTask class ()
 opal_server.scopes.remote_check:RemoteCheckTask.__init__ function (stored, readers=...)
 opal_server.scopes.remote_check:RemoteCheckTask.awaits_answer function (source_id)
 opal_server.scopes.remote_check:RemoteCheckTask.check_now async function (source_id)
 opal_server.scopes.remote_check:RemoteCheckTask.fetched function (source_id)
 opal_server.scopes.remote_check:RemoteCheckTask.hurry function (source_id, *, noted_elsewhere=...)
+opal_server.scopes.remote_check:RemoteCheckTask.required_failing function ()
 opal_server.scopes.remote_check:RemoteCheckTask.run async function ()
 opal_server.scopes.remote_check:RemoteList class ()
 opal_server.scopes.remote_check:RemoteList.__init__ function (source_id, lost, present, missing)
@@ -852,6 +855,7 @@ opal_server.scopes.service:ScopesService.note_answer function (source_id, clone,
 opal_server.scopes.service:ScopesService.open_clone async function (source_id)
 opal_server.scopes.service:ScopesService.owed attribute
 opal_server.scopes.service:ScopesService.remote_check attribute
+opal_server.scopes.service:ScopesService.required_failing function ()
 opal_server.scopes.service:ScopesService.source_ids function ()
 opal_server.scopes.service:ScopesService.still_named async function (source_id, branches)
 opal_server.scopes.service:ScopesService.stop async function ()
@@ -969,17 +973,20 @@ opal_server.shared_builds:SharedBuilds class ()
 opal_server.shared_builds:SharedBuilds.__init__ function (what)
 opal_server.shared_builds:SharedBuilds.run async function (key, build)
 opal_server.source_trouble module
+opal_server.source_trouble:FAILURES_THAT_COUNT attribute
 opal_server.source_trouble:SourceTrouble class ()
-opal_server.source_trouble:SourceTrouble.__init__ function (kind, since, failures=...)
+opal_server.source_trouble:SourceTrouble.__init__ function (kind, since, failures=..., required=...)
 opal_server.source_trouble:SourceTrouble.failures attribute
 opal_server.source_trouble:SourceTrouble.kind attribute
+opal_server.source_trouble:SourceTrouble.required attribute
 opal_server.source_trouble:SourceTrouble.since attribute
 opal_server.source_trouble:TroubleKind class (enum.Enum)
 opal_server.source_trouble:TroubleKind.NO_ACCESS attribute
 opal_server.source_trouble:TroubleKind.UNREACHABLE attribute
 opal_server.source_trouble:clear function (source_id)
 opal_server.source_trouble:kind_of function (source_id)
-opal_server.source_trouble:note_failure function (source_id, kind)
+opal_server.source_trouble:note_failure function (source_id, kind, *, required=...)
+opal_server.source_trouble:required_failing function ()
 opal_server.source_trouble:troubles attribute
 opal_server.startup_checks module
 opal_server.startup_checks:WEBHOOK_SECRET_MIN_CHARS attribute
