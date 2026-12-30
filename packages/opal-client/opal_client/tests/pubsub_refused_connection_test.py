@@ -6,9 +6,11 @@ instead of answering it, or one that falls behind with 1013. The pub/sub library
 random time of up to a second, twice as long after each refusal that follows, 30 seconds at most.
 A connection that lasted a minute starts that again, and one that lasted and was closed with
 another code (as the server's resync after a backbone gap does, with 1012) has the client connect
-again at once. The attempts that failed while the server was away no longer count once it accepted
-the client's topics, unless it then refuses the client. Each close is one WARNING with its code
-and reason. A stop ends the wait.
+again at once. One of 5 seconds or more that the server closed in order starts the waits again
+too, so a client whose servers are replaced one after the other is back within a second each time.
+The attempts that failed while the server was away no longer count once it accepted the client's
+topics, unless it then refuses the client. Each close is one WARNING with its code and reason. A
+stop ends the wait.
 """
 
 import asyncio
@@ -33,6 +35,8 @@ AN_HOUR = 3600
 REASON = "token expired"
 #: How the library's line for the wait after a connection starts.
 AGAIN = "Connecting to "
+#: How its line for a connection whose topics the server accepted starts.
+SERVED = "Connected to "
 
 
 class ClosingServer:
@@ -118,6 +122,13 @@ def _waits(caplog: pytest.LogCaptureFixture) -> list[float]:
 async def _waited_times(caplog: pytest.LogCaptureFixture, count: int) -> None:
     async with asyncio.timeout(STUCK):
         while len(_lines(caplog, AGAIN)) < count:  # noqa: ASYNC110  # a captured log sets no event
+            await asyncio.sleep(0.01)
+
+
+async def _served_times(caplog: pytest.LogCaptureFixture, count: int) -> None:
+    """Wait until the client has had its topics accepted on ``count`` connections."""
+    async with asyncio.timeout(STUCK):
+        while len(_lines(caplog, SERVED)) < count:  # noqa: ASYNC110  # as above
             await asyncio.sleep(0.01)
 
 
@@ -235,6 +246,40 @@ async def test_a_close_soon_after_an_outage(
             await _waited_times(library_logs, ended)
             clock.advance(wait)
         await _connected_times(server, 2)
+
+    assert _waits(library_logs)[: len(waits)] == waits
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("served_for", "waits"),
+    [
+        pytest.param(6, [1, 1, 1], id="served"),
+        pytest.param(0, [1, 2, 4], id="closed-at-once"),
+    ],
+)
+async def test_servers_that_are_replaced_one_after_the_other(
+    monkeypatch: pytest.MonkeyPatch,
+    library_logs: pytest.LogCaptureFixture,
+    served_for: int,
+    waits: list[int],
+) -> None:
+    """Each server takes the client's topics, serves it for some seconds, then stops."""
+    _draw(monkeypatch)
+    server = ClosingServer((1001, ""), (1012, ""), (1000, ""))
+    server.may_close.clear()
+    clock = LoopClock()
+
+    async with _connected_to(server):
+        for ended, wait in enumerate(waits, start=1):
+            await _served_times(library_logs, ended)
+            clock.advance(served_for)
+            # Lets only the connection that waits now close: the next one waits again.
+            server.may_close.set()
+            server.may_close.clear()
+            await _waited_times(library_logs, ended)
+            clock.advance(wait)
+        await _connected_times(server, len(waits) + 1)
 
     assert _waits(library_logs)[: len(waits)] == waits
 
