@@ -250,11 +250,11 @@ differences between commits from then on, also when it connected again.
   again with other files.
 - The times are in one Redis hash, `permit.io/ScopeFilterChanges`, by scope id. A
   `PUT` that can't store the time fails, and changes nothing. When a policy
-  request can't read it, the client gets the difference as before 0.10.2, and
-  the server logs one WARNING until it can read the times again. When Redis is
-  emptied, the times are gone with the scopes: a client that was away during the
-  change then gets a difference as well. A Redis user limited by an ACL needs
-  this key, and the commands `HGET`, `HSCAN`, `HSET`, `HDEL` and `EVAL`.
+  request can't read it, the client gets the whole policy, and the server logs
+  one WARNING until it can read the times again. When Redis is emptied, the times
+  are gone with the scopes: a client that was away during the change then gets a
+  difference. A Redis user limited by an ACL needs this key, and the commands
+  `HGET`, `HSCAN`, `HSET`, `HDEL` and `EVAL`.
 - A server of an earlier release stores no time and always sends the difference.
   So change these settings once every server runs 0.10.2. To make up for a change
   made earlier, delete the scope and create it again.

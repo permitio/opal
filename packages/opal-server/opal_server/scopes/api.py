@@ -1344,8 +1344,8 @@ async def _diff_base(
     if not is_from_before(await run_sync(fetcher.commit_time, base_hash), filters_changed_at):
         return base_hash
     logger.info(
-        "Scope {scope_id}: the filters of its source changed, and base_hash is not a commit "
-        "dated more than a day after that; serving the full policy bundle",
+        "Scope {scope_id}: the filters of its source may have changed since the client got the "
+        "policy of base_hash; serving the full policy bundle",
         scope_id=scope_id,
     )
     return None

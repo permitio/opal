@@ -38,11 +38,12 @@ new setting is off by default.
   `permit.io/ScopeFilterChanges`, `permit.io/ScopeMoves` and `permit.io/ScopeTokenCutoffs`. The
   user needs them, and the commands `HGET`, `HSCAN`, `HSET`, `HDEL` and `EVAL`. Change the ACL
   before the first server of 0.10.2 starts. Without these rights, a `PUT /scopes` that creates or
-  moves a scope or changes its filters, and a `DELETE`, fail and change nothing. Token cutoffs are
-  not applied either: each worker logs one WARNING, and the counter
-  `opal_server.scopes.token_cutoff_read_errors` goes up. With `OPAL_SCOPES_KEEP_LAST_POLICY=redis`
-  the user also needs the keys `permit.io/PolicyCopy:*`, `permit.io/PolicyCopies` and
-  `permit.io/PolicyCopiesWanted`, and the commands `EXISTS`, `EXPIRE`, `GETRANGE` and `HINCRBY`.
+  moves a scope or changes its filters, and a `DELETE`, fail and change nothing, and each policy
+  request gets the whole policy instead of a difference. Token cutoffs are not applied either: each
+  worker logs one WARNING, and the counter `opal_server.scopes.token_cutoff_read_errors` goes up.
+  With `OPAL_SCOPES_KEEP_LAST_POLICY=redis` the user also needs the keys `permit.io/PolicyCopy:*`,
+  `permit.io/PolicyCopies` and `permit.io/PolicyCopiesWanted`, and the commands `EXISTS`,
+  `EXPIRE`, `GETRANGE` and `HINCRBY`.
 - **`OPAL_ENABLE_DATADOG_APM=true` together with `DD_TRACE_ENABLED=false`.** OPAL sent traces with
   these two until now, and no longer does. Unset `DD_TRACE_ENABLED` to keep them.
 - **opal-client with `OPAL_POLICY_UPDATER_ENABLED=false` and a readiness probe on `/ready`.** The

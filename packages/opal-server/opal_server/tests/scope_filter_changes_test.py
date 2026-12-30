@@ -504,12 +504,13 @@ async def test_a_leader_that_told_the_clients_nothing_yet_stores_no_time(
 
 
 @pytest.mark.asyncio
-async def test_a_request_is_served_as_before_while_the_times_cannot_be_read(
+async def test_the_whole_policy_is_served_while_the_times_cannot_be_read(
     bed: _Bed, origin: GitOrigin
 ) -> None:
     """One WARNING for the outage, however many ask, and one line when it is over.
 
-    Fails when a failed read fails the request, or logs at each one.
+    Fails when a failed read fails the request, logs at each one, or counts as no change: the client
+    was told of the change once, and gets a difference with nothing in it.
     """
     head = await _client_at_the_head(bed, origin)
     await bed.put(_scope(origin.url, directories=["b"]))
@@ -521,8 +522,10 @@ async def test_a_request_is_served_as_before_while_the_times_cannot_be_read(
         bed.redis.hash_error = None
         after = await bed.policy(head)
 
-    assert [(r.status_code, r.json()["old_hash"]) for r in during] == [(200, head)] * 3
-    assert after.json()["old_hash"] is None
+    for response in (*during, after):
+        assert response.status_code == 200, response.text
+        assert response.json()["old_hash"] is None
+        assert response.json()["manifest"] == ["b/two.rego"]
     about = "from Redis when the sources of scopes last changed"
     [warned] = starting_with(logs.emitted, f"Could not read {about}")
     assert warned["level"].name == "WARNING"

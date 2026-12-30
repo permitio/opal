@@ -197,8 +197,9 @@ class SourceChanges:
             moved_to: The ``move_field`` of the scope and the place its record names.
 
         Returns:
-            The times. None for both when Redis does not answer, which is logged once until it
-            does: the request is then answered as one of a scope whose source never changed.
+            The times. While Redis does not answer, which is logged once until it does, the filters
+            count as changed now: they may have, and the whole policy is never a wrong one. No move
+            is known then. The clients of a scope that did move are told once its branch is fetched.
         """
         try:
             filters_at, moved_at = await self._redis_db.hash_fields(
@@ -209,13 +210,13 @@ class SourceChanges:
                 self._failing = True
                 logger.warning(
                     "Could not read from Redis when the sources of scopes last changed: {error}. "
-                    "Until this worker can, a client that asks for its policy after a change of "
-                    "the filters may get only the difference between two commits, without the "
-                    "files the change lets in or leaves out, and one of a scope that was just "
-                    "moved the branch as this server last fetched it. It logs when it can again",
+                    "Until this worker can, each client that asks for its policy gets the whole "
+                    "of it, not the difference between two commits, and one of a scope that was "
+                    "just moved gets the branch as this server last fetched it. It logs when it "
+                    "can again",
                     error=describe_error(error),
                 )
-            return LastChanges()
+            return LastChanges(filters_at=int(time.time()))
         if self._failing:
             self._failing = False
             logger.info("Read from Redis again when the sources of scopes last changed")
