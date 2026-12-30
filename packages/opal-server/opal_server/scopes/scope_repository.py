@@ -504,8 +504,7 @@ class ScopeRepository:
         if await self._redis_db.get(key) != b"":
             return False
         # An empty value is no scope to any reader, and must not keep one out.
-        await self.put(scope)
-        return True
+        return await self.put_over(scope, b"")
 
     async def put_over(self, scope: Scope, record: bytes) -> bool:
         """Store ``scope`` as ``put`` does, but only over the record ``read_record`` read.

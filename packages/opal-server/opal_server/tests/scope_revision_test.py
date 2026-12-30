@@ -417,6 +417,21 @@ def test_a_new_scope_without_a_revision_keeps_the_one_stored_meanwhile(server: _
     assert server.purged() == [_source_id(_OLD_URL)]
 
 
+def test_an_empty_record_is_replaced_only_while_it_is_empty(server: _Server) -> None:
+    """No scope is readable there, and another server stores one before this PUT does.
+
+    Mutation: a plain SET over the empty record drops the number, and an older PUT is stored later.
+    """
+    server.redis.values["permit.io/Scope:a"] = b""
+    server.redis.before_write = [lambda: None, lambda: server.write(_scope(10, _OLD_URL))]
+
+    assert server.put(_scope(None, _NEW_URL)).status_code == 201
+
+    assert server.redis.before_write == []
+    assert server.stored() == _scope(10, _NEW_URL)
+    assert server.purged() == [_source_id(_OLD_URL)]
+
+
 def test_a_scope_deleted_meanwhile_is_stored_as_a_new_one(server: _Server) -> None:
     """The source it had is purged all the same: this PUT may be what replaced it."""
     server.write(_scope(10, _OLD_URL))
