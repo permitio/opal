@@ -17,6 +17,7 @@ from opal_common.schemas.policy import PolicyUpdateMessage
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.scopes.owed import OwedScopes
+from opal_server.scopes.refused import RefusedScopes
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 
 # --- authenticators -----------------------------------------------------------
@@ -89,7 +90,9 @@ class NothingOwed:
     """The part of a ScopesService that serves what is owed, for a stand-in that owes nothing."""
 
     owed = OwedScopes()
+    refused = RefusedScopes()
     remote_check: object | None = None
+    copies: object | None = None
 
     async def tell_owed_scopes(self) -> None:
         pass

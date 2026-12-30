@@ -58,6 +58,7 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.last_policy import note_start_from_disk
 from opal_server.scopes.loader import load_scopes
 from opal_server.scopes.missing_scope import MissingScopeMode, missing_scope_mode
+from opal_server.scopes.policy_copies import PolicyCopies
 from opal_server.scopes.purge import subscribe_worker_purge_handler
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
@@ -608,6 +609,7 @@ class OpalServer:
                     scopes_service,
                     token_cutoffs=self._token_cutoffs,
                     source_changes=source_changes,
+                    policy_copies=PolicyCopies.if_on(self._scopes, scopes_service),
                 ),
                 tags=["Scopes"],
                 prefix="/scopes",

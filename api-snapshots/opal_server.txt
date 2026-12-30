@@ -603,10 +603,11 @@ opal_server.redis_utils:RedisDB.set async function (key, value)
 opal_server.redis_utils:RedisDB.set_hash_field async function (key, field, value)
 opal_server.redis_utils:RedisDB.set_if_absent async function (key, value)
 opal_server.redis_utils:RedisDB.set_text async function (key, value)
+opal_server.redis_utils:RedisDB.starts_of async function (keys, length)
 opal_server.redis_utils:Replacement attribute
 opal_server.scopes module
 opal_server.scopes.api module
-opal_server.scopes.api:init_scope_router function (scopes, authenticator, pubsub_endpoint, scopes_service, *, token_cutoffs=..., source_changes=...)
+opal_server.scopes.api:init_scope_router function (scopes, authenticator, pubsub_endpoint, scopes_service, *, token_cutoffs=..., source_changes=..., policy_copies=...)
 opal_server.scopes.api:verify_branch_or_throw function (scope_in)
 opal_server.scopes.api:verify_private_key function (private_key, key_format)
 opal_server.scopes.api:verify_private_key_or_throw function (scope_in)
@@ -722,11 +723,16 @@ opal_server.scopes.owed_fetches:WantedCommit.commit attribute required
 opal_server.scopes.owed_fetches:WantedCommit.head attribute required
 opal_server.scopes.policy_copies module
 opal_server.scopes.policy_copies:PolicyCopies class ()
-opal_server.scopes.policy_copies:PolicyCopies.__init__ function (base_dir, scopes, branches)
+opal_server.scopes.policy_copies:PolicyCopies.__init__ function (base_dir, scopes, branches, refused)
 opal_server.scopes.policy_copies:PolicyCopies.ask_for_unfetched async function (since, tracked)
+opal_server.scopes.policy_copies:PolicyCopies.if_on classmethod function (scopes, service)
 opal_server.scopes.policy_copies:PolicyCopies.on_list async function (seen)
-opal_server.scopes.policy_copies:PolicyCopies.read async function (fetcher)
+opal_server.scopes.policy_copies:PolicyCopies.read async function (source_id, branch, filters)
 opal_server.scopes.policy_copies:PolicyCopies.run async function (check)
+opal_server.scopes.policy_copies:ReadCopy class (typing.NamedTuple)
+opal_server.scopes.policy_copies:ReadCopy.bundle attribute
+opal_server.scopes.policy_copies:ReadCopy.mark attribute
+opal_server.scopes.policy_copies:ReadCopy.outcome attribute required
 opal_server.scopes.policy_copies:copy_key function (source_id, branch, filters)
 opal_server.scopes.purge module
 opal_server.scopes.purge:LeaderScopePurger class ()
@@ -794,6 +800,9 @@ opal_server.scopes.refused:RefusedScopes.__len__ function ()
 opal_server.scopes.refused:RefusedScopes.drop function (source_id, branch)
 opal_server.scopes.refused:RefusedScopes.fetched function (source_id, asked)
 opal_server.scopes.refused:RefusedScopes.forget function (scope_id)
+opal_server.scopes.refused:RefusedScopes.look_at function (source_id, branch)
+opal_server.scopes.refused:RefusedScopes.look_for_copies_of function ()
+opal_server.scopes.refused:RefusedScopes.named_but_not_in function (source_id, branch, known)
 opal_server.scopes.refused:RefusedScopes.named_on function (source_id, branch)
 opal_server.scopes.refused:RefusedScopes.needs function (source_id, branch)
 opal_server.scopes.refused:RefusedScopes.next_branch async function ()
@@ -801,6 +810,8 @@ opal_server.scopes.refused:RefusedScopes.note function (note)
 opal_server.scopes.refused:RefusedScopes.scope_ids function ()
 opal_server.scopes.refused:RefusedScopes.take function (source_id, branch, *, met, on_branch)
 opal_server.scopes.refused:RefusedScopes.told function (scope_id, at)
+opal_server.scopes.refused:RefusedScopes.told_of_copy function (scope_id, at, copy)
+opal_server.scopes.refused:RefusedScopes.wait_for_copy function (source_id, branch, scope_ids, *, copy=...)
 opal_server.scopes.refused:RefusedScopes.waits_since function (source_id, branch)
 opal_server.scopes.refused:RefusedScopesNote class (pydantic.BaseModel)
 opal_server.scopes.refused:RefusedScopesNote.ahead attribute
@@ -906,6 +917,7 @@ opal_server.scopes.service:ScopesService.branches attribute
 opal_server.scopes.service:ScopesService.branches_of function (source_id)
 opal_server.scopes.service:ScopesService.catch_up async function (*, source_id, branch, commit, scope_id)
 opal_server.scopes.service:ScopesService.clone_for_start async function (to_clone, stored)
+opal_server.scopes.service:ScopesService.copies attribute
 opal_server.scopes.service:ScopesService.delete_scope async function (scope_id)
 opal_server.scopes.service:ScopesService.fetch_owed_clones async function ()
 opal_server.scopes.service:ScopesService.fetches attribute

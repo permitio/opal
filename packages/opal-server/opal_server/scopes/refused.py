@@ -7,7 +7,8 @@ have been told of the same commit before.
 So a worker that refuses a scope its policy for a reason a fetch can heal says so to the leader of
 its own server (``RefusalNotes``), on a topic of the servers' own. The leader keeps those scopes
 (``RefusedScopes``) and has the clients of each told to fetch the whole policy as soon as it can
-be served (ScopesService.tell_refused_scopes).
+be served (ScopesService.tell_refused_scopes): from its clone, or, for a branch that the
+repository lost, from the copy that another server stored in Redis (policy_copies).
 
 Only the leader of the server that refused does: the client may ask that server again, and be
 refused again for as long as another one tells it. An older server is not on the topic. A leader
@@ -45,15 +46,19 @@ MOST_NAMED = 100
 # How many of a worker's notes may be on their way at once. Past it they are collected on.
 _MOST_PUBLISHES = 100
 
+# For how long after a scope was refused the leader looks for a copy that another server stores.
+_COPY_LOOKED_FOR_SECONDS = 3600.0
+
 # A clone's source id and one of its branches.
 type _Place = tuple[str, str]
 
 
 async def can_be_served(clone: Path, branch: str, *, fetched_since: float | None = None) -> bool:
-    """Whether this server can serve the scopes on a branch of a clone their policy now.
+    """Whether this server's clone can serve the scopes on one of its branches their policy now.
 
     The one place that says so: the policy route asks it before it refuses a scope, and the leader
-    before it has the clients of a refused one told to ask again.
+    before it has the clients of a refused one told to ask again. When it says no, both look for a
+    copy of the policy (PolicyCopies.read). Scopes on one branch can have different ones.
 
     Args:
         clone: The clone's directory.
@@ -245,6 +250,8 @@ class RefusedScopes:
         self._places: dict[str, _Place] = {}
         # When a scope's clients were last told to fetch the whole policy (epoch seconds).
         self._told_at: dict[str, float] = {}
+        # The copy that a scope's clients were last told of (ReadCopy.mark).
+        self._told_copy: dict[str, bytes] = {}
         # The branches to look at, a dict as an ordered set.
         self._due: dict[_Place, None] = {}
         self._changed = asyncio.Event()
@@ -287,6 +294,11 @@ class RefusedScopes:
             for place in self._refused
             if place[0] == source_id and place[1].startswith(starts)
         )
+
+    def look_at(self, source_id: str, branch: str) -> None:
+        """Have a branch looked at because of a copy, if a scope on it was refused."""
+        if (source_id, branch) in self._refused:
+            self._look_at([(source_id, branch)])
 
     async def next_branch(self) -> tuple[str, str]:
         """Wait for a branch to look at; its clone's source id and its name."""
@@ -336,6 +348,52 @@ class RefusedScopes:
                 self._refused[place][scope_id] = refusal._replace(since=refusal.last_since)
         return list(served)
 
+    def look_for_copies_of(self) -> list[tuple[str, str]]:
+        """The branches to look for copies of: those a scope was refused within the last hour."""
+        since = time.time() - _COPY_LOOKED_FOR_SECONDS
+        return [
+            place
+            for place, refusals in self._refused.items()
+            if any(refusal.refused_at > since for refusal in refusals.values())
+        ]
+
+    def wait_for_copy(
+        self, source_id: str, branch: str, scope_ids: Iterable[str], *, copy: bytes | None = None
+    ) -> list[str]:
+        """The scopes whose clients are to be told of a copy of their policy.
+
+        Args:
+            source_id: The clone's.
+            branch: The branch.
+            scope_ids: The scopes on it whose policy the copy is of.
+            copy: The copy's mark. A scope that was told of it once is left out: its clients asked
+                since, and were refused again, as they would be after another notice.
+        """
+        refusals = self._refused.get((source_id, branch), {})
+        of_every_scope = refusals.get(None)
+        return [
+            scope_id
+            for scope_id in scope_ids
+            if (copy is None or self._told_copy.get(scope_id) != copy)
+            and (
+                scope_id in refusals
+                or (
+                    of_every_scope is not None
+                    and not self._told_since(scope_id, of_every_scope.refused_at)
+                )
+            )
+        ]
+
+    def told_of_copy(self, scope_id: str, at: float, copy: bytes) -> None:
+        """Note that a scope's clients were told of a copy (its mark), as ``told`` does."""
+        self._told_copy[scope_id] = copy
+        self.told(scope_id, at)
+
+    def named_but_not_in(self, source_id: str, branch: str, known: Container[str]) -> list[str]:
+        """The scopes named on a branch that are not among those ``known`` to be on it."""
+        refusals = self._refused.get((source_id, branch), {})
+        return [s for s in refusals if s is not None and s not in known]
+
     def waits_since(self, source_id: str, branch: str) -> float | None:
         """Since when a fetch must have started for all that is left on a branch; None for none."""
         refusals = self._refused.get((source_id, branch), {})
@@ -363,8 +421,9 @@ class RefusedScopes:
             self._remove(place, scope_id)
 
     def forget(self, scope_id: str) -> None:
-        """Forget a scope that is no longer stored."""
+        """Forget a scope that is no longer stored, or not on the branch it was refused."""
         self._told_at.pop(scope_id, None)
+        self._told_copy.pop(scope_id, None)
         self._take_off(scope_id)
 
     def scope_ids(self) -> set[str]:

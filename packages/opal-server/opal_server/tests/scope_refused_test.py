@@ -55,6 +55,7 @@ from opal_server.tests.scope_filter_changes_test import _Bed
 from opal_server.tests.scope_leader import GitHost, Leader, _running
 from opal_server.tests.scope_move_test import _HeldFetches
 from opal_server.tests.scope_policy_clone_wait_test import until
+from opal_server.tests.token_cutoff_fakes import ManualTime
 
 # The settings and caches of a test, and its event loop's clock, of other modules.
 _state = filter_changes._state
@@ -294,6 +295,47 @@ async def test_a_fetch_has_the_branches_looked_at_that_it_brought() -> None:
 
     looked_at = [await refused.next_branch() for _ in range(3)]
     assert looked_at == [*places[:2], ("clone", "last")]
+
+
+@pytest.mark.parametrize(("seconds", "is_looked_for"), [(3599, True), (3600, False)])
+def test_a_copy_is_looked_for_within_the_hour_after_a_refusal(
+    monkeypatch: pytest.MonkeyPatch, seconds: int, *, is_looked_for: bool
+) -> None:
+    """A branch that no server has stays on the list, and would be looked for in Redis for ever."""
+    clock = ManualTime()
+    monkeypatch.setattr(refused_module, "time", clock)
+    refused = RefusedScopes()
+    refused.note(_refusal("s", clock.now))
+
+    clock.now += seconds
+
+    assert refused.look_for_copies_of() == ([_PLACE] if is_looked_for else [])
+    assert len(refused) == 1
+
+
+def test_a_scope_is_told_of_a_copy_once_and_of_the_next_one_again() -> None:
+    """Its clients were refused again after the notice, as they would be after another one."""
+    refused = RefusedScopes()
+    refused.note(_refusal("s", 10.0))
+    refused.note(_refusal("t", 10.0))
+    assert refused.wait_for_copy(*_PLACE, ("s", "t", "not-refused"), copy=b"1") == ["s", "t"]
+
+    refused.told_of_copy("s", 11.0, b"1")
+    assert refused.wait_for_copy(*_PLACE, ("s", "t"), copy=b"1") == ["t"]
+    refused.note(_refusal("s", 12.0))
+
+    assert refused.wait_for_copy(*_PLACE, ("s", "t")) == ["s", "t"]
+    assert refused.wait_for_copy(*_PLACE, ("s", "t"), copy=b"1") == ["t"]
+    assert refused.wait_for_copy(*_PLACE, ("s", "t"), copy=b"2") == ["s", "t"]
+
+
+def test_after_a_note_without_names_every_scope_waits_for_a_copy_but_those_told_since() -> None:
+    refused = RefusedScopes()
+    refused.note(_refusal(None, 10.0))
+    refused.told_of_copy("told", 11.0, b"1")
+
+    assert refused.wait_for_copy(*_PLACE, ("told", "s"), copy=b"2") == ["s"]
+    assert refused.named_but_not_in(*_PLACE, ()) == []
 
 
 # --- the leader ------------------------------------------------------------------

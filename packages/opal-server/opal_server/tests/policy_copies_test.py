@@ -4,6 +4,7 @@ With real git, and lists of the remote's branches made by hand. The scripts run 
 """
 
 import asyncio
+import base64
 import gzip
 import json
 import secrets
@@ -971,3 +972,31 @@ async def test_a_copy_is_stored_only_over_the_one_that_was_read(db: RedisDB) -> 
 
     assert await db.expire(key, 1000)
     assert 100 < await db.redis_connection.ttl(key) <= 1000
+
+
+@pytest.mark.asyncio
+async def test_two_copies_of_one_policy_differ_in_their_marks(
+    db: RedisDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also with the longest id that a key can have, which comes before what differs.
+
+    Mutation: with a shorter mark, a scope is not told of a copy that was stored again after Redis
+    dropped the one it was told of.
+    """
+    material = base64.b64encode(bytes(range(32))).decode()
+    monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_KEY", f"{'k' * 64}:{material}")
+    monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_OLD_KEYS", [])
+    keys = RecordKeys.from_settings()
+    key = policy_copies._COPY_PREFIX + "a"
+    stored = b""
+    marks: list[bytes] = []
+    for _ in range(2):
+        sealed = keys.seal("a", b"content" * 100, kind=policy_copies._COPY).encode()
+        await db.run_script(policy_copies._COPY_SCRIPT, key, stored, sealed, 100)
+        marks += await db.starts_of([key], policy_copies._MARK_BYTES)
+        stored = sealed
+
+    assert marks[0] != marks[1]
+    assert marks[1] == stored[: policy_copies._MARK_BYTES]
+    assert await db.starts_of([key + "-none", key], 3) == [b"", stored[:3]]
+    assert await db.starts_of([], 3) == []

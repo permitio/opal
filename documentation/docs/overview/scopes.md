@@ -1585,6 +1585,29 @@ When Redis fails or is slow, no copy is made and the server goes on without: no
 start waits more than 10 seconds for the list. A full Redis can refuse to store a
 copy: one WARNING says what Redis answered, and it is tried again at each check.
 
+How a copy is served, by a server whose clone lacks the branch:
+
+- `GET /scopes/<scope_id>/policy` answers with it at once, with the whole policy,
+  if the client holds no policy yet or the commit of the copy. The server still
+  asks for a fetch of the branch, which may be back. A branch that the clone has
+  always comes before its copy.
+- A client that holds another commit gets a 503 with `Retry-After`, and keeps the
+  policy it has: its commit may be a newer one than the copy's.
+- When there is no copy, or Redis doesn't give it within
+  [`OPAL_SCOPES_STORE_READ_TIMEOUT`](/getting-started/configuration#opal_scopes_store_read_timeout),
+  the answer is the 503 or 409 that it is without copies.
+- The clients of a scope that was refused its policy may not ask again by
+  themselves. For an hour after the last refusal the server looks every 10
+  seconds whether there is a copy by now, and then tells the clients of that
+  scope to fetch it, once for each copy that was stored.
+- When the repository has the branch again, the next fetch brings it, and all of
+  the branch's scopes are told of its commit.
+- A scope that isn't stored gets the default scope's policy, and never from a
+  copy.
+
+The counter `opal_server.scopes.policy_from_copy` says how often a copy was
+served, and why not.
+
 Before you set it:
 
 - **Look for branches that are lost already.** To change the setting you restart
@@ -1610,8 +1633,8 @@ Before you set it:
   So use `volatile-lru` or `volatile-ttl` for a Redis that OPAL shares with
   others, and one of these or `noeviction` for a Redis of OPAL's own.
 - **A Redis user limited by an ACL** needs the keys `permit.io/PolicyCop*` and the
-  commands `GET`, `SET`, `DEL`, `EXISTS`, `EXPIRE`, `HGET`, `HSET`, `HDEL`,
-  `HINCRBY`, `HSCAN` and `EVAL` for them.
+  commands `GET`, `GETRANGE`, `SET`, `DEL`, `EXISTS`, `EXPIRE`, `HGET`, `HSET`,
+  `HDEL`, `HINCRBY`, `HSCAN` and `EVAL` for them.
 
 While a branch is lost, don't change the git credentials of its scopes. A scope
 with other credentials gets another clone, which can't have the branch, and no

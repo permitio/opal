@@ -20,7 +20,7 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes import policy_copies, wanted_copies
-from opal_server.scopes.policy_copies import PolicyCopies
+from opal_server.scopes.policy_copies import PolicyCopies, ReadCopy
 from opal_server.scopes.record_encryption import ScopeRecordError
 from opal_server.scopes.remote_check import RemoteCheck, RemoteCheckTask, RemoteList
 from opal_server.scopes.scope_repository import ScopeRepository
@@ -58,6 +58,8 @@ class CopiesRedis(FakeRedis):
         self.fails: Callable[[str], bool] = lambda _command: False
         #: Whether its memory is full: it refuses what takes more, and does all else.
         self.is_full = False
+        #: The key of each value that was read whole.
+        self.gets: list[str] = []
 
     def end_keys(self) -> None:
         """Drop the keys whose end has come, and the hashes that have no field left."""
@@ -91,9 +93,15 @@ class CopiesRedis(FakeRedis):
         return super()._exists(key)
 
     @override
+    def _start(self, key: str, end: int) -> bytes:
+        self._begin("getrange")
+        return super()._start(key, end)
+
+    @override
     async def get(self, key: str) -> bytes | None:
         await asyncio.sleep(0)
         self._begin("get")
+        self.gets.append(key)
         return await super().get(key)
 
     @override
@@ -212,19 +220,28 @@ class HurriedCheck:
 class Server:
     """An OPAL server with a disk of its own."""
 
-    def __init__(self, base_dir: Path, store: CopiesStore, source_id: str) -> None:
+    def __init__(
+        self,
+        base_dir: Path,
+        store: CopiesStore,
+        source_id: str,
+        *,
+        endpoint: object | None = None,
+    ) -> None:
         self.base_dir = base_dir
         self.store = store
         self._source_id = source_id
-        self.leader = Leader(base_dir, store=store)
+        self.leader = Leader(base_dir, store=store, endpoint=endpoint)
         self.check = HurriedCheck()
         self.restarts()
 
     def restarts(self) -> None:
         """Take the settings as they are now."""
+        service = self.leader.service
         self.copies = PolicyCopies(
-            self.base_dir, cast(ScopeRepository, self.store), self.leader.service.branches
+            self.base_dir, cast(ScopeRepository, self.store), service.branches, service.refused
         )
+        service.copies = self.copies
 
     async def syncs(self) -> None:
         """Clone or fetch what the scopes name, as the repository is now."""
@@ -269,7 +286,13 @@ class Server:
 
     async def reads(self, scope_id: str) -> PolicyBundle | None:
         """The copy that a policy request of the scope would get."""
-        return await self.copies.read(self.fetcher(scope_id))
+        return (await self.looks_for_copy(scope_id)).bundle
+
+    async def looks_for_copy(self, scope_id: str) -> ReadCopy:
+        """What a policy request of the scope finds when it looks for a copy."""
+        fetcher = self.fetcher(scope_id)
+        filters = filters_fingerprint(fetcher.source)
+        return await self.copies.read(fetcher.clone_source_id, fetcher.branch, filters)
 
 
 class Fleet:
@@ -303,9 +326,9 @@ class Fleet:
         policy = scope.policy.model_copy(update=source)
         self.store.scopes[scope_id] = scope.model_copy(update={"policy": policy})
 
-    def new_server(self, name: str) -> Server:
-        """A server that has no clone."""
-        return Server(self._base_dir / name, self.store, self.source_id)
+    def new_server(self, name: str, *, endpoint: object | None = None) -> Server:
+        """A server that has no clone. Its leader publishes on ``endpoint``, or on Clients."""
+        return Server(self._base_dir / name, self.store, self.source_id, endpoint=endpoint)
 
     async def server(self, name: str) -> Server:
         """A server that has cloned what the scopes name."""

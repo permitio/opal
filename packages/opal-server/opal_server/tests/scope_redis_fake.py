@@ -45,6 +45,9 @@ class FakeRedis:
     def _exists(self, key: str) -> int:
         return int(key in self.values or key in self.hashes)
 
+    def _start(self, key: str, end: int) -> bytes:
+        return self.values.get(key, b"")[: end + 1]
+
     def _store(self, key: str, value: bytes | str) -> None:
         self.values[key] = _bytes(value)
         self.written.append(key)
@@ -92,12 +95,13 @@ class FakeRedis:
 
 
 class _Pipeline:
-    """A pipeline of GET, of HGET, of EXISTS, or of RedisDB.replace_many's scripts."""
+    """A pipeline of GET, GETRANGE, HGET, EXISTS, or of RedisDB.replace_many's scripts."""
 
     def __init__(self, redis: FakeRedis) -> None:
         self._redis = redis
         self._gets: list[str] = []
         self._sought: list[str] = []
+        self._starts: list[tuple[str, int]] = []
         self._fields: list[tuple[str, str]] = []
         self._scripts: list[tuple[str, bytes, str]] = []
 
@@ -116,6 +120,10 @@ class _Pipeline:
     def exists(self, key: str) -> None:
         self._sought.append(key)
 
+    def getrange(self, key: str, start: int, end: int) -> None:
+        assert start == 0
+        self._starts.append((key, end))
+
     def eval(self, script: str, _keys: int, key: str, expected: bytes, value: str) -> None:
         assert script == _REPLACE_SCRIPT
         self._scripts.append((key, expected, value))
@@ -126,6 +134,8 @@ class _Pipeline:
             return [self._redis._hash(key).get(field.encode()) for key, field in self._fields]
         if self._sought:
             return [self._redis._exists(key) for key in self._sought]
+        if self._starts:
+            return [self._redis._start(*start) for start in self._starts]
         return [self._redis.values.get(key) for key in self._gets] + [
             self._replace(*script) for script in self._scripts
         ]

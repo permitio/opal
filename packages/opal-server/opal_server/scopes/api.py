@@ -105,6 +105,7 @@ from redis.exceptions import RedisError
 
 if TYPE_CHECKING:
     from fastapi_websocket_pubsub import PubSubEndpoint
+    from opal_server.scopes.policy_copies import PolicyCopies
     from opal_server.scopes.service import ScopesService
 
 # Retry-After hints, in seconds. Constants rather than one escalating
@@ -239,6 +240,7 @@ _CLONE_WAIT_INFLIGHT_METRIC = "opal_server.scopes.policy_clone_wait_inflight"
 _CLONE_WAIT_SECONDS_METRIC = "opal_server.scopes.policy_clone_wait_seconds"
 _FRESH_FETCH_METRIC = "opal_server.scopes.policy_fresh_fetch"
 _FRESH_FETCH_SECONDS_METRIC = "opal_server.scopes.policy_fresh_fetch_seconds"
+_FROM_COPY_METRIC = "opal_server.scopes.policy_from_copy"
 
 # How often a request reads its clone's fetch marks while it waits for this
 # server's fetch of the scope's branch (_fresh_fetch_wait): a stat of up to
@@ -1115,6 +1117,92 @@ async def _refuse_a_bundle_behind_the_client(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         detail=(
             f"This server's clone of scope {scope_id} has not reached base_hash yet, retry shortly"
+        ),
+        headers={"Retry-After": _RETRY_AFTER_CLONE_UNAVAILABLE},
+    )
+
+
+async def _policy_from_a_copy(
+    copies: PolicyCopies,
+    fetcher: GitPolicyFetcher,
+    base_hash: str | None,
+    *,
+    scope_id: str,
+    ask_git: Callable[[], Awaitable[None]],
+    refuse: Callable[[], None],
+    refused_for: Exception | None,
+) -> PolicyBundle | None:
+    """The policy of a branch that this server's clone lacks, from the copy in Redis.
+
+    A server whose clone has the branch stored it when the repository lost it
+    (policy_copies). A branch that the clone has always comes before its copy.
+
+    Only a client that holds no policy, or the commit of the copy, gets it,
+    and always the whole policy. A client that holds another commit may hold a
+    newer one, and some clients load an older policy without a check: it gets
+    the 503, and keeps the policy it has.
+
+    One ``policy_from_copy`` count for each request that this answers, or that
+    is refused with no copy to answer it.
+
+    Args:
+        copies: The copies.
+        fetcher: Of the scope as it is stored now.
+        base_hash: The commit the client holds.
+        scope_id: The scope.
+        ask_git: Asks for a fetch of the branch, which may be back.
+        refuse: Notes that the scope was refused its policy, for the leader.
+        refused_for: What the request is about to be refused for, after a wait
+            for the clone or the branch. None before any wait.
+
+    Returns:
+        The policy; None when the request is to go on as without copies.
+
+    Raises:
+        HTTPException: 503 for a client that holds another commit.
+    """
+    if await run_sync(fetcher.has_branch_ref):
+        return None
+    filters = filters_fingerprint(fetcher.source)
+    copy = await copies.read(fetcher.clone_source_id, fetcher.branch, filters)
+    if copy.bundle is None:
+        if refused_for is not None:
+            metrics.increment(_FROM_COPY_METRIC, tags={"outcome": copy.outcome})
+            if not isinstance(refused_for, BranchHeadNotFoundError):
+                # The route notes a missing branch itself. After a clone that
+                # lands without the branch nobody would tell the scope of a copy.
+                refuse()
+        return None
+    # Read again: a fetch may have brought the branch since, and told of it.
+    if await run_sync(fetcher.has_branch_ref):
+        return None
+    await ask_git()
+    if base_hash in (None, "", copy.bundle.hash):
+        metrics.increment(_FROM_COPY_METRIC, tags={"outcome": "served"})
+        logger.debug(
+            "Scope {scope_id}: this server's clone lacks the branch; serving the copy of its "
+            "policy at commit {commit}",
+            scope_id=scope_id,
+            commit=copy.bundle.hash,
+        )
+        return copy.bundle
+    metrics.increment(_FROM_COPY_METRIC, tags={"outcome": "other_commit"})
+    refuse()
+    logger.info(
+        "Scope {scope_id}: this server's clone lacks the branch, and the client holds another "
+        "commit than the copy of its policy: returning 503",
+        scope_id=scope_id,
+    )
+    metrics.event(
+        "ScopePolicyUnavailable",
+        message=f"Scope {scope_id} policy 503 (copy of another commit)",
+        tags={"scope_id": scope_id, "status": "503", "retryable": "true"},
+    )
+    raise HTTPException(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=(
+            f"Policy branch for scope {scope_id} is not in this server's clone, and "
+            "base_hash is not the commit it has a copy of, retry shortly"
         ),
         headers={"Retry-After": _RETRY_AFTER_CLONE_UNAVAILABLE},
     )
@@ -2385,6 +2473,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
     *,
     token_cutoffs: TokenCutoffs | None = None,
     source_changes: SourceChanges | None = None,
+    policy_copies: PolicyCopies | None = None,
 ) -> APIRouter:
     """The router of the /scopes routes.
 
@@ -2398,6 +2487,8 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         source_changes: The store of when the filters of the scopes' sources
             changed. Without it, a client that holds a commit gets only the
             difference from it, whatever changed in the filters since.
+        policy_copies: The copies in Redis of lost branches' policies. Without
+            them a scope whose branch the clone lacks is refused its policy.
 
     Returns:
         The router, for the app to include under /scopes.
@@ -3068,6 +3159,41 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         # Dated as the clone's fetch marks date a fetch.
         asked_at = time.time()
         branch_key = (fetcher.clone_source_id, fetcher.branch)
+
+        async def _ask_in_the_background() -> None:
+            # As _fresh_fetch_wait does with a wait of 0, and without a clone too.
+            failed_since = max(asked_at - _ASK_AGAIN_SECONDS, moved_at or 0)
+            if (
+                await run_sync(fetch_mark_after, repo_path, fetcher.branch, failed_since)
+                is not False
+            ):
+                _ask_for_a_fetch(
+                    branch_key,
+                    partial(_request_fresh_fetch, 0.0),
+                    _ASK_AGAIN_SECONDS,
+                    scope_id=scope_id,
+                    moved_at=moved_at,
+                )
+
+        async def _from_a_copy(refused_for: Exception | None = None) -> PolicyBundle | None:
+            if policy_copies is None or getattr(refused_for, "client_disconnected", False):
+                return None
+            return await _policy_from_a_copy(
+                policy_copies,
+                fetcher,
+                base_hash,
+                scope_id=scope_id,
+                ask_git=_ask_in_the_background,
+                refuse=lambda: refusal_notes.refused(
+                    *branch_key, scope_id, since=_first_missed(branch_key, asked_at)
+                ),
+                refused_for=refused_for,
+            )
+
+        # Before any wait for a branch that no fetch may ever bring, and again
+        # after it: the copy may have come meanwhile.
+        if (kept := await _from_a_copy()) is not None:
+            return kept
         # A client that holds a newer commit than this server's clone, from
         # a server whose clone was fetched later: never answered with an
         # older bundle (_refuse_a_bundle_behind_the_client, here and, for a
@@ -3186,7 +3312,9 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             # client has already hung up. When a budget was spent, this clone is
             # slower than a client's whole retry budget, so the 503 is a report
             # that waiting did not help rather than a first reflex.
-            #
+            if (kept := await _from_a_copy(exc)) is not None:
+                return kept
+
             # Both the line and the event are skipped when the caller has
             # already hung up: this 503 is shaped for a socket nobody is
             # reading, so counting it would inflate the very rate an operator
@@ -3211,6 +3339,8 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 headers={"Retry-After": _RETRY_AFTER_CLONE_IN_PROGRESS},
             ) from exc
         except BranchHeadNotFoundError as exc:
+            if (kept := await _from_a_copy(exc)) is not None:
+                return kept
             may_come = False
             if fresh is not None:
                 # The 409 only when the remote lacks the branch too: a fetch
@@ -3287,6 +3417,8 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             ValueError,
             OSError,
         ) as exc:
+            if (kept := await _from_a_copy(exc)) is not None:
+                return kept
             # Skipped for a caller that hung up during a hold, as the arms
             # above do: the answer goes nowhere.
             if not getattr(exc, "client_disconnected", False):

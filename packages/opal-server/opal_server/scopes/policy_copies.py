@@ -15,6 +15,10 @@ RemoteList of the remote check), never a check that failed or a fetch that worke
 A new server asks for the copies it lacks (``ask_for_unfetched``, wanted_copies), so that
 the leaders of the others check those repositories at once and not when their turn comes.
 
+A policy request whose branch the clone lacks is answered with the copy (``read``). A scope that
+was refused its policy before there was one is on the leader's list of refused scopes, and the
+leader has it told once there is (refused, ScopesService.tell_refused_scopes).
+
 In Redis, none of it under a key that a scan of the scopes takes for a scope:
 
 - ``permit.io/PolicyCopy:<copy key>``: a copy, sealed with the keys of the scope records
@@ -44,6 +48,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
 
 import pygit2
@@ -69,16 +74,18 @@ from opal_server.scopes.wanted_copies import (
     branches_in,
     branches_not_brought,
 )
+from opal_server.shared_builds import SharedBuilds
 from pydantic import ValidationError
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-    from pathlib import Path
 
     from opal_server.redis_utils import RedisDB
     from opal_server.scopes.branches import TrackedBranches
+    from opal_server.scopes.refused import RefusedScopes
     from opal_server.scopes.remote_check import RemoteCheck, RemoteList
     from opal_server.scopes.scope_repository import ScopeRepository
+    from opal_server.scopes.service import ScopesService
 
 _COPY_PREFIX = "permit.io/PolicyCopy:"
 _INDEX_KEY = "permit.io/PolicyCopies"
@@ -87,8 +94,11 @@ _TOTAL_FIELD = "bytes"
 _KEPT_SECONDS = 7 * 86_400
 # How long the index may say that a copy is being stored before the copy is there.
 _STORING_SECONDS = 60
-# Seconds between two looks of a leader at the wanted list.
+# Seconds between two looks of a leader at the wanted list, and for copies that others stored.
 _WANTED_PACE = 10.0
+# How much of a copy's value is its mark. The nonce, new each time a value is sealed, is in it:
+# before it come only the version and the id of the key, of up to 64 characters.
+_MARK_BYTES = 128
 # The most seconds that a start spends on asking for copies.
 _ASKING_SECONDS = 10.0
 
@@ -309,6 +319,22 @@ class _Opened(NamedTuple):
     content: bytes
 
 
+class ReadCopy(NamedTuple):
+    """What came of reading the copy of a policy.
+
+    Attributes:
+        outcome: ``found``; ``none`` when there is none; ``unreadable`` for one that this server
+            cannot open; ``failed`` when Redis did not give it in time.
+        bundle: The policy, if it was found.
+        mark: What tells the copy from every other one, also from one of the same commit that is
+            stored after this one is gone.
+    """
+
+    outcome: str
+    bundle: PolicyBundle | None = None
+    mark: bytes = b""
+
+
 class _OtherFormError(ScopeRecordError):
     """A copy that opens, in a form of another release."""
 
@@ -329,17 +355,25 @@ class PolicyCopies:
     with, it reads and writes nothing.
     """
 
-    def __init__(self, base_dir: Path, scopes: ScopeRepository, branches: TrackedBranches) -> None:
+    def __init__(
+        self,
+        base_dir: Path,
+        scopes: ScopeRepository,
+        branches: TrackedBranches,
+        refused: RefusedScopes,
+    ) -> None:
         """Hold what the copies are made of; nothing runs yet.
 
         Args:
             base_dir: BASE_DIR, where the scopes' clones are.
             scopes: The store of the scopes, whose Redis holds the copies too.
             branches: Which scopes are on a branch.
+            refused: The scopes to be told once there is a copy of their policy.
         """
         self._base_dir = base_dir
         self._scopes = scopes
         self._branches = branches
+        self._refused = refused
         self._db = scopes.db
         self._index = _CopyIndex(scopes.db)
         self._wanted = WantedCopies(scopes.db)
@@ -371,20 +405,36 @@ class PolicyCopies:
         self._not_stored: dict[str, str] = {}
         # The ids of the keys (None: no key at all) of the copies that did not open.
         self._unopened: set[str | None] = set()
+        # The reads under way, by copy key: thousands of scopes can have one policy.
+        self._reads: SharedBuilds[str, ReadCopy] = SharedBuilds("copy of a policy")
+
+    @classmethod
+    def if_on(cls, scopes: ScopeRepository, service: ScopesService) -> PolicyCopies | None:
+        """The copies for a service of the scopes; None unless SCOPES_KEEP_LAST_POLICY has them."""
+        if keep_last_policy() is not KeepLastPolicy.redis:
+            return None
+        base_dir = Path(opal_server_config.BASE_DIR)
+        return cls(base_dir, scopes, service.branches, service.refused)
 
     # --- every worker: a copy instead of a clone ------------------------------------
 
-    async def read(self, fetcher: GitPolicyFetcher) -> PolicyBundle | None:
-        """The copy of a scope's policy; None when there is none, or it can't be read in time.
+    async def read(self, source_id: str, branch: str, filters: str) -> ReadCopy:
+        """Read the copy of a policy, if there is one, within SCOPES_STORE_READ_TIMEOUT.
 
-        It never raises: what fails is logged, once until it works again.
+        It never raises: what fails is logged, once until it works again. Who asks for a copy
+        while it is read shares that read.
 
         Args:
-            fetcher: The scope's, made from its stored record.
+            source_id: The clone of the scope's source, as its stored record names it.
+            branch: The branch.
+            filters: The filters_fingerprint of the source.
         """
         if not self._is_on:
-            return None
-        key = copy_key(fetcher.clone_source_id, fetcher.branch, filters_fingerprint(fetcher.source))
+            return ReadCopy("none")
+        key = copy_key(source_id, branch, filters)
+        return await self._reads.run(key, partial(self._read, key))
+
+    async def _read(self, key: str) -> ReadCopy:
         timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
         try:
             async with asyncio.timeout(timeout if timeout > 0 else None):
@@ -392,7 +442,7 @@ class PolicyCopies:
                 bundle = None if stored is None else await run_sync(self._bundle_of, key, stored)
         except ScopeRecordError as e:
             self._log_unopened(e)
-            return None
+            return ReadCopy("unreadable")
         except Exception as e:  # noqa: BLE001  # whatever fails, there is no copy (logged)
             if not self._reading_fails:
                 self._reading_fails = True
@@ -401,11 +451,13 @@ class PolicyCopies:
                     "can, a scope whose branch its clone lacks is answered as if there were none",
                     err=describe_error(e),
                 )
-            return None
+            return ReadCopy("failed")
         if self._reading_fails:
             self._reading_fails = False
             logger.info("Read the copies of policies from Redis again")
-        return bundle
+        if stored is None:
+            return ReadCopy("none")
+        return ReadCopy("found", bundle, stored[:_MARK_BYTES])
 
     def _bundle_of(self, key: str, stored: bytes) -> PolicyBundle:
         return PolicyBundle.model_validate_json(gzip.decompress(self._open(key, stored).bundle))
@@ -475,7 +527,8 @@ class PolicyCopies:
 
         One at a time, those that most scopes would be served from first. After it made one it does
         nothing for as long as that took, so it takes no more than half of one CPU. Beside that it
-        looks at the wanted list every _WANTED_PACE seconds.
+        looks, every _WANTED_PACE seconds, at the wanted list, and for the copies that scopes were
+        refused their policy for want of.
 
         Args:
             check: Asked for the lists of the repositories that others want copies from.
@@ -500,6 +553,7 @@ class PolicyCopies:
         while True:
             try:
                 await self._look_at_wanted(check)
+                await self._look_for_refused()
             except Exception as e:  # noqa: BLE001  # the store's: logged, and tried again
                 self._log_store_failure(e)
             await asyncio.sleep(_WANTED_PACE)
@@ -522,6 +576,24 @@ class PolicyCopies:
             if bool(await self._on_thread(branches_in, self._clone(source_id), names)):
                 check.hurry(source_id, noted_elsewhere=True)
             self._acted_on |= {of_branch: asked[of_branch] for of_branch in branches}
+
+    async def _look_for_refused(self) -> None:
+        """Have the refused scopes looked at again that there is a copy for now.
+
+        Another server stored it, or not all of them could be told the last time. Only the first
+        bytes of each copy are read: who has the scopes told opens it.
+        """
+        copies = [
+            (copy_key(source_id, branch, filters), source_id, branch, scope_ids)
+            for source_id, branch in self._refused.look_for_copies_of()
+            for filters, scope_ids in self._branches.by_filters(source_id, branch).items()
+            if self._refused.wait_for_copy(source_id, branch, scope_ids)
+        ]
+        names = [_COPY_PREFIX + key for key, *_ in copies]
+        marks = await self._db.starts_of(names, _MARK_BYTES)
+        for (_, source_id, branch, scope_ids), mark in zip(copies, marks, strict=True):
+            if mark and self._refused.wait_for_copy(source_id, branch, scope_ids, copy=mark):
+                self._refused.look_at(source_id, branch)
 
     async def _work(self) -> float:
         """Act on the new lists, or look after one copy; the seconds to do nothing then.

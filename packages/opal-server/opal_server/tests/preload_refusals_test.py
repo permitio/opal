@@ -45,6 +45,7 @@ from typing import Any, Never
 import opal_server.scopes.task as task_module
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import APIRouter
 from opal_common import logger as opal_common_logger
 from opal_common.authentication.startup_check import SERVER_KEY_SETTINGS
 from opal_common.authentication.types import JWTAlgorithm
@@ -60,11 +61,13 @@ from opal_common.tests.keyless_start import (
 )
 from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_server import cli, git_cli, git_fetcher, startup_checks
+from opal_server import server as server_module
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.git_cli import validate_git_cli_settings
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.last_policy import validate_keep_last_policy_settings
 from opal_server.scopes.missing_scope import validate_missing_scope_settings
+from opal_server.scopes.policy_copies import PolicyCopies
 from opal_server.scopes.readiness import validate_required_repos
 from opal_server.scopes.record_encryption import validate_record_key_settings
 from opal_server.scopes.source_url import validate_source_url_settings
@@ -405,6 +408,37 @@ def test_the_refusal_of_copies_in_redis_names_every_setting_to_change(
         validate_keep_last_policy_settings()
 
     assert all(f"OPAL_{name}" in str(refused.value) for name in _COPIES_IN_REDIS)
+
+
+@pytest.mark.usefixtures("recorded")
+@pytest.mark.parametrize(
+    ("value", "has_copies"), [("redis", True), ("disk", False), ("off", False)]
+)
+def test_the_policy_route_of_a_worker_has_the_copies_in_redis_when_on(
+    monkeypatch: pytest.MonkeyPatch, value: str, *, has_copies: bool
+) -> None:
+    """Without them it refuses a scope the policy that another server kept for it."""
+    _settings(monkeypatch, keys=True, auth_disabled=False, secret=_STRONG_SECRET)
+    monkeypatch.setattr(server_module, "configure_logs", lambda: None)
+    for name, fits in _COPIES_IN_REDIS.items():
+        monkeypatch.setattr(opal_server_config, name, fits)
+    monkeypatch.setattr(opal_server_config, "SCOPES_KEEP_LAST_POLICY", value)
+    given: dict[str, Any] = {}
+    make = server_module.init_scope_router
+
+    def _router(*args: Any, **kwargs: Any) -> APIRouter:
+        given.update(kwargs)
+        return make(*args, **kwargs)
+
+    monkeypatch.setattr(server_module, "init_scope_router", _router)
+    OpalServer(
+        init_policy_watcher=False,
+        init_publisher=False,
+        broadcaster_uri=None,
+        enable_jwks_endpoint=False,
+    )
+
+    assert isinstance(given["policy_copies"], PolicyCopies) is has_copies
 
 
 @pytest.mark.usefixtures("recorded")

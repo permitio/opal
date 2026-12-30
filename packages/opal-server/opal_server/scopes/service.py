@@ -20,6 +20,8 @@ from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
 from opal_common.monitoring import metrics
+from opal_common.paths import PathUtils
+from opal_common.schemas.policy import PolicyUpdateMessage, PolicyUpdateMessageNotification
 from opal_common.schemas.policy_source import GitPolicyScopeSource
 from opal_common.topics.publisher import ScopedServerSideTopicPublisher
 from opal_common.topics.utils import policy_topics
@@ -80,7 +82,8 @@ if TYPE_CHECKING:
 
     from fastapi_websocket_pubsub import PubSubEndpoint
     from opal_common.git_utils.commit_viewer import VersionedFile
-    from opal_common.schemas.policy import PolicyUpdateMessageNotification
+    from opal_common.schemas.policy import PolicyBundle
+    from opal_server.scopes.policy_copies import PolicyCopies
     from opal_server.scopes.remote_check import CheckedClone, RemoteCheck
     from opal_server.scopes.source_changes import SourceChanges
 
@@ -522,28 +525,53 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         Raises:
             NoticeNotSentError: A publication of it did not go out. The others did.
         """
-        logger.opt(lazy=True).log(
-            "DEBUG" if reused else "INFO",
-            "Triggering policy update for scope {}: {}",
-            lambda: self._scope_id,
-            notification.model_dump,
-        )
-        publications = publications_of(
-            notification, f"{self._scope_id}:", level="DEBUG" if reused else "WARNING"
-        )
-        publisher = ScopedServerSideTopicPublisher(self._pubsub_endpoint, self._scope_id)
-        results = await asyncio.gather(
-            *(
-                publisher.publish_and_wait(publication.topics, publication.update)
-                for publication in publications
-            ),
-            return_exceptions=True,
-        )
-        for failure in results:
-            if failure is not None:
-                reason = "frozen" if isinstance(failure, PublishFrozenError) else "publish_failed"
-                raise NoticeNotSentError(reason, describe_error(failure)) from failure
+        await _publish_notice(self._pubsub_endpoint, self._scope_id, notification, reused=reused)
         GitPolicyFetcher.note_told(notification.update.new_policy_hash)
+
+
+async def _publish_notice(
+    endpoint: PubSubEndpoint,
+    scope_id: str,
+    notification: PolicyUpdateMessageNotification,
+    *,
+    reused: bool,
+) -> None:
+    """Publish a notice to one scope's clients, as NewCommitsCallbacks.trigger_notification says."""
+    logger.opt(lazy=True).log(
+        "DEBUG" if reused else "INFO",
+        "Triggering policy update for scope {}: {}",
+        lambda: scope_id,
+        notification.model_dump,
+    )
+    publications = publications_of(
+        notification, f"{scope_id}:", level="DEBUG" if reused else "WARNING"
+    )
+    publisher = ScopedServerSideTopicPublisher(endpoint, scope_id)
+    results = await asyncio.gather(
+        *(
+            publisher.publish_and_wait(publication.topics, publication.update)
+            for publication in publications
+        ),
+        return_exceptions=True,
+    )
+    for failure in results:
+        if failure is not None:
+            reason = "frozen" if isinstance(failure, PublishFrozenError) else "publish_failed"
+            raise NoticeNotSentError(reason, describe_error(failure)) from failure
+
+
+def _notice_of(bundle: PolicyBundle) -> PolicyUpdateMessageNotification:
+    """The notice of every directory of a policy, which has a client fetch all of it."""
+    files = [Path(path) for path in bundle.manifest]
+    directories = PathUtils.intermediate_directories(files) or [Path()]
+    return PolicyUpdateMessageNotification(
+        topics=policy_topics(directories),
+        update=PolicyUpdateMessage(
+            old_policy_hash=bundle.hash,
+            new_policy_hash=bundle.hash,
+            changed_directories=[str(directory) for directory in directories],
+        ),
+    )
 
 
 # Whether the start's count of the scopes on private addresses was made
@@ -748,9 +776,13 @@ class ScopesService:
         self.fetches = OwedFetches()
         # The leader's check of the repositories' branch lists; None while it is off.
         self.remote_check: RemoteCheck | None = None
+        # The leader's copies of lost branches' policies; None while there are none.
+        self.copies: PolicyCopies | None = None
         # The scopes whose clients were refused their policy, which
         # tell_refused_scopes has told once it can be served.
         self.refused = RefusedScopes()
+        # Whether the last notice of a copy did not go out, which is logged once.
+        self._copy_notices_fail = False
         self._known_commits = _KnownCommits()
         # (source id, NoticeNotSentError.reason) of what kept notices from
         # going out and was logged, until no scope is owed one.
@@ -1614,7 +1646,7 @@ class ScopesService:
         """Have the scopes told that were refused their policy, once it can be served.
 
         Until cancelled. The leader runs it next to its sync passes. It looks at a branch when a
-        worker's note names it, and after each fetch of it that worked.
+        worker's note names it, after each fetch of it that worked, and once there is a copy.
         """
         while True:
             source_id, branch = await self.refused.next_branch()
@@ -1634,7 +1666,8 @@ class ScopesService:
         """Have the refused scopes on a branch told that can be served now, or the branch fetched.
 
         They go on the owed list, for a notice of every directory. The commit may be one they
-        were told of before, and their clients have no policy.
+        were told of before, and their clients have no policy. While the clone lacks the branch,
+        those are told that there is a copy for.
         """
         clone = confined_clone_path(self._base_dir, source_id)
         if clone is None:
@@ -1663,8 +1696,104 @@ class ScopesService:
         since = self.refused.waits_since(source_id, branch)
         if since is None:
             return
+        if self.copies is not None and not await can_be_served(Path(clone), branch):
+            await self._look_for_copies(self.copies, source_id, branch)
+            since = self.refused.waits_since(source_id, branch)
+            # With copies a scope whose clone is missing is on the list too. Its sync makes the
+            # clone, at a pace of its own.
+            if since is None or not await run_sync(Path(clone).is_dir):
+                return
         if await run_sync(fetch_mark_after, Path(clone), branch, since) is None:
             await self._need_fetch(source_id, branch)
+
+    async def _look_for_copies(self, copies: PolicyCopies, source_id: str, branch: str) -> None:
+        """Have the scopes told that were refused a branch, and that there is a copy for now.
+
+        Each copy is read as for a policy request: what only the index says is there would have a
+        client told, and refused again. A scope is told of a copy once. One whose clients are
+        refused after that waits for the next copy, or for the branch.
+
+        They don't go on the owed list: the sync of a scope tells nobody of a branch that the
+        clone lacks.
+        """
+        if self._freezes_notices():
+            return
+        await self._read_refused(source_id, branch)
+        for filters, scope_ids in self.branches.by_filters(source_id, branch).items():
+            if not self.refused.wait_for_copy(source_id, branch, scope_ids):
+                continue
+            copy = await copies.read(source_id, branch, filters)
+            if copy.bundle is None:
+                continue
+            waiting = self.refused.wait_for_copy(source_id, branch, scope_ids, copy=copy.mark)
+            told = await self._tell_of_copy(waiting, _notice_of(copy.bundle), copy.mark)
+            if told:
+                logger.info(
+                    "There is a copy of the policy of branch {branch}, which clone {source_id} "
+                    "lacks: told the clients of {count} scope(s) that were refused it to fetch it",
+                    branch=branch,
+                    source_id=source_id,
+                    count=told,
+                )
+
+    async def _read_refused(self, source_id: str, branch: str) -> None:
+        """Read the scopes that were refused a branch on which the index does not have them.
+
+        The PUT that stored one may not have reached this server. One that is not on the branch by
+        now is forgotten.
+        """
+        known = self.branches.on(source_id).get(branch, ())
+        for scope_id in self.refused.named_but_not_in(source_id, branch, known):
+            try:
+                scope = await self._scopes.get(scope_id)
+            except ScopeNotFoundError:
+                self.forget_scope(scope_id)
+                continue
+            if self._note_read(scope) != source_id or scope.policy.branch != branch:
+                self.refused.forget(scope_id)
+
+    async def _tell_of_copy(
+        self, scope_ids: Sequence[str], notice: PolicyUpdateMessageNotification, mark: bytes
+    ) -> int:
+        """Tell the clients of some scopes to fetch the policy that there is a copy of.
+
+        A scope whose notice does not go out stays on the list, and is looked at again with the
+        next look for copies.
+
+        Returns:
+            How many scopes were told.
+        """
+        endpoint = cast("PubSubEndpoint", self._pubsub_endpoint)
+        failed: NoticeNotSentError | None = None
+        told = 0
+
+        async def tell(scope_id: str) -> None:
+            nonlocal failed, told
+            began = time.time()
+            try:
+                await _publish_notice(endpoint, scope_id, notice, reused=True)
+            except NoticeNotSentError as e:
+                failed = e
+                return
+            told += 1
+            self.refused.told_of_copy(scope_id, began, mark)
+            # Once the branch is back, its head is told as a change of the whole policy.
+            self._record_told(scope_id, None)
+
+        for lot in itertools.batched(scope_ids, _SCOPES_IN_FLIGHT_PER_CLONE, strict=False):
+            await asyncio.gather(*(tell(scope_id) for scope_id in lot))
+        if failed is not None:
+            logger.log(
+                "DEBUG" if self._copy_notices_fail else "WARNING",
+                "Could not tell the clients of {count} scope(s) that there is a copy of the "
+                "policy they were refused: {err}. It is tried again within seconds (logged at "
+                "DEBUG until it works)",
+                count=len(scope_ids) - told,
+                err=failed,
+            )
+        if scope_ids:
+            self._copy_notices_fail = failed is not None
+        return told
 
     async def _need_fetch(self, source_id: str, branch: str) -> None:
         """Have a branch fetched that was refused to a scope, with no fetch of it since.

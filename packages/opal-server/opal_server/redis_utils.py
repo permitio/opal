@@ -61,9 +61,9 @@ class RedisDB:
         # closes idle connections, the pool hands out closed connections as
         # open ones, and the first command on each would fail. A Redis that
         # is down fails the second try too. GET, SET, DEL, EXPIRE, SCAN, HGET, HSET,
-        # HDEL, HSCAN and a pipeline of GET, EXISTS or HGET can each be sent twice, and so
-        # can replace_many()'s pipeline: a key it stored before its connection was
-        # lost is reported as stored, unless another write changed it in
+        # HDEL, HSCAN and a pipeline of GET, GETRANGE, EXISTS or HGET can each be sent
+        # twice, and so can replace_many()'s pipeline: a key it stored before its
+        # connection was lost is reported as stored, unless another write changed it in
         # between. set_if_absent() reports such a key as not stored.
         #
         # RESP2, as every redis-py before 8 spoke, unless the URL's query says
@@ -199,6 +199,26 @@ class RedisDB:
                     pipe.exists(key)
                 exist.extend(bool(found) for found in await pipe.execute())
         return exist
+
+    async def starts_of(self, keys: Sequence[str], length: int) -> list[bytes]:
+        """Return the first bytes of the value of each of ``keys``, in their order.
+
+        The commands go as in get_many().
+
+        Args:
+            keys: The keys to read.
+            length: How many bytes, at least one.
+
+        Returns:
+            Up to ``length`` bytes of each, none for a key Redis does not hold.
+        """
+        starts: list[bytes] = []
+        for start in range(0, len(keys), _SCAN_COUNT):
+            async with self._redis.pipeline(transaction=False) as pipe:
+                for key in keys[start : start + _SCAN_COUNT]:
+                    pipe.getrange(key, 0, length - 1)
+                starts.extend(await pipe.execute())
+        return starts
 
     async def scan(self, pattern: str) -> AsyncIterator[tuple[bytes, bytes | None]]:
         """Yield every key that matches ``pattern``, with its value, read as scan_pages() does.

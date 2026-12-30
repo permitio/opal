@@ -27,6 +27,7 @@ from opal_server.policy.watcher.task import BasePolicyWatcherTask
 from opal_server.scopes import task as task_module
 from opal_server.scopes.branches import TrackedBranches
 from opal_server.scopes.orphans import OrphanCloneSweeper
+from opal_server.scopes.policy_copies import PolicyCopies
 from opal_server.scopes.purge import LeaderScopePurger, subscribe_worker_purge_handler
 from opal_server.scopes.remote_check import OnList, RemoteList
 from opal_server.scopes.scope_repository import ScopeRepository
@@ -591,19 +592,21 @@ async def test_the_leader_s_heartbeat_says_what_its_service_knows_of_the_require
         await asyncio.gather(*t._tasks, return_exceptions=True)
 
 
-class _IdleCopies:
+class _IdleCopies(PolicyCopies):
     """The copies of lost branches' policies, which are asked for nothing here."""
 
     made: ClassVar[list[_IdleCopies]] = []
 
-    def __init__(self, base_dir: Path, scopes: object, branches: object) -> None:
-        self.made_with = (base_dir, scopes, branches)
+    def __init__(self, *made_with: object) -> None:
+        self.made_with = made_with
         self.ran_with: list[object] = []
         self.made.append(self)
 
+    @override
     async def on_list(self, seen: RemoteList) -> None:
         raise AssertionError(seen)
 
+    @override
     async def run(self, check: object) -> None:
         self.ran_with.append(check)
         await asyncio.Event().wait()
@@ -615,7 +618,11 @@ class _IdleCopies:
 async def test_the_copies_of_lost_branches_are_told_what_the_remote_check_finds(
     value: str, interval: float, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Nothing else tells them of a lost branch. They look at the scopes the leader's syncs note."""
+    """Nothing else tells them of a lost branch. They look at the scopes the leader's syncs note.
+
+    The leader's service has them too, for the scopes that were refused a policy: without them it
+    tells none that there is a copy.
+    """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_REMOTE_CHECK_INTERVAL", interval)
@@ -632,11 +639,13 @@ async def test_the_copies_of_lost_branches_are_told_what_the_remote_check_finds(
         await asyncio.sleep(0)
         if value == "redis" and interval:
             [copies], [check] = _IdleCopies.made, _IdleCheck.made
-            assert copies.made_with == (tmp_path, scopes, service.branches)
+            assert copies.made_with == (tmp_path, scopes, service.branches, service.refused)
             assert copies.ran_with == [check]
             assert check.readers == [copies.on_list]
+            assert service.copies is copies
         else:
             assert _IdleCopies.made == []
+            assert service.copies is None
     finally:
         for task in t._tasks:
             task.cancel()

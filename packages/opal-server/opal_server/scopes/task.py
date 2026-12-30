@@ -38,8 +38,6 @@ from opal_server.policy.watcher.task import BasePolicyWatcherTask
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.last_policy import (
     ClonesOnDisk,
-    KeepLastPolicy,
-    keep_last_policy,
     look_at_clones,
     note_start_from_disk,
     starts_from_disk,
@@ -355,11 +353,12 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
 
         The check finds the clones once the first pass has read the scopes.
         """
-        copies = _policy_copies(self._scopes, self._service)
+        copies = PolicyCopies.if_on(self._scopes, self._service)
         readers: list[OnList] = [] if copies is None else [copies.on_list]
         check = RemoteCheckTask(self._service, readers)
         if copies is not None:
             self._tasks.append(asyncio.create_task(copies.run(check)))
+        self._service.copies = copies
         self._service.remote_check = check
         self._tasks.append(asyncio.create_task(check.run()))
 
@@ -665,13 +664,6 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             )
 
 
-def _policy_copies(scopes: ScopeRepository, service: ScopesService) -> PolicyCopies | None:
-    """The copies of lost branches' policies in Redis, if SCOPES_KEEP_LAST_POLICY asks for them."""
-    if keep_last_policy() is not KeepLastPolicy.redis:
-        return None
-    return PolicyCopies(Path(opal_server_config.BASE_DIR), scopes, service.branches)
-
-
 async def _clones_to_start_from(scopes: ScopeRepository) -> ClonesOnDisk | None:
     """What this server has on its disk to start from; None when it starts as a new one.
 
@@ -749,7 +741,7 @@ async def _preload(scopes: ScopeRepository, service: ScopesService) -> float:
     # repacks.
     sync_started = time.monotonic()
     if on_disk is None:
-        copies = _policy_copies(scopes, service)
+        copies = PolicyCopies.if_on(scopes, service)
         await service.sync_scopes(
             notify_on_changes=False,
             run_due_repacks=False,
