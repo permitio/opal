@@ -252,6 +252,38 @@ differences between commits from then on, also when it connected again.
   So change these settings once every server runs 0.10.2. To make up for a change
   made earlier, delete the scope and create it again.
 
+### Moving a scope to another branch {#scope-moves}
+
+A server keeps each branch as it fetched it last. So a scope that moves to a
+branch it was on before, or that another scope was on, could find a server that
+still has a commit of long ago, with rules that were removed since. Since 0.10.2
+no client gets that commit while the server can fetch a newer one:
+
+- A `PUT /scopes` that creates a scope, or changes the `url`, the `auth` or the
+  `branch` of its source, stores the time.
+- A server that has not fetched the branch since then, or in the minute before,
+  asks for a fetch and holds the policy request until it is done: for up to 10
+  seconds, or
+  [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds)
+  when that is longer. It does so whatever policy the client has, and with that
+  setting at `0` as well. Once the branch is fetched, requests are answered at
+  once again.
+- When the fetch fails or takes longer, or too many requests wait already
+  ([`OPAL_SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT`](/getting-started/configuration#opal_scopes_policy_clone_wait_max_inflight)),
+  the client gets the branch as the server has it, as before 0.10.2, and a WARNING
+  names the scope: `Scope <scope_id> was moved to another repository or branch,
+  and no fetch of its branch has succeeded on this server since`. For as long as
+  a request would wait, those that follow a failed fetch are answered at once.
+  Then the next one asks for a fetch again.
+- The times are in one Redis hash, `permit.io/ScopeMoves`, by scope and a digest of
+  the repository, the credentials and the branch. As with the
+  [changes of the filters](#scope-filters), a `PUT` that can't store the time
+  fails and changes nothing, a policy request that can't read it is answered as
+  before 0.10.2, and a Redis user limited by an ACL needs the key and the same
+  commands.
+- A server of an earlier release stores no time when it takes the `PUT`, and does
+  not wait.
+
 ### A scope's data sources
 
 A client of a scope fetches the scope's `data.entries` from
@@ -868,9 +900,10 @@ removal counts `opal_server.scopes.orphan_clone_removed`.
 - In the clones it keeps, each look also removes the fetch marks
   (`.git/opal-fetched`), of success and of failure, of branches no stored
   scope of the clone tracks, and the temp files a mark writer that died left.
-- Each look that could read the store also removes the
-  [times of the changes](#scope-filters) of scopes that have been gone for a
-  week. With the sweep off they stay, a few bytes for each scope.
+- Each look that could read the store also removes the week-old times that no
+  stored scope needs: of [changes of the filters](#scope-filters) of a scope that
+  is gone, and of [moves](#scope-moves) to a branch the scope is no longer on.
+  With the sweep off they stay, about a hundred bytes for each.
 - Each look, whatever the store says, also removes the lock files
   (`.<clone>.lock`) of clones that are no longer there, each under its lock
   taken without waiting: one a git op holds stays for a later look. A scope's
@@ -1315,7 +1348,8 @@ repository), and the client gets the full bundle. Otherwise it gets a 503 with
 Retry-After 5, and keeps the policy it has; a request that takes the fetch of
 an earlier ask on that worker, one that started before its commit was pushed,
 gets that 503 until the ask is older than the wait. With the wait off, such a
-request is served what the clone holds.
+request is served what the clone holds. The requests of a scope that was just
+[moved](#scope-moves) wait for a fetch too, whatever their `base_hash`.
 
 ### Readiness and the first clones
 

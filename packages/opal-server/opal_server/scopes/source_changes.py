@@ -1,8 +1,8 @@
-"""When the filters of a scope's source last changed, for the policy requests that come after it.
+"""When the source of a scope last changed, for the policy requests that come after it.
 
-A policy request with a ``base_hash`` gets the difference between that commit and the head of the
-scope's branch. The difference says nothing of a change of the scope's filters (the directories,
-extensions, manifest and bundle_ignore of its source): a client that holds the head would get no
+Its filters, which are its directories, extensions, manifest and bundle_ignore: a policy request
+with a ``base_hash`` gets the difference between that commit and the head of the scope's branch.
+The difference says nothing of a change of the filters: a client that holds the head would get no
 file the new filters let in, and would keep the files they leave out. So the time of each such
 change is stored, and a request whose base is a commit from before it gets the whole policy.
 
@@ -10,17 +10,22 @@ A server cannot tell which filters a client's policy was made with, only the com
 So a commit counts as one from before the change until it is dated more than a day after it, a day
 being how far the clock of a committer may be ahead. On a branch with no new commits a client
 therefore gets the whole policy at each request, which is more to send and never a wrong policy.
+Deleting a scope counts as a change of its filters, as it may be stored again with other ones.
 
-The times are the fields of one Redis hash, by scope id, never part of a scope's record. Deleting a
-scope stores one too, as the scope may be stored again with other filters. The leader's orphan
-sweep removes those of the scopes that have been gone for a week.
+Its place, which is the repository, the credentials and the branch: a server may still have the
+branch as it was when the scope, or another one, was last on it. The rules of that commit may have
+been replaced long ago. So the time the scope moved there is stored too, and a server that has not
+fetched the branch since fetches it before it answers.
+
+The times are the fields of two Redis hashes, never part of a scope's record. The leader's orphan
+sweep removes those that no stored scope needs, once they are a week old.
 """
 
 import hashlib
 import json
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
@@ -31,18 +36,22 @@ if TYPE_CHECKING:
     from opal_common.schemas.policy_source import GitPolicyScopeSource
     from opal_server.redis_utils import RedisDB
 
-# The hash of the times: scope id -> whole seconds since the epoch, in decimal digits. A scope's
-# record is stored under "permit.io/Scope:<scope id>", which no scan of the scopes takes this key
-# for.
+# The hash of the times the filters changed: scope id -> whole seconds since the epoch, in decimal
+# digits. A scope's record is stored under "permit.io/Scope:<scope id>", which no scan of the scopes
+# takes this key, or the next one, for.
 _FILTERS_KEY = "permit.io/ScopeFilterChanges"
+# The hash of the times the scopes moved: move_field() -> the same. One field for each place a scope
+# moved to, not one for each scope: of two PUTs of a scope at once, the one that is not stored in
+# the end must not take the time of the other's move away.
+_MOVES_KEY = "permit.io/ScopeMoves"
 # A stored value with more digits than this is no time in seconds. (int() raises on a number of
 # some thousands of digits.)
 _MAX_DIGITS = 18
 # How far the clock of a committer may be ahead of the server's: a commit dated less than this
 # after a change of the filters may have been made, and sent to a client, before it.
 _COMMITTER_CLOCK_SECONDS = 86_400
-# How long the time of a scope that is no longer stored is kept.
-_GONE_SCOPE_SECONDS = 7 * 86_400
+# How long a time that no stored scope needs is kept.
+_KEPT_SECONDS = 7 * 86_400
 
 # Removes each field ARGV[i] that still holds the value ARGV[i + 1]: one stored again since it was
 # read stays. Sent twice, it removes the same.
@@ -77,13 +86,30 @@ def filters_fingerprint(source: GitPolicyScopeSource) -> str:
     return hashlib.sha256(json.dumps(filters).encode()).hexdigest()
 
 
+def move_field(scope_id: str, source_id: str, branch: str) -> str:
+    """The field that holds when a scope moved to a place.
+
+    Args:
+        scope_id: The scope.
+        source_id: The clone its source is fetched into (``GitPolicyFetcher.source_id``), which
+            tells the repository and the credentials.
+        branch: The branch its source names.
+
+    Returns:
+        A digest of the place, then the scope id. Neither the branch nor what the source id is made
+        of can be read from it.
+    """
+    place = hashlib.sha256(f"{source_id}\n{branch}".encode()).hexdigest()[:32]
+    return f"{place}:{scope_id}"
+
+
 def is_from_before(commit_time: int | None, filters_changed_at: int) -> bool:
     """Whether a client may hold a commit's policy as filters since replaced made it.
 
     Args:
         commit_time: When the commit was made, in seconds since the epoch; None for one the clone
             does not have, whose time nobody knows.
-        filters_changed_at: When the scope's filters last changed (``last_filter_change``).
+        filters_changed_at: When the scope's filters last changed (``LastChanges``).
 
     Returns:
         False only for a commit dated more than a day after the change.
@@ -98,8 +124,20 @@ def _seconds(value: bytes | None) -> int | None:
     return int(value)
 
 
+class LastChanges(NamedTuple):
+    """When the source of a scope last changed, in seconds since the epoch.
+
+    Each is None when no such change is stored.
+    """
+
+    #: Its filters.
+    filters_at: int | None = None
+    #: The repository, the credentials or the branch: when it got those it has now.
+    moved_at: int | None = None
+
+
 class SourceChanges:
-    """The store of when the scopes' filters last changed, in Redis."""
+    """The store of when the scopes' sources last changed, in Redis."""
 
     def __init__(self, redis_db: RedisDB) -> None:
         """Read and write the times in ``redis_db``, where the scopes are stored."""
@@ -119,53 +157,71 @@ class SourceChanges:
         """
         await self._redis_db.set_hash_field(_FILTERS_KEY, scope_id, str(int(time.time())))
 
-    async def last_filter_change(self, scope_id: str) -> int | None:
-        """When the filters of ``scope_id`` last changed.
+    async def note_move(self, moved_to: str) -> None:
+        """Store that a scope moves now.
+
+        Called before the scope is stored with its new source, for the reason
+        ``note_filter_change`` gives. A move that is not stored after all leaves a time that fits no
+        stored scope, or the one of a scope that is there already, whose clients then wait for one
+        more fetch. It raises what the Redis client raises.
+
+        Args:
+            moved_to: The ``move_field`` of the scope and its new place.
+        """
+        await self._redis_db.set_hash_field(_MOVES_KEY, moved_to, str(int(time.time())))
+
+    async def last_changes(self, scope_id: str, moved_to: str) -> LastChanges:
+        """When the source of ``scope_id`` last changed, read in one round trip.
 
         Read after the scope's record, for the reason ``note_filter_change`` gives.
 
         Args:
-            scope_id: The scope to read the time of.
+            scope_id: The scope to read the times of.
+            moved_to: The ``move_field`` of the scope and the place its record names.
 
         Returns:
-            The time in seconds since the epoch. None when no change is stored, and when Redis
-            does not answer, which is logged once until it does: the request is then answered as
-            one of a scope whose filters never changed.
+            The times. None for both when Redis does not answer, which is logged once until it
+            does: the request is then answered as one of a scope whose source never changed.
         """
         try:
-            value = await self._redis_db.hash_field(_FILTERS_KEY, scope_id)
-        except Exception as error:  # noqa: BLE001  # whatever fails, the request is answered without it (logged)
+            filters_at, moved_at = await self._redis_db.hash_fields(
+                [(_FILTERS_KEY, scope_id), (_MOVES_KEY, moved_to)]
+            )
+        except Exception as error:  # noqa: BLE001  # whatever fails, the request is answered without them (logged)
             if not self._failing:
                 self._failing = True
                 logger.warning(
-                    "Could not read from Redis when the filters of scopes last changed: {error}. "
-                    "Until this worker can, a client that asks for its policy after such a change "
-                    "may get only the difference between two commits, without the files the "
-                    "change lets in or leaves out. It logs when it can again",
+                    "Could not read from Redis when the sources of scopes last changed: {error}. "
+                    "Until this worker can, a client that asks for its policy after a change of "
+                    "the filters may get only the difference between two commits, without the "
+                    "files the change lets in or leaves out, and one of a scope that was just "
+                    "moved the branch as this server last fetched it. It logs when it can again",
                     error=describe_error(error),
                 )
-            return None
+            return LastChanges()
         if self._failing:
             self._failing = False
-            logger.info("Read from Redis again when the filters of scopes last changed")
-        return _seconds(value)
+            logger.info("Read from Redis again when the sources of scopes last changed")
+        return LastChanges(_seconds(filters_at), _seconds(moved_at))
 
-    async def forget_gone_scopes(self, stored: Container[str]) -> None:
-        """Remove the times older than a week of the scopes that are not in ``stored``.
+    async def forget_gone_scopes(self, stored: Container[str], places: Container[str]) -> None:
+        """Remove the times older than a week that no stored scope needs.
 
         It raises what the Redis client raises.
 
         Args:
             stored: The ids of every stored scope.
+            places: The ``move_field`` of every stored scope and its place.
         """
-        oldest_kept = time.time() - _GONE_SCOPE_SECONDS
-        async for page in self._redis_db.hash_pages(_FILTERS_KEY):
-            gone: list[bytes] = []
-            for field, value in page.items():
-                changed_at = _seconds(value)
-                if field.decode(errors="replace") not in stored and (
-                    changed_at is None or changed_at < oldest_kept
-                ):
-                    gone += (field, value)
-            if gone:
-                await self._redis_db.run_script(_REMOVE_SCRIPT, _FILTERS_KEY, *gone)
+        oldest_kept = time.time() - _KEPT_SECONDS
+        for key, needed in ((_FILTERS_KEY, stored), (_MOVES_KEY, places)):
+            async for page in self._redis_db.hash_pages(key):
+                gone: list[bytes] = []
+                for field, value in page.items():
+                    changed_at = _seconds(value)
+                    if field.decode(errors="replace") not in needed and (
+                        changed_at is None or changed_at < oldest_kept
+                    ):
+                        gone += (field, value)
+                if gone:
+                    await self._redis_db.run_script(_REMOVE_SCRIPT, key, *gone)

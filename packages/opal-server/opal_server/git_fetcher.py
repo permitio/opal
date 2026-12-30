@@ -5772,7 +5772,8 @@ class GitPolicyFetcher(PolicyFetcher):
         kept back writes none: the clone's marks are every scope's on it.
 
         ``fresh_within`` (seconds, the wait of the policy bundle request with
-        no base_hash, or with one a server's clone had not reached, that asked
+        no base_hash, with one a server's clone had not reached, or of a scope
+        that was just moved to its branch, that asked
         for this sync) marks such a sync. It fetches
         as any forced sync does: only a fetch that started after
         ``req_time`` stands in for its own, for a fetch from before the

@@ -773,7 +773,8 @@ class ScopesService:
         """Sync one scope's policy source.
 
         ``fresh_within`` is set by the sync a policy bundle request with no
-        base_hash, or with one this server's clone has not reached, asks for,
+        base_hash, with one this server's clone has not reached, or of a scope
+        that was just moved to its branch, asks for,
         to that request's wait in seconds (see
         GitPolicyFetcher.fetch_and_notify_on_changes).
 

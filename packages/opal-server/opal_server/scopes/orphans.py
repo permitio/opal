@@ -46,9 +46,10 @@ Every interval, the first one an interval after the leader starts, one look:
 5. In each clone kept, the fetch marks (of success and of failure) of
    branches no stored scope of it tracks go, and the temp files of a mark
    writer that died (remove_stale_fetch_marks).
-6. The stored times of a change of a scope's filters (source_changes) go for
-   the scopes that have not been stored for a week. A failure is logged, and
-   the next look tries again.
+6. The stored times of the changes of the scopes' sources (source_changes) go
+   when they are a week old and no stored scope needs them: those of a scope
+   that is gone, and of its moves to a repository or branch it is no longer on.
+   A failure is logged, and the next look tries again.
 
 Before all that, at every look and whatever the store says, the lock files
 (``.<source id>.lock``) of clones that are gone go: one that no delete or
@@ -97,6 +98,7 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes.readiness import required_source_ids
 from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.source_changes import move_field
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -259,6 +261,15 @@ def _branches_by_clone(scopes: Sequence[Scope]) -> dict[str, set[str]]:
     return branches
 
 
+def _places(scopes: Sequence[Scope]) -> set[str]:
+    """The move_field of each stored scope and the clone and branch it is on."""
+    return {
+        move_field(scope.scope_id, source_id, scope.policy.branch)
+        for scope in scopes
+        if (source_id := _clone_of(scope)) is not None
+    }
+
+
 def _scope_ids_in_clone(clone: Path) -> set[str]:
     """The scope ids the clone's local branches name, loose or packed.
 
@@ -365,8 +376,8 @@ class OrphanCloneSweeper:
         scopes: The scope store (a ScopeRepository).
         clock: The monotonic clock the looks and sightings are dated with.
         wall_clock: The clock fetch marks are dated with (epoch seconds).
-        source_changes: The store of when the scopes' filters changed, whose
-            entries of scopes long gone a look removes; None to leave it alone.
+        source_changes: The store of when the scopes' sources changed, whose
+            entries no stored scope needs a look removes; None to leave it alone.
     """
 
     def __init__(
@@ -559,7 +570,7 @@ class OrphanCloneSweeper:
             marks += await self._remove_stale_marks(
                 source_id, branches.get(source_id, set()), read_at
             )
-        await self._forget_changes_of_gone_scopes(listed | {scope.scope_id for scope in scopes})
+        await self._forget_unneeded_changes(listed, scopes)
         return SweepOutcome(
             outcome="removed" if tally["removed"] else "nothing",
             counted=len(counted),
@@ -572,16 +583,19 @@ class OrphanCloneSweeper:
             marks_removed=marks,
         )
 
-    async def _forget_changes_of_gone_scopes(self, stored: set[str]) -> None:
-        """Remove the times of a change of the filters of the scopes gone for a week.
+    async def _forget_unneeded_changes(self, listed: set[str], scopes: Sequence[Scope]) -> None:
+        """Remove the week-old times of changes that no stored scope needs.
 
         Args:
-            stored: The ids of every scope the look found stored.
+            listed: The scope ids the store's keys list.
+            scopes: The stored scopes, as the look read them.
         """
         if self._source_changes is None:
             return
+        stored = listed | {scope.scope_id for scope in scopes}
         try:
-            await _bounded(self._source_changes.forget_gone_scopes(stored))
+            places = await run_sync(_places, scopes)
+            await _bounded(self._source_changes.forget_gone_scopes(stored, places))
         except Exception as e:  # noqa: BLE001  # nothing else of the look depends on it (logged)
             logger.warning(
                 "Orphan sweep: could not remove the times of the changes of scopes that are "

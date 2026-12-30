@@ -253,6 +253,20 @@ async def test_a_hash_or_a_field_redis_lacks_reads_as_none(store: _Store) -> Non
 
 @requires_redis
 @pytest.mark.asyncio
+async def test_the_fields_of_several_hashes_come_in_the_order_they_were_asked_for(
+    store: _Store,
+) -> None:
+    first, second = store.key("first"), store.key("second")
+    await store.db.set_hash_field(first, "a", "1")
+    await store.db.set_hash_field(second, "b", "2")
+
+    asked = [(second, "b"), (first, "b"), (first, "a"), (store.key("none"), "a")]
+
+    assert await store.db.hash_fields(asked) == [b"2", None, b"1", None]
+
+
+@requires_redis
+@pytest.mark.asyncio
 async def test_the_store_calls_nothing_redis_py_deprecates() -> None:
     """Reading, writing, scanning and closing call nothing redis-py deprecates.
 
@@ -359,6 +373,7 @@ async def _scanned(db: RedisDB) -> list[tuple[bytes, bytes | None]]:
         (lambda db: db.replace_many([("key", b"old", "new")]), [True], b"EVAL"),
         (lambda db: db.run_script("script", "key", "argument"), 1, b"EVAL"),
         (lambda db: db.hash_field("key", "field"), b"value", b"HGET"),
+        (lambda db: db.hash_fields([("key", "field")]), [b"value"], b"HGET"),
         (lambda db: _hash_items(db, "key"), {b"field": b"value"}, b"HSCAN"),
     ],
     ids=[
@@ -368,6 +383,7 @@ async def _scanned(db: RedisDB) -> list[tuple[bytes, bytes | None]]:
         "replace-many-pipeline",
         "script",
         "hash-field",
+        "hash-fields-pipeline",
         "hash-pages",
     ],
 )

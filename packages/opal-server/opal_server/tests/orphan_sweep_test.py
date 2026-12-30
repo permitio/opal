@@ -65,7 +65,7 @@ from opal_server.scopes.orphans import (
     orphan_sweep_max_share,
 )
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
-from opal_server.scopes.source_changes import SourceChanges
+from opal_server.scopes.source_changes import SourceChanges, move_field
 from opal_server.tests.scope_policy_clone_wait_test import idle_clock
 from opal_server.tests.scope_redis_fake import FakeRedis
 from opal_server.tests.scope_repository_all_test import _Redis
@@ -2057,6 +2057,32 @@ async def test_a_look_forgets_when_the_filters_of_scopes_gone_for_a_week_changed
     assert (await sweeper.sweep_once(INTERVAL)).outcome == "nothing"
 
     assert times == {b"s-live-0": long_ago, b"s-live-1": long_ago}
+
+
+@pytest.mark.asyncio
+async def test_a_look_forgets_the_moves_to_places_no_stored_scope_is_on(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """Fails when the sweep makes the fields of the stored scopes otherwise than a PUT does."""
+    store, _, _ = _live_and_orphans(clones, live=2, unused=0)
+    redis = FakeRedis()
+    sweeper = _sweeper(tmp_path, store, clock, source_changes=SourceChanges(redis.db()))
+    scope = store.scopes["s-live-0"]
+    source_id = GitPolicyFetcher.source_id(scope.policy)
+
+    def field(scope_id: str, branch: str) -> bytes:
+        return move_field(scope_id, source_id, branch).encode()
+
+    there = field(scope.scope_id, scope.policy.branch)
+    moves = redis.hashes[source_changes._MOVES_KEY] = {
+        there: b"1000",
+        field(scope.scope_id, "a-branch-it-left"): b"1000",
+        field("s-gone", scope.policy.branch): b"1000",
+    }
+
+    assert (await sweeper.sweep_once(INTERVAL)).outcome == "nothing"
+
+    assert moves == {there: b"1000"}
 
 
 @pytest.mark.asyncio

@@ -88,9 +88,11 @@ def _commit(origin: GitOrigin, files: Mapping[str, str], when: int) -> str:
 class _Bed:
     """A server's scope routes and its leader, on one Redis."""
 
-    def __init__(self, base_dir: Path, redis: FakeRedis | None = None) -> None:
+    def __init__(
+        self, base_dir: Path, redis: FakeRedis | None = None, pubsub: PubSub | None = None
+    ) -> None:
         self.redis = redis or FakeRedis()
-        self.pubsub = PubSub()
+        self.pubsub = pubsub or PubSub()
         db = self.redis.db()
         scopes = ScopeRepository(db)
         changes = SourceChanges(db)
@@ -137,16 +139,20 @@ class _Bed:
         """The syncs the routes asked the leader for."""
         return [data for topics, data in self.pubsub.published if topics == _WEBHOOK_TOPIC]
 
+    async def lead(self, data: dict[str, Any]) -> None:
+        """Let the leader run one sync."""
+        await self._leader.trigger(_WEBHOOK_TOPIC, data)
+
     async def deliver(self) -> None:
         """Let the leader run each sync asked for since the last time."""
         syncs = self.syncs()
         for data in syncs[self._delivered :]:
-            await self._leader.trigger(_WEBHOOK_TOPIC, data)
+            await self.lead(data)
         self._delivered = len(syncs)
 
     async def sync(self) -> None:
         """A sync of the scope that no PUT asked for."""
-        await self._leader.trigger(_WEBHOOK_TOPIC, {"scope_id": SCOPE_ID, "force_fetch": True})
+        await self.lead({"scope_id": SCOPE_ID, "force_fetch": True})
 
     def changed_at(self) -> int | None:
         """The stored time of the last change of the scope's filters."""
@@ -514,18 +520,22 @@ async def test_a_request_is_served_as_before_while_the_times_cannot_be_read(
 
     assert [(r.status_code, r.json()["old_hash"]) for r in during] == [(200, head)] * 3
     assert after.json()["old_hash"] is None
-    about = "from Redis when the filters of scopes last changed"
+    about = "from Redis when the sources of scopes last changed"
     [warned] = starting_with(logs.emitted, f"Could not read {about}")
     assert warned["level"].name == "WARNING"
-    assert len(starting_with(logs.emitted, "Read from Redis again when the filters")) == 1
+    assert len(starting_with(logs.emitted, "Read from Redis again when the sources")) == 1
 
 
+@pytest.mark.parametrize("has_a_base", [True, False])
 @pytest.mark.asyncio
-async def test_a_request_with_a_base_reads_the_times_once(bed: _Bed, origin: GitOrigin) -> None:
+async def test_a_request_reads_when_the_source_changed_in_one_round_trip(
+    bed: _Bed, origin: GitOrigin, *, has_a_base: bool
+) -> None:
+    """Whatever the client holds. Fails when the filters and the move are read one by one."""
     head = await _client_at_the_head(bed, origin)
     bed.redis.hash_reads = 0
 
-    assert (await bed.policy(head)).json()["old_hash"] == head
+    assert (await bed.policy(head if has_a_base else None)).json()["hash"] == head
 
     assert bed.redis.hash_reads == 1
 
@@ -560,14 +570,56 @@ async def times(
         db = FakeRedis().db()
         yield SourceChanges(db), db
         return
-    key = f"opal-test:{uuid4().hex}"
-    monkeypatch.setattr(source_changes, "_FILTERS_KEY", key)
+    filters_key, moves_key = (f"opal-test:{uuid4().hex}" for _ in range(2))
+    monkeypatch.setattr(source_changes, "_FILTERS_KEY", filters_key)
+    monkeypatch.setattr(source_changes, "_MOVES_KEY", moves_key)
     db = RedisDB(f"redis://{REDIS_HOST}:{REDIS_PORT}")
     try:
         yield SourceChanges(db), db
     finally:
-        await db.delete(key)
+        await db.delete(filters_key)
+        await db.delete(moves_key)
         await db.close()
+
+
+async def _filters_at(changes: SourceChanges, scope_id: str) -> int | None:
+    return (await changes.last_changes(scope_id, "no move")).filters_at
+
+
+@pytest.mark.asyncio
+async def test_the_time_of_a_change_and_of_a_move_are_told_apart(
+    times: tuple[SourceChanges, RedisDB], clock: ManualTime
+) -> None:
+    """Fails when the two values of the one read are taken for each other."""
+    changes, _ = times
+    await changes.note_filter_change("a")
+    clock.now = NOW + 5
+    await changes.note_move("a place")
+
+    assert await changes.last_changes("a", "a place") == (NOW, NOW + 5)
+    assert await changes.last_changes("a", "another") == (NOW, None)
+    assert await changes.last_changes("b", "a place") == (None, NOW + 5)
+
+
+@pytest.mark.asyncio
+async def test_the_times_of_moves_to_places_no_scope_is_on_are_forgotten_after_a_week(
+    times: tuple[SourceChanges, RedisDB], clock: ManualTime
+) -> None:
+    """The place of a stored scope keeps its time, however old.
+
+    Fails when a move is kept for as long as its scope is stored: each branch a scope was ever on
+    would stay.
+    """
+    changes, _ = times
+    for place in ["now", "before", "lately"]:
+        clock.now = NOW + _WEEK if place == "lately" else NOW
+        await changes.note_move(place)
+    clock.now = NOW + _WEEK + 1
+
+    await changes.forget_gone_scopes({"a"}, {"now"})
+
+    left = [(await changes.last_changes("a", i)).moved_at for i in ["now", "before", "lately"]]
+    assert left == [NOW, None, NOW + _WEEK]
 
 
 @pytest.mark.asyncio
@@ -581,9 +633,9 @@ async def test_the_times_of_scopes_gone_for_a_week_are_forgotten(
         await changes.note_filter_change(scope_id)
     clock.now = NOW + _WEEK + 1
 
-    await changes.forget_gone_scopes({"stored"})
+    await changes.forget_gone_scopes({"stored"}, set())
 
-    left = [await changes.last_filter_change(i) for i in ["stored", "gone", "gone lately"]]
+    left = [await _filters_at(changes, i) for i in ["stored", "gone", "gone lately"]]
     assert left == [NOW, None, NOW + _WEEK]
 
 
@@ -603,8 +655,8 @@ async def test_a_time_stored_again_since_the_sweep_read_it_stays(
         *(b"b", str(NOW).encode()),
     )
 
-    assert await changes.last_filter_change("a") == NOW
-    assert await changes.last_filter_change("b") is None
+    assert await _filters_at(changes, "a") == NOW
+    assert await _filters_at(changes, "b") is None
 
 
 @pytest.mark.parametrize("value", ["", "soon", "-5", "9" * 19])
@@ -614,5 +666,6 @@ async def test_a_stored_value_that_is_no_time_counts_as_none(
 ) -> None:
     changes, db = times
     await db.set_hash_field(source_changes._FILTERS_KEY, "a", value)
+    await db.set_hash_field(source_changes._MOVES_KEY, "a place", value)
 
-    assert await changes.last_filter_change("a") is None
+    assert await changes.last_changes("a", "a place") == (None, None)

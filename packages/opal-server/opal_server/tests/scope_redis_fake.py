@@ -66,10 +66,6 @@ class FakeRedis:
         prefix = match.removesuffix("*")
         return 0, [key.encode() for key in self.values if key.startswith(prefix)]
 
-    async def hget(self, key: str, field: str) -> bytes | None:
-        self.hash_reads += 1
-        return self._hash(key).get(field.encode())
-
     async def hset(self, key: str, field: str, value: str) -> int:
         self._hash(key)[field.encode()] = value.encode()
         self.written.append(key)
@@ -93,11 +89,12 @@ class FakeRedis:
 
 
 class _Pipeline:
-    """A pipeline of GETs, or of RedisDB.replace_many's scripts."""
+    """A pipeline of GET, of HGET, or of RedisDB.replace_many's scripts."""
 
     def __init__(self, redis: FakeRedis) -> None:
         self._redis = redis
         self._gets: list[str] = []
+        self._fields: list[tuple[str, str]] = []
         self._scripts: list[tuple[str, bytes, str]] = []
 
     async def __aenter__(self) -> Self:
@@ -109,11 +106,17 @@ class _Pipeline:
     def get(self, key: bytes | str) -> None:
         self._gets.append(_bytes(key).decode())
 
+    def hget(self, key: str, field: str) -> None:
+        self._fields.append((key, field))
+
     def eval(self, script: str, _keys: int, key: str, expected: bytes, value: str) -> None:
         assert script == _REPLACE_SCRIPT
         self._scripts.append((key, expected, value))
 
     async def execute(self) -> list[bytes | int | None]:
+        if self._fields:
+            self._redis.hash_reads += 1
+            return [self._redis._hash(key).get(field.encode()) for key, field in self._fields]
         return [self._redis.values.get(key) for key in self._gets] + [
             self._replace(*script) for script in self._scripts
         ]

@@ -566,6 +566,7 @@ opal_server.redis_utils:RedisDB.delete async function (key)
 opal_server.redis_utils:RedisDB.get async function (key)
 opal_server.redis_utils:RedisDB.get_many async function (keys)
 opal_server.redis_utils:RedisDB.hash_field async function (key, field)
+opal_server.redis_utils:RedisDB.hash_fields async function (fields)
 opal_server.redis_utils:RedisDB.hash_pages async function (key)
 opal_server.redis_utils:RedisDB.redis_connection attribute
 opal_server.redis_utils:RedisDB.replace_many async function (replacements)
@@ -776,13 +777,18 @@ opal_server.scopes.service:ScopesService.sync_scopes async function (*, only_pol
 opal_server.scopes.service:ScopesService.tell_owed_scopes async function ()
 opal_server.scopes.service:is_rego_source_file function (f, extensions=...)
 opal_server.scopes.source_changes module
+opal_server.scopes.source_changes:LastChanges class (typing.NamedTuple)
+opal_server.scopes.source_changes:LastChanges.filters_at attribute
+opal_server.scopes.source_changes:LastChanges.moved_at attribute
 opal_server.scopes.source_changes:SourceChanges class ()
 opal_server.scopes.source_changes:SourceChanges.__init__ function (redis_db)
-opal_server.scopes.source_changes:SourceChanges.forget_gone_scopes async function (stored)
-opal_server.scopes.source_changes:SourceChanges.last_filter_change async function (scope_id)
+opal_server.scopes.source_changes:SourceChanges.forget_gone_scopes async function (stored, places)
+opal_server.scopes.source_changes:SourceChanges.last_changes async function (scope_id, moved_to)
 opal_server.scopes.source_changes:SourceChanges.note_filter_change async function (scope_id)
+opal_server.scopes.source_changes:SourceChanges.note_move async function (moved_to)
 opal_server.scopes.source_changes:filters_fingerprint function (source)
 opal_server.scopes.source_changes:is_from_before function (commit_time, filters_changed_at)
+opal_server.scopes.source_changes:move_field function (scope_id, source_id, branch)
 opal_server.scopes.source_url module
 opal_server.scopes.source_url:ALLOWED_HOSTS_SETTING attribute
 opal_server.scopes.source_url:ALLOW_LOCAL_ADDRESSES_SETTING attribute

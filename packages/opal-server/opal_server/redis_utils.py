@@ -61,7 +61,7 @@ class RedisDB:
         # closes idle connections, the pool hands out closed connections as
         # open ones, and the first command on each would fail. A Redis that
         # is down fails the second try too. GET, SET, DEL, SCAN, HGET, HSET,
-        # HSCAN and a pipeline of GETs can each be sent twice, and so can
+        # HSCAN and a pipeline of GET or of HGET can each be sent twice, and so can
         # replace_many()'s pipeline: a key it stored before its connection was
         # lost is reported as stored, unless another write changed it in
         # between. set_if_absent() reports such a key as not stored.
@@ -283,6 +283,22 @@ class RedisDB:
             The value, or None.
         """
         return cast("bytes | None", await self._redis.hget(key, field))
+
+    async def hash_fields(self, fields: Sequence[tuple[str, str]]) -> list[bytes | None]:
+        """Return the values of a few fields, of one hash or of several, in one round trip.
+
+        Single-key commands only, as in get_many().
+
+        Args:
+            fields: The key of the hash and the field, of each value to read.
+
+        Returns:
+            The values in their order, None for one Redis does not hold.
+        """
+        async with self._redis.pipeline(transaction=False) as pipe:
+            for key, field in fields:
+                pipe.hget(key, field)
+            return cast("list[bytes | None]", await pipe.execute())
 
     async def set_hash_field(self, key: str, field: str, value: str) -> None:
         """Store ``value`` in ``field`` of the hash ``key``, over the one it holds.
