@@ -11,6 +11,7 @@ from contextlib import (
     AsyncExitStack,
     asynccontextmanager,
     nullcontext,
+    suppress,
 )
 from dataclasses import replace
 from functools import partial
@@ -84,7 +85,7 @@ from opal_common.utils import get_authorization_header
 from pydantic_core import to_jsonable_python
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Sequence
+    from collections.abc import AsyncGenerator, Coroutine, Sequence
     from types import TracebackType
 
     from fastapi_websocket_rpc.rpc_channel import RpcChannel
@@ -132,6 +133,23 @@ def _handle_url_takes_validators(fetcher: DataFetcher) -> bool:
         or (parameter.name == "validators" and parameter.kind in _BY_KEYWORD)
         for parameter in signature.parameters.values()
     )
+
+
+async def _wait_for_any(
+    *waits: Coroutine[object, object, object], longest: float | None = None
+) -> None:
+    """Awaits until one of ``waits`` ends, for ``longest`` seconds at most, and ends the others."""
+    tasks = [asyncio.create_task(wait) for wait in waits]
+    try:
+        await asyncio.wait(tasks, timeout=longest, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.wait(tasks)
+
+
+class _OlderEntryFirstError(Exception):
+    """A patch changes data that the store lacks, and that an older entry under way may bring."""
 
 
 def _source(entry: DataSourceEntry) -> tuple[str, str]:
@@ -863,7 +881,8 @@ class DataUpdater:
              since the fetch began: newer data may have replaced the entry, or an older entry
              may have been written with newer data. Then the entry is fetched again, without
              that lock.
-          7. Write the data into the policy store.
+          7. Write the data into the policy store. A patch of data that the store lacks waits,
+             without a lock or a slot, while an older entry that may bring it is under way.
           8. Collect a report (success/failure, hash of the data, etc.). An entry that was
              not saved is fetched again later (see _retry), and reported once more when it
              is saved.
@@ -893,28 +912,14 @@ class DataUpdater:
                 if isinstance(turn, PendingEntry):
                     await self._wait_for_older_patches(turn)
 
-                transaction_context = self._policy_store.transaction_context(
+                async with self._policy_store.transaction_context(
                     update.id,
                     transaction_type=TransactionType.data,
-                )
-
-                # The slot, which caps the peak in-flight working set, is taken after the
-                # fetch lock, so entries queued on one busy path cannot use up the slots and
-                # hold back entries for other paths.
-                async with transaction_context as store_transaction, AsyncExitStack() as fetch_lock:
-                    await fetch_lock.enter_async_context(
-                        self._fetch_lock.lock(self._lock_path(entry))
-                    )
-                    async with self._update_slot:
-                        if self._is_replaced(config_load):
-                            break
-                        if isinstance(turn, PendingEntry):
-                            reports.append(
-                                await self._fetch_and_save_data(turn, store_transaction, fetch_lock)
-                            )
-                            self._pending.end_turns(turn)
-                        else:
-                            reports.append(self._refuse(entry, turn, store_transaction))
+                ) as store_transaction:
+                    report = await self._take_turn(entry, turn, config_load, store_transaction)
+                if report is None:
+                    break
+                reports.append(report)
         finally:
             self._pending.end_turns(*(turn for _, turn in turns if isinstance(turn, PendingEntry)))
         # newer data kept for this update's entries while they waited may now be for late ones alone
@@ -970,6 +975,63 @@ class DataUpdater:
             if isinstance(turn, PendingEntry):
                 self._pending.queue(turn)
         return turns
+
+    async def _take_turn(
+        self,
+        entry: DataSourceEntry,
+        turn: PendingEntry | str,
+        config_load: int | None,
+        store_transaction: PolicyStoreTransactionContextManager,
+    ) -> DataEntryReport | None:
+        """Fetches and saves an entry, or refuses it, in its turn.
+
+        The slot, which caps the peak in-flight working set, is taken after the fetch lock, so
+        entries queued on one busy path cannot use up the slots and hold back entries for other
+        paths.
+
+        Returns:
+            The entry's report. None once a newer data sources configuration replaced its update.
+        """
+        while True:
+            async with AsyncExitStack() as fetch_lock:
+                await fetch_lock.enter_async_context(self._fetch_lock.lock(self._lock_path(entry)))
+                async with self._update_slot:
+                    if self._is_replaced(config_load):
+                        return None
+                    if isinstance(turn, str):
+                        return self._refuse(entry, turn, store_transaction)
+                    with suppress(_OlderEntryFirstError):
+                        report = await self._fetch_and_save_data(
+                            turn, store_transaction, fetch_lock
+                        )
+                        self._pending.end_turns(turn)
+                        return report
+            await self._wait_for_older_entry(turn, store_transaction)
+
+    async def _wait_for_older_entry(
+        self, item: PendingEntry, store_transaction: PolicyStoreTransactionContextManager
+    ) -> None:
+        """Waits until an older entry of the same data had its turn, or ``item`` was replaced.
+
+        Any of them may have brought what the store lacks. The wait holds no lock and no slot, as
+        they need both.
+        """
+        older = self._pending.queued_before(item)
+        self._pending.forget_fetch(item)
+        if item.entry.data is None:
+            # it is fetched anew, and may change other data then
+            item.write.forget_data()
+        store_transaction._forget_actions()  # noqa: SLF001  # a public name would go to the store
+        if older:
+            logger.info(
+                "Data entry for {entry} changes data that the policy store does not have yet: it "
+                "waits for data entry for {older}",
+                entry=self._name(item.entry),
+                older=self._name(older[0].entry),
+            )
+            await _wait_for_any(
+                item.turn_over.wait(), *(earlier.turn_over.wait() for earlier in older)
+            )
 
     async def _wait_for_older_patches(self, item: PendingEntry) -> None:
         """Waits while an older patch of the same data waits for its turn, if ``item`` is a patch.
@@ -1083,6 +1145,9 @@ class DataUpdater:
         Returns:
             DataEntryReport: Whether data was fetched, saved, and the computed hash for the
                 data if it was fetched.
+
+        Raises:
+            _OlderEntryFirstError: It is to be tried again after an older entry (see _save_data).
         """
         entry = item.entry
         if item.gone.is_set():
@@ -1355,12 +1420,28 @@ class DataUpdater:
         data_hash: str,
         store_transaction: PolicyStoreTransactionContextManager,
     ) -> DataEntryReport:
-        """Saves the data fetched for an entry, or has it tried again when that failed."""
+        """Saves the data fetched for an entry, or has it tried again when that failed.
+
+        Raises:
+            _OlderEntryFirstError: It is a patch of data that the store lacks, and an older entry
+                under way may bring it. The store has nothing of the patch.
+        """
         entry = item.entry
         saved, error = True, ""
+        may_come_first = False
+        if item.write.is_patch:
+            item.write.know(result)
+            may_come_first = bool(self._pending.queued_before(item))
+        if may_come_first and self._may_be_saved_in_part(item, result):
+            raise _OlderEntryFirstError
         try:
-            await self._save_with_newer(item, result, data_hash, store_transaction)
+            # the store need not try again for data that waits for this path's lock
+            await self._save_with_newer(
+                item, result, data_hash, store_transaction, data_may_come=not may_come_first
+            )
         except Exception as e:
+            if may_come_first and is_patch_before_its_data(e):
+                raise _OlderEntryFirstError from e
             # No raw exception in the message: str(e) can carry a credentialed URL.
             logger.exception("Failed to save data update to policy-store")
             saved = False
@@ -1379,8 +1460,17 @@ class DataUpdater:
         data: JsonableValue,
         data_hash: str,
         store_transaction: PolicyStoreTransactionContextManager,
+        *,
+        data_may_come: bool,
     ) -> bool:
         """Saves the data of an entry, with the newer data that it would undo put into it.
+
+        Args:
+            item (PendingEntry): The entry.
+            data (JsonableValue): Its data.
+            data_hash (str): The hash of ``data``.
+            store_transaction (PolicyStoreTransactionContextManager): The store's transaction.
+            data_may_come (bool): Whether what a patch lacks may arrive a moment later.
 
         Returns:
             bool: Whether it was written. It is not when newer data replaced all of it.
@@ -1397,7 +1487,7 @@ class DataUpdater:
             item.entry,
             data,
             store_transaction,
-            data_may_come=not item.was_late_before_policy,
+            data_may_come=data_may_come,
         )
         return True
 
@@ -1457,17 +1547,21 @@ class DataUpdater:
     def _policy_may_bring_data_for(
         self, item: PendingEntry, data: JsonableValue, error: Exception
     ) -> bool:
-        """Whether the store lacks what a patch changes, and its first policy is still to come.
-
-        Not for a patch that is split by root key if to write it twice could change the data
-        twice: the store may have taken a part of it.
-        """
+        """Whether the store lacks what a patch changes, and its first policy is still to come."""
         return (
             item.write.is_patch
             and is_patch_before_its_data(error)
-            and (item.write.is_repeatable or not isinstance(data, dict))
+            and not self._may_be_saved_in_part(item, data)
             and self._policy_store.awaits_policy()
         )
+
+    @staticmethod
+    def _may_be_saved_in_part(item: PendingEntry, data: JsonableValue) -> bool:
+        """Whether the store may have a part of a patch that it refused, and must not get it twice.
+
+        That is one that is split by root key, if to write it twice could change the data twice.
+        """
+        return isinstance(data, dict) and not item.write.is_repeatable
 
     def _keep_late(self, item: PendingEntry) -> None:
         """Has an entry that was not saved tried again, unless its task does that already.
@@ -1661,16 +1755,9 @@ class DataUpdater:
         bring it as well.
         """
         longest = retry_wait(item.retries) if self._holds_back_ready(item.entry) else None
-        waits = [
-            asyncio.create_task(self._policy_store.wait_for_policy()),
-            asyncio.create_task(item.older_gone.wait()),
-        ]
-        try:
-            await asyncio.wait(waits, timeout=longest, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for wait in waits:
-                wait.cancel()
-            await asyncio.wait(waits)
+        await _wait_for_any(
+            self._policy_store.wait_for_policy(), item.older_gone.wait(), longest=longest
+        )
 
     async def _fetch_again(self, item: PendingEntry) -> JsonableValue | None:
         """Fetches the data of a late entry, with one request, unless it is here."""
@@ -1716,7 +1803,13 @@ class DataUpdater:
             )
             item.is_being_saved = True
             try:
-                is_written = await self._save_with_newer(item, data, data_hash, store_transaction)
+                is_written = await self._save_with_newer(
+                    item,
+                    data,
+                    data_hash,
+                    store_transaction,
+                    data_may_come=not item.was_late_before_policy,
+                )
             except Exception as error:  # noqa: BLE001  # any failure is looked into
                 item.is_being_saved = False
                 self._log_failed_retry(item, error)
@@ -2009,11 +2102,17 @@ class DataUpdater:
         )
         if save_method == "PUT":
             await tx.set_policy_data(data, path=path)
-        elif data_may_come:
+        elif data_may_come or not self._store_can_try_once():
             await tx.patch_policy_data(data, path=path)
         else:
-            # only a store that has the data updater wait for its policy takes the argument
             await tx.patch_policy_data(data, path=path, data_may_come=False)
+
+    def _store_can_try_once(self) -> bool:
+        """Whether the store's patch_policy_data takes ``data_may_come`` (see awaits_policy)."""
+        # not in the interface of every store
+        patch = cast("Any", self._policy_store).patch_policy_data
+        signature = inspect.signature(patch, annotation_format=Format.FORWARDREF)
+        return "data_may_come" in signature.parameters
 
     @property
     def callbacks_reporter(self) -> CallbacksReporter:

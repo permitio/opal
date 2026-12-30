@@ -18,7 +18,8 @@ older value after a newer one. So:
   turn* until the entries of the update before it were tried. Meanwhile it counts as one that is
   not saved yet, so that an entry of a later update that is saved first is not undone by it. A
   patch also waits until the turn of an older patch of the same data is over, as it would for one
-  that is late.
+  that is late. So it does for an older document whose fetch is slow, if the store lacks what it
+  changes; if not, it goes ahead.
 - Two entries of the same data may be fetched at once, when the first fetch is slow. Which of them
   has the newer data is not known then, so once the older entry was written, the newer one is
   fetched again: see ``PendingEntries.outdate_fetches``.
@@ -530,6 +531,10 @@ class PendingEntries:
         documents = self._documents.older(write.order, write)
         patches = self._patches.older(write.order, write)
         return sorted(documents + patches, key=_order)
+
+    def queued_before(self, item: PendingEntry) -> list[PendingEntry]:
+        """Those of the older entries of the same data that wait for their turn, in order."""
+        return [older for older in self.older_than(item) if older in self._queued]
 
     def newer_than(self, item: PendingEntry) -> list[Write]:
         """The saved data that ``item`` would undo, in order."""

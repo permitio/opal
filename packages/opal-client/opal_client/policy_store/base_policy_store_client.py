@@ -148,6 +148,10 @@ class AbstractPolicyStore:
         data that the store lacks until ``wait_for_policy()`` returns, and then tries it once more:
         it passes ``data_may_come=False`` to ``patch_policy_data``, for the store to make one
         attempt. Default is False: such a patch is given up.
+
+        A store whose ``patch_policy_data`` has that parameter also gets it for a patch that comes
+        while an older update of the same data is being fetched. The updater tries the patch once
+        more after that one.
         """
         return False
 
@@ -227,6 +231,10 @@ class PolicyStoreTransactionContextManager(AbstractPolicyStore):
 
     def _update_remote_status(self, url: str, *, status: bool, error: str | None) -> None:
         self._remotes_status.append({"remote_url": url, "succeed": status, "error": error})
+
+    def _forget_actions(self) -> None:
+        """Notes that the store took nothing of what was called so far: it is all called again."""
+        self._actions.clear()
 
     async def __aenter__(self) -> Self:
         await self._store.start_transaction(transaction_id=self._transaction_id)

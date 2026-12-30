@@ -24,11 +24,13 @@ from opal_client.config import opal_client_config
 from opal_client.data import updater
 from opal_client.tests.data_entry_keeps_retrying_test import (
     ALICE,
+    LOG,
     STUCK,
     USERS,
     _Client,
     _config_entry,
     _entry,
+    _loud,
     _patch,
     _put,
     _retry_after,
@@ -39,7 +41,9 @@ from opal_client.tests.data_entry_keeps_retrying_test import (
 from opal_common.fetcher.conditional import CacheValidators, NotModified, ValidatedData
 from opal_common.fetcher.events import FetcherConfig
 from opal_common.schemas.data import DataUpdateReport, JsonableValue
+from opal_common.schemas.store import JSONPatchAction
 from opal_common.tests.loop_clock import LoopClock, loop_turns
+from opal_common.tests.redaction_fixtures import capture_logs
 
 BOB = "https://data.example/bob"
 #: how long a fetch may take before later ones go ahead, in most of these tests: only a test that
@@ -212,23 +216,200 @@ async def test_a_document_that_comes_late_has_the_newer_data_put_into_it(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("patience")
-async def test_a_patch_that_goes_ahead_of_the_document_it_changes_is_saved_after_it(
+@pytest.mark.parametrize("url", ["", ALICE], ids=["inline", "from a url"])
+async def test_a_patch_waits_for_the_first_fetch_of_the_document_it_changes(
+    client: _HeldClient, clock: LoopClock, *, url: str
+) -> None:
+    """At a start the store has nothing to patch until that slow fetch ends.
+
+    The update of another path takes the only slot meanwhile.
+    """
+    client.updater._max_concurrent_data_updates = 2
+    client.updater._make_slots()
+    patch = _patch("/users", ("/alice/version", 2))
+    if url:
+        client.sources.documents[url] = [{"op": "add", "path": "/alice/version", "value": 2}]
+        patch = _entry(url, "/users", "PATCH")
+    document = await client.send(_entry(USERS, "/users"))
+    fetch = await client.sources.begun(USERS)
+    clock.advance(PATIENCE)
+    with capture_logs() as logs:
+        patched = await client.send(patch)
+        await _until(lambda: client.store.refused == 1)
+        await client.update(_put("/groups", {}))
+        assert [report.update_id for report in client.reports] == ["update-3"]
+
+        fetch.answer(_users(alice=1))
+
+        assert _saved(await client.first_report(patched)) == [True]
+    assert _saved(await client.first_report(document)) == [True]
+    assert client.store.document == {"users": _users(alice=2), "groups": {}}
+    assert len(client.reports) == 3
+    assert client.store.transactions == [True, True, True]
+    assert not _loud(logs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_a_patch_goes_ahead_of_a_hanging_fetch_of_a_document_that_is_there(
+    client: _HeldClient, clock: LoopClock
+) -> None:
+    await client.update(_put("/users", _users(alice=1)))
+    hanging = await client.send(_entry(USERS, "/users"))
+    fetch = await client.sources.begun(USERS)
+    clock.advance(PATIENCE)
+
+    assert _saved(await client.update(_patch("/users", ("/alice/version", 2)))) == [True]
+    assert client.store.document == {"users": _users(alice=2)}
+
+    fetch.answer(_users(alice=1, bob=1))
+    assert _saved(await client.first_report(hanging)) == [True]
+    assert _versions(client.store.history) == [1, 2, 2]
+    assert client.store.document == {"users": _users(alice=2, bob=1)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_a_patch_is_saved_once_any_older_update_brought_its_document(
+    client: _HeldClient, clock: LoopClock
+) -> None:
+    """The first of the two hangs, and need not end for the patch to be saved."""
+    await client.send(_entry(USERS, "/users"))
+    hanging = await client.sources.begun(USERS)
+    clock.advance(PATIENCE)
+    await client.send(_entry(ALICE, "/users/alice"))
+    fetch = await client.sources.begun(ALICE)
+    clock.advance(2 * PATIENCE)
+    patched = await client.send(_patch("/users", ("/alice/version", 2)))
+    await _until(lambda: client.store.refused == 1)
+
+    fetch.answer({"version": 1})
+
+    assert _saved(await client.first_report(patched)) == [True]
+    assert not hanging.answered.done()
+    assert _versions(client.store.history) == [1, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_a_patch_that_waits_is_replaced_by_newer_data(
+    client: _HeldClient, clock: LoopClock
+) -> None:
+    await client.send(_entry(USERS, "/users"))
+    hanging = await client.sources.begun(USERS)
+    clock.advance(PATIENCE)
+    patched = await client.send(_patch("/users", ("/alice/version", 2)))
+    await _until(lambda: client.store.refused == 1)
+
+    await client.update(_put("/users/alice", {"version": 3}))
+
+    assert _saved(await client.first_report(patched)) == [True]
+    assert not hanging.answered.done()
+    assert client.store.document == {"users": _users(alice=3)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_a_patch_is_late_when_the_document_it_waited_for_is(
     client: _HeldClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The store has nothing to patch before. The next retry by itself is an hour away."""
-    _retry_after(monkeypatch, 3600)
+    """As a patch is whose document failed before it came: both are saved, one after the other."""
+    _retry_after(monkeypatch, 0.002)
     await client.send(_entry(USERS, "/users"))
     fetch = await client.sources.begun(USERS)
     clock.advance(PATIENCE)
-    patched = await client.update(_patch("/users", ("/alice/version", 2)))
-    assert _saved(patched) == [False]
+    patched = await client.send(_patch("/users", ("/alice/version", 2)))
+    await _until(lambda: client.store.refused == 1)
 
-    fetch.answer(_users(alice=1))
-    await _until(lambda: len(client.reports) == 3)
+    fetch.fail()
+    assert _saved(await client.first_report(patched)) == [False]
+    (await client.sources.begun(USERS)).answer(_users(alice=1))
+    await _until(lambda: len(client.reports) == 4)
 
+    assert client.reports[-1].update_id == patched
     assert _saved(client.reports[-1]) == [True]
-    assert client.reports[-1].update_id == patched.update_id
-    assert client.store.document == {"users": _users(alice=2)}
+    assert _versions(client.store.history) == [1, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_later_patches_wait_for_one_that_waits_for_its_document(
+    client: _HeldClient, clock: LoopClock
+) -> None:
+    await client.send(_entry(LOG, "/log"))
+    fetch = await client.sources.begun(LOG)
+    clock.advance(PATIENCE)
+    for number in range(2, 5):
+        last = await client.send(_patch("/log", ("/-", number)))
+    await _until(lambda: client.store.refused == 1)
+
+    fetch.answer([1])
+
+    assert _saved(await client.first_report(last)) == [True]
+    assert client.store.document == {"log": [1, 2, 3, 4]}
+    assert client.store.refused == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_a_patch_of_several_root_keys_is_written_once(
+    client: _HeldClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each key is a write of its own, and the store has a part of them when it refuses one.
+
+    To write the patch again would add the item to the log twice.
+    """
+    monkeypatch.setattr(opal_client_config, "SPLIT_ROOT_DATA", True)
+    await client.update(_put("/log", [1]))
+    await client.send(_entry(USERS, "/users"))
+    fetch = await client.sources.begun(USERS)
+    clock.advance(PATIENCE)
+    patch = {
+        "log": [{"op": "add", "path": "/-", "value": 2}],
+        "users": [{"op": "add", "path": "/alice/version", "value": 2}],
+    }
+    patched = await client.send(
+        _put("/", patch).model_copy(update={"save_method": "PATCH"}),
+    )
+    await loop_turns()
+    fetch.answer(_users(alice=1))
+
+    assert _saved(await client.first_report(patched)) == [True]
+    assert client.store.document == {"log": [1, 2], "users": _users(alice=2)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_a_patch_that_waits_for_its_document_is_tried_once_for_now(
+    client: _HeldClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store would try it again after a while, and the document could not be saved until then.
+
+    Once no older update is under way, the store may do so: a data file may bring the document.
+    """
+    attempts: list[bool] = []
+    patch_policy_data = client.store.patch_policy_data
+
+    async def patch(
+        policy_data: list[JSONPatchAction],
+        path: str = "",
+        transaction_id: str | None = None,
+        *,
+        data_may_come: bool = True,
+    ) -> None:
+        attempts.append(data_may_come)
+        await patch_policy_data(policy_data, path, transaction_id)
+
+    monkeypatch.setattr(client.store, "patch_policy_data", patch)
+    await client.send(_entry(USERS, "/users"))
+    fetch = await client.sources.begun(USERS)
+    clock.advance(PATIENCE)
+    patched = await client.send(_patch("/users", ("/alice/version", 2)))
+    await _until(lambda: client.store.refused == 1)
+    fetch.answer(_users(alice=1))
+
+    assert _saved(await client.first_report(patched)) == [True]
+    assert attempts == [False, True]
 
 
 @pytest.mark.asyncio
