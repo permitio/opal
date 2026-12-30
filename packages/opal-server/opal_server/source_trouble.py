@@ -4,8 +4,9 @@ A clone's failure backoff (GitPolicyFetcher.source_backoff) says how long passes
 and counts only the failures of passes and of what was asked for. This says that a clone's last
 clone or fetch failed, whatever ran it: a try again of a failed refresh too, and a host name that
 could not be looked up. An op that was not tried (the source in backoff, no git slot free, a clone
-in use) says nothing about its repository, and is not noted here. The remote check ends a trouble
-too, when the repository answers it.
+in use) says nothing about its repository, and is not noted here. The remote check notes a failure
+too when the disk is too full for its git, which is so for a fetch then as well. And it ends a
+trouble, when the repository answers it.
 
 Used on the event loop only.
 """

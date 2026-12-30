@@ -462,7 +462,7 @@ class RemoteCheckTask:
             self._host_answered(source)
             self._changed.set()
         if source.failures:
-            source.cut_off = True
+            source.cut_off, source.own_trouble = True, False
         if source.gone or source.failures:
             self.hurry(source_id)
 
@@ -745,6 +745,11 @@ class RemoteCheckTask:
         """Note that the source's remote gave no good list."""
         failure = _failure_of(error)
         if failure is _Failure.NOT_ASKED:
+            if isinstance(error, LowDiskSpaceError):
+                # It fails the source's fetches too, so it counts as one that failed.
+                source_trouble.note_failure(
+                    source.source_id, TroubleKind.UNREACHABLE, required=source.required
+                )
             self._not_asked(source, error)
             return
         source.cut_off = False
@@ -800,7 +805,7 @@ class RemoteCheckTask:
                 # All are due now: one that was hurried while the host was down is not ahead.
                 other.hurried = False
                 other.due, other.cut_off = min(other.due, now), True
-                other.awaited = False
+                other.awaited = other.own_trouble = False
             if others:
                 logger.info(
                     "The git host {host} answers again: checking its {count} scope repositories",
@@ -840,7 +845,7 @@ class RemoteCheckTask:
 
 def _failing_since(source: _Source) -> dt.datetime | None:
     """When a source's failures in a row began, once they count (RemoteCheck.required_failing)."""
-    if source.cut_off:
+    if source.cut_off and not source.own_trouble:
         return None
     trouble, host = source_trouble.troubles.get(source.source_id), source.host
     fetches = 0 if trouble is None else trouble.failures

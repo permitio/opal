@@ -994,6 +994,32 @@ async def test_a_required_repository_fails_from_its_second_failed_list_in_a_row(
 
 
 @pytest.mark.asyncio
+async def test_a_full_disk_after_an_outage_has_a_required_repository_fail_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its host answers, which would end it. But its own next check does not get to ask."""
+    _every(monkeypatch, 100_000)
+    required, other = _Repo("r0"), _Repo("r1")
+    _requires(monkeypatch, required)
+    for repo in (required, other):
+        repo.error = GitCliTimeoutError("git ran past its timeout")
+    async with _Kit(_Server(required, other)).running() as kit:
+        await kit.hurry("r0")
+        assert list(kit.check.required_failing()) == ["r0"]
+
+        required.error, other.error = LowDiskSpaceError("the disk is full"), None
+        required.held = asyncio.Event()
+        kit.check.fetched("r1")
+        await kit.settled()
+        assert kit.server.under_way == ["r0"]
+        assert kit.check.required_failing() == {}
+        required.held.set()
+        await kit.settled()
+        await kit.advance(30)
+        assert list(kit.check.required_failing()) == ["r0"]
+
+
+@pytest.mark.asyncio
 async def test_the_only_repository_of_a_host_fails_with_its_first_unanswered_list(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
