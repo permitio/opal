@@ -10,12 +10,14 @@ at the head of ``dev``. The clones and the syncs are the real ones.
 
 import errno
 import os
+import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pygit2
 import pytest
+from opal_common.schemas.policy import PolicyBundle
 from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
@@ -67,15 +69,15 @@ class _Server:
     async def starts(self) -> dict[str, str]:
         """The first pass; the commit each scope is served, whose clients were told of it."""
         await self.leader.runs_pass()
+        self._mark.touch()
         del self.leader.clients.notices[:]
         return {branch: self.serves(branch) for branch in ("master", "dev")}
 
-    def loses_the_head_of_dev(self) -> int:
-        """The clone's ref of ``dev`` names a commit it does not have; the clone's inode."""
+    def loses_the_head_of_dev(self) -> None:
+        """The clone's ref of ``dev`` names a commit it does not have."""
         ref = self.clone / ".git" / "refs" / "remotes" / "origin" / "dev"
         ref.parent.mkdir(parents=True, exist_ok=True)
         ref.write_text(f"{'1' * 40}\n")
-        return self.inode()
 
     def fetcher(self, branch: str) -> GitPolicyFetcher:
         scope = self.leader.store.scopes[branch]
@@ -85,9 +87,13 @@ class _Server:
         """The commit of the bundle that a client of the scope gets."""
         return self.fetcher(branch).make_bundle().hash
 
-    def inode(self) -> int:
-        """Another one once another clone is there."""
-        return self.clone.stat().st_ino
+    @property
+    def _mark(self) -> Path:
+        return self.clone / ".git" / "first-clone"
+
+    def has_its_first_clone(self) -> bool:
+        """Whether no other one took its place; that one can have the same inode."""
+        return self._mark.exists()
 
     def clones_beside(self) -> list[str]:
         """The directories left of clones that were made, or that made room."""
@@ -128,7 +134,7 @@ async def test_its_other_branches_are_served_until_the_host_is_back(
 ) -> None:
     """Deleted first, the clone leaves no scope a policy until the host answers."""
     heads = await server.starts()
-    damaged = server.loses_the_head_of_dev()
+    server.loses_the_head_of_dev()
     host = server.origin.path
     away = host.rename(tmp_path / "away")
 
@@ -138,7 +144,7 @@ async def test_its_other_branches_are_served_until_the_host_is_back(
     assert server.serves("master") == heads["master"]
     with pytest.raises(BranchHeadObjectMissingError):
         server.serves("dev")
-    assert server.inode() == damaged
+    assert server.has_its_first_clone()
     assert _tags(emitted, _DELETIONS) == []
 
     away.rename(host)
@@ -147,7 +153,7 @@ async def test_its_other_branches_are_served_until_the_host_is_back(
         await server.leader.refresh("dev")
 
     assert {b: server.serves(b) for b in heads} == {"master": pushed, "dev": heads["dev"]}
-    assert server.inode() != damaged
+    assert not server.has_its_first_clone()
     assert server.clones_beside() == []
     assert _tags(emitted, _DELETIONS) == [{"reason": "missing_object"}]
     assert len(starting_with(logs.deployed, f"Replacing invalid repo: {server.clone} ")) == 1
@@ -202,7 +208,7 @@ async def test_a_new_clone_past_the_limit_of_one_clone_leaves_the_damaged_one(
     """
     server = http_server
     heads = await server.starts()
-    damaged = server.loses_the_head_of_dev()
+    server.loses_the_head_of_dev()
     server.origin.commit("dev", {"big.bin": os.urandom(4 * _MIB)})
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_CLONE_BYTES", _MIB)
     problem = git_cli._DiskWatch.problem
@@ -218,7 +224,7 @@ async def test_a_new_clone_past_the_limit_of_one_clone_leaves_the_damaged_one(
 
     assert _tags(emitted, _FAILURES) == [{"op": "clone", "reason": "too_large"}]
     assert git_http.stalled.is_set() is not complete
-    assert server.inode() == damaged
+    assert server.has_its_first_clone()
     assert server.serves("master") == heads["master"]
     assert server.clones_beside() == []
     assert _tags(emitted, _DELETIONS) == []
@@ -255,7 +261,7 @@ async def test_without_room_for_two_the_damaged_clone_goes_first(
 ) -> None:
     """There is room for one and a half of it. Mutation: it is asked as for any other op."""
     heads = await server.starts()
-    damaged = server.loses_the_head_of_dev()
+    server.loses_the_head_of_dev()
     size = git_cli.git_dir_bytes(server.clone / ".git")
     if limit == "SCOPES_GIT_MIN_FREE_BYTES":
         _Disk(monkeypatch, server.clone.parent).size = _FLOOR + size * 3 // 2
@@ -268,7 +274,7 @@ async def test_without_room_for_two_the_damaged_clone_goes_first(
     _went_first(server, logs, limit)
     assert starting_with(logs.deployed, "Replacing") == []
     assert {branch: server.serves(branch) for branch in heads} == heads
-    assert server.inode() != damaged
+    assert not server.has_its_first_clone()
     assert _tags(emitted, _DELETIONS) == [{"reason": "missing_object"}]
     assert _tags(emitted, _FAILURES) == []
 
@@ -284,7 +290,7 @@ async def test_a_clone_stopped_for_want_of_room_is_made_once_the_damaged_one_is_
     server = http_server
     server.origin.commit("master", {"big.bin": os.urandom(2 * _MIB)})
     heads = await server.starts()
-    damaged = server.loses_the_head_of_dev()
+    server.loses_the_head_of_dev()
     heads["dev"] = server.origin.commit("dev", {"big.bin": os.urandom(3 * _MIB)})
     disk = _Disk(monkeypatch, server.clone.parent)
     disk.size = _FLOOR + 5 * _MIB + _MIB * 6 // 10
@@ -305,7 +311,7 @@ async def test_a_clone_stopped_for_want_of_room_is_made_once_the_damaged_one_is_
     assert git_http.stalled.is_set()
     _went_first(server, logs, "SCOPES_GIT_MIN_FREE_BYTES")
     assert {branch: server.serves(branch) for branch in heads} == heads
-    assert server.inode() != damaged
+    assert not server.has_its_first_clone()
     assert server.clones_beside() == []
     assert _tags(emitted, _DELETIONS) == [{"reason": "missing_object"}]
     assert _tags(emitted, _FAILURES) == []
@@ -317,12 +323,12 @@ async def test_on_a_disk_too_full_for_any_clone_the_damaged_one_stays(
 ) -> None:
     """Its room is not enough for a new one: without it no scope has a policy, and none comes."""
     heads = await server.starts()
-    damaged = server.loses_the_head_of_dev()
+    server.loses_the_head_of_dev()
     _Disk(monkeypatch, server.clone.parent).size = _FLOOR - 1
 
     await server.leader.refresh("dev")
 
-    assert server.inode() == damaged
+    assert server.has_its_first_clone()
     assert server.serves("master") == heads["master"]
     assert _tags(emitted, _DELETIONS) == []
     assert _tags(emitted, _FAILURES) == [{"op": "clone", "reason": "local"}]
@@ -335,7 +341,6 @@ async def test_between_the_two_renames_a_request_is_held_and_a_failure_undoes_th
 ) -> None:
     """The path is empty for that moment. Mutation: without the undo no clone is left."""
     await server.starts()
-    was = server.inode()
     rename = Path.rename
     held: list[bool] = []
 
@@ -366,9 +371,42 @@ async def test_between_the_two_renames_a_request_is_held_and_a_failure_undoes_th
         await cloned
 
     assert held == [True]
-    assert (server.inode() == was) is fails
+    assert server.has_its_first_clone() is fails
     assert server.clones_beside() == []
     pygit2.Repository(str(server.clone)).free()
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_read_the_damaged_clone_reads_the_new_one_with_the_same_inode(
+    server: _Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filesystem can give a clone the number of the one that was removed for it.
+
+    Mutation: told apart by the inode alone, the request fails on the clone that is gone.
+    """
+    heads = await server.starts()
+    git_dir = server.clone / ".git"
+    shutil.copytree(git_dir, tmp_path / "new")
+    make_bundle = GitPolicyFetcher.make_bundle
+    reads: list[object] = []
+
+    def _replaced_meanwhile(fetcher: GitPolicyFetcher, *args: Any, **kwargs: Any) -> PolicyBundle:
+        reads.append(fetcher)
+        if len(reads) == 1:
+            git_dir.rename(tmp_path / "old")
+            (tmp_path / "new").rename(git_dir)
+            msg = "object not found"
+            raise pygit2.GitError(msg)
+        return make_bundle(fetcher, *args, **kwargs)
+
+    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", _replaced_meanwhile)
+    inode = server.clone.stat().st_ino
+
+    bundle = scopes_api._make_bundle(server.fetcher("master"), None)
+
+    assert bundle.hash == heads["master"]
+    assert server.clone.stat().st_ino == inode
+    assert len(reads) == 2
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root removes a directory it cannot read")
@@ -378,7 +416,7 @@ async def test_a_damaged_clone_that_cannot_be_removed_does_not_keep_the_new_one_
 ) -> None:
     """What is left of it is removed by the next op on the clone, as after a process that died."""
     heads = await server.starts()
-    damaged = server.loses_the_head_of_dev()
+    server.loses_the_head_of_dev()
     stuck = server.clone / ".git" / "not-git-s"
     stuck.mkdir()
     (stuck / "kept").write_text("")
@@ -387,7 +425,7 @@ async def test_a_damaged_clone_that_cannot_be_removed_does_not_keep_the_new_one_
     await server.leader.refresh("dev")
 
     assert {branch: server.serves(branch) for branch in heads} == heads
-    assert server.inode() != damaged
+    assert not server.has_its_first_clone()
     assert _tags(emitted, _FAILURES) == []
     [left] = server.clones_beside()
     (server.clone.parent / left / ".git" / stuck.name).chmod(0o755)
@@ -402,7 +440,7 @@ async def test_a_damaged_clone_another_process_works_on_is_left_to_it(
     server: _Server, emitted: _Emitted
 ) -> None:
     await server.starts()
-    damaged = server.loses_the_head_of_dev()
+    server.loses_the_head_of_dev()
     held = take_clone_lock(server.clone)
     assert held is not None
     try:
@@ -410,6 +448,6 @@ async def test_a_damaged_clone_another_process_works_on_is_left_to_it(
     finally:
         git_cli.drop_clone_lock(held)
 
-    assert server.inode() == damaged
+    assert server.has_its_first_clone()
     assert server.clones_beside() == []
     assert _tags(emitted, _DELETIONS) == _tags(emitted, _FAILURES) == []

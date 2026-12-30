@@ -1325,7 +1325,7 @@ def _make_bundle(
     a damaged clone is, which serves what can be read from it: for the
     rest the new one is waited for too.
     """
-    was_read = _inode(fetcher.clone_path)
+    was_read = _clone_at(fetcher.clone_path)
     try:
         return fetcher.make_bundle(base_hash, head=head)
     except (pygit2.GitError, InvalidGitRepositoryError) as exc:
@@ -1333,7 +1333,7 @@ def _make_bundle(
             msg = f"The clone at {fetcher.clone_path} is damaged, and a new one is under way"
             raise CloneNotPopulatedError(msg) from exc
         # As below: the new clone can have taken its place since it was read.
-        if _inode(fetcher.clone_path) == was_read:
+        if _clone_at(fetcher.clone_path) == was_read:
             raise
     except NoSuchPathError as exc:
         # GitPython's NoSuchPathError holds the path it did not find.
@@ -1397,12 +1397,16 @@ async def _build_bundle(
         return await run_sync(_make_bundle, fetcher, base_hash, head)
 
 
-def _inode(path: pathlib.Path) -> int | None:
-    """The inode of what is at ``path``, another one once a clone took its place."""
+def _clone_at(path: pathlib.Path) -> tuple[int, int] | None:
+    """What tells the clone at ``path`` from the one that takes its place; None for none.
+
+    Its inode is not enough: a clone made once the old one is removed can get the same number.
+    """
     try:
-        return path.stat().st_ino
+        found = path.stat()
     except OSError:
         return None
+    return found.st_ino, found.st_ctime_ns
 
 
 def _cli_clone_running(repo_path: pathlib.Path) -> bool:
