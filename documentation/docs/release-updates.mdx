@@ -238,8 +238,15 @@ Fetches and git:
   the message of a `PUT` or a `DELETE` finds out when it reads every scope, once in 10 minutes. It
   then tells the clients of a scope that moved to another branch or repository, or whose filters
   changed.
+- **One stored record that is not a scope no longer stops the polls.** The read of every scope failed
+  at it, and with it each poll, until the record was repaired. Now the server logs an ERROR and polls
+  the scopes that it knows to poll. After a restart it knows of none until the record is repaired.
 - **A commit on a branch that many scopes use costs less.** The change is compared, and its message
   built, once and not once for each scope.
+- **A commit on a branch that many scopes share reaches them faster while the clone is busy.** Between
+  two fetches of a clone, 8 of its scopes were told; now up to 64 are. It matters when other branches
+  of the repository are pushed without a pause. In return, a commit on a branch of its own may wait for
+  up to 64 scopes in line before it. The number of Redis connections does not change.
 - **Git sends TCP keepalives over http(s)**, as it does over ssh, so a connection that the git host
   has forgotten ends after about 75 seconds. This needs git 2.50 or later, built with libcurl 8.9 or
   later, which the official images have. With an older libcurl it takes about 150 seconds on Linux.
