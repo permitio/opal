@@ -294,6 +294,25 @@ async def test_a_fetch_from_the_minute_before_the_move_counts(
     assert len(server.asks()) == asks
 
 
+@pytest.mark.asyncio
+async def test_a_move_dated_by_a_clock_that_is_ahead_is_fetched_for_once(
+    server: _Server, git_origin: GitOrigin, now: float
+) -> None:
+    """The server that took the PUT is minutes ahead of this one.
+
+    Fails when no fetch counts until this server's clock reaches the time of the move: each request
+    then waits for a fetch of its own.
+    """
+    heads = await _left_its_own_branch(server, git_origin)
+    await _put(server, _scope(git_origin.url, "own"))
+    server.date_moves(now + 300)
+
+    hashes = [(await server.policy(heads.shared)).json()["hash"] for _ in range(3)]
+
+    assert hashes == [heads.new] * 3
+    assert len(server.asks()) == 1
+
+
 @pytest.mark.parametrize("succeeds", [True, False])
 @pytest.mark.asyncio
 async def test_the_fetch_that_the_put_asked_for_ends_the_wait(

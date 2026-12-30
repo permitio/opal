@@ -1249,7 +1249,8 @@ async def _unfetched_since_move(
         return None
     if await run_sync(fetch_mark_after, repo_path, fetcher.branch, moved_at) is True:
         return None
-    since = await _move_counts_from(fetcher, moved_at)
+    # The server that dated the move may have a clock that is ahead of this one's.
+    since = await _move_counts_from(fetcher, min(moved_at, time.time()))
     fetched = await run_sync(fetch_mark_after, repo_path, fetcher.branch, since)
     return None if fetched is True else moved_at
 
