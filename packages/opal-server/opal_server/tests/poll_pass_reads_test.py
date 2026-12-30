@@ -267,6 +267,61 @@ async def test_a_pass_of_every_scope_puts_off_the_next_read_of_every_scope(
     assert reads == [EVERY_SCOPE, ["p1"]]
 
 
+def _cannot_be_read() -> None:
+    msg = "a record that is not a scope"
+    raise ValueError(msg)
+
+
+@pytest.mark.asyncio
+async def test_the_known_scopes_are_polled_while_the_read_of_every_scope_fails(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    """One stored record that is not a scope makes that read raise.
+
+    Each poll tries it again, and says so in one ERROR. A poll that ends there leaves every polled
+    scope on its commit until the record is repaired. One that takes what it knows for all there
+    is forgets what is kept of a clone whose scope it has not heard of.
+    """
+    clock = LoopClock()
+    leader, reads = await _started(tmp_path, polled(git_scope("p1", git_origin.url, "master")))
+    assert isinstance(leader.store, _CountingStore)
+    unheard_of = {"another-clone": {"never-pushed"}}
+    GitPolicyFetcher.missing_branches.update(unheard_of)
+    leader.store.has_read = _cannot_be_read
+    clock.advance(_READ_ALL_SECONDS)
+
+    for _ in range(2):
+        pushed = git_origin.commit("master")
+        with capture_records() as logs:
+            await _polls(leader)
+        assert leader.clients.told("p1")[-1] == pushed
+        errors = [r["message"] for r in logs.emitted if r["level"].name in ("ERROR", "CRITICAL")]
+        assert len(errors) == 1
+        assert "a record that is not a scope" in errors[0]
+        assert GitPolicyFetcher.missing_branches == unheard_of
+
+    leader.store.has_read = lambda: None
+    await _polls(leader)
+    await _polls(leader)
+
+    failed = [EVERY_SCOPE, ["p1"]]
+    assert reads == [*failed, *failed, EVERY_SCOPE, ["p1"]]
+    assert GitPolicyFetcher.missing_branches == {}
+
+
+@pytest.mark.asyncio
+async def test_a_poll_that_knows_of_no_scope_to_poll_fails_when_the_read_of_every_scope_does(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    """It may be that nothing was read yet: ended without an error, it counts as a good sync."""
+    store = _CountingStore([polled(git_scope("p1", git_origin.url, "master"))])
+    store.has_read = _cannot_be_read
+    leader = Leader(tmp_path / "base", store=store)
+
+    with pytest.raises(ValueError, match="a record that is not a scope"):
+        await leader.service.sync_scopes(only_poll_updates=True)
+
+
 @pytest.mark.asyncio
 async def test_a_deleted_scope_leaves_the_polled_ones_without_an_error(
     tmp_path: Path, git_origin: GitOrigin

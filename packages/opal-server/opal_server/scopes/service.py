@@ -2331,6 +2331,28 @@ class ScopesService:
         scopes = await self._scopes.all_of(polled)
         return self._index_read(scopes, since=before_the_read, asked=polled)
 
+    async def _read_for_poll(self) -> tuple[list[tuple[Scope, str]], bool]:
+        """Read the scopes for a periodic pass: every one when that is due, or those that poll.
+
+        A read of every scope raises for a single record that does not parse. The scopes known to
+        poll are read all the same, and the next periodic pass tries to read every one again.
+
+        Returns:
+            Each scope with its source id, and whether every stored scope was read.
+        """
+        if self._due_to_read_all():
+            try:
+                return await self._read_every_scope(), True
+            except Exception as e:
+                if not self.branches.polled():
+                    raise
+                logger.error(  # noqa: TRY400  # one line: every poll says it until it is put right
+                    "Could not read every stored scope, polling the scopes known to have "
+                    "poll_updates: {err}",
+                    err=describe_error(e),
+                )
+        return await self._read_polled_scopes(), False
+
     def _index_read(
         self, scopes: Iterable[Scope], *, since: int, asked: Collection[str] | None = None
     ) -> list[tuple[Scope, str]]:
@@ -2398,17 +2420,16 @@ class ScopesService:
 
         With ``only_poll_updates`` the pass reads the records of the scopes
         with ``poll_updates`` alone, and every scope's when the last such read
-        is _READ_ALL_SECONDS old.
+        is _READ_ALL_SECONDS old (_read_for_poll).
 
         ``on_fetched``, which only the preload passes, is awaited between the two phases:
         the second one looks at every scope, which may take long.
         """
         with tracer.trace("scopes_service.sync_scopes"):
-            every_scope_read = not only_poll_updates or self._due_to_read_all()
-            if every_scope_read:
-                scopes_with_ids = await self._read_every_scope()
+            if only_poll_updates:
+                scopes_with_ids, every_scope_read = await self._read_for_poll()
             else:
-                scopes_with_ids = await self._read_polled_scopes()
+                scopes_with_ids, every_scope_read = await self._read_every_scope(), True
             # From the index, in every pass: always the true total rather than
             # flapping with what the pass reads.
             metrics.gauge("opal_server.scopes.count", self.branches.count())

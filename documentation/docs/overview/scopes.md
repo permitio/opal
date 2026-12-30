@@ -1385,7 +1385,9 @@ Redis, not those of every scope. Each server learns of a scope that starts or
 stops polling from the message a `PUT` or a `DELETE` sends to all of them. When
 that message is lost, the server finds out from the first periodic pass that
 starts 10 minutes or more after every record was last read: it reads them all
-again, and tells the clients of the scopes whose source has changed.
+again, and tells the clients of the scopes whose source has changed. When that
+read fails, for one because a record is not a scope, the server logs an ERROR,
+polls the scopes it knows to poll, and tries again with the next periodic pass.
 
 Each server has clones of its own, and fetches for itself. When a fetch for a
 refresh or a policy request brings new commits, the server announces them to
