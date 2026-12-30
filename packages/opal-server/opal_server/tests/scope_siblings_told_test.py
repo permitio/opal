@@ -19,13 +19,14 @@ from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server.config import opal_server_config
+from opal_server.git_cli import GitCliError
 from opal_server.git_fetcher import ComparedBranch, GitPolicyFetcher
 from opal_server.scopes.owed import RETRY_PACE
 from opal_server.scopes.purge import LeaderScopePurger, ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.scope_fakes import git_scope
-from opal_server.tests.scope_leader import Leader, polled
+from opal_server.tests.scope_leader import GitHost, Leader, polled
 from opal_server.tests.scope_policy_clone_wait_test import until
 
 TELLING = "Telling "
@@ -390,6 +391,33 @@ async def test_a_comparison_in_a_clone_that_is_made_again_meanwhile_does_not_cou
 
     assert len(leader.clients.told("own")) == 1
     assert leader.clients.told("s0") == [pushed, pushed]
+
+
+@pytest.mark.asyncio
+async def test_a_move_that_the_remote_refused_is_told_by_the_next_fetch_that_works(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing tries a refused key again, and the fetch after its repair does not move the branch.
+
+    The clients of the scope that moved would keep the policy of the branch it left.
+    """
+    host = GitHost(monkeypatch)
+    leader = Leader(
+        tmp_path / "base",
+        [git_scope("s", git_origin.url, "master"), git_scope("moving", git_origin.url, "dev")],
+    )
+    await _started(leader)
+    host.fails = GitCliError(128, "git@git.example.com: Permission denied (publickey).")
+    await leader.store.put(git_scope("moving", git_origin.url, "master"))
+    await leader.refresh("moving", repointed=True)
+    assert leader.clients.notices == []
+    assert not leader.service.fetches
+
+    host.fails = None
+    await leader.refresh("s")
+    await _all_told(leader)
+    assert leader.clients.notices == [("moving", leader.told_ref("s"))]
+    assert leader.clients.topics[-1] == ["moving:policy:."]
 
 
 async def _unreadable(*_args: object, **_options: object) -> Never:

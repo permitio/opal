@@ -5080,9 +5080,10 @@ class GitPolicyFetcher(PolicyFetcher):
     # made or moved (_notify_on_changes), and dropped with the clone (_clone).
     told_heads: ClassVar[dict[str, dict[str, str]]] = {}
     # source id -> branch -> the head the scopes on it were last compared with
-    # (scopes_behind): a fetch that did not move the branch since causes no
-    # comparison. Dropped as told_heads is, and a branch's once a scope on it
-    # is told another head (_notify_on_changes).
+    # (scopes_behind): after a fetch that did not move the branch since, only
+    # those are looked at that are owed a notice whatever the head is. Dropped
+    # as told_heads is, and a branch's once a scope on it is told another head
+    # (_notify_on_changes).
     compared_heads: ClassVar[dict[str, dict[str, str]]] = {}
     # (source id, branch) -> its head, and the earlier heads that were checked
     # for a rewritten history against it (_report_rewritten_history).
@@ -8310,7 +8311,8 @@ class GitPolicyFetcher(PolicyFetcher):
             clone: The clone's directory, named by its source id.
             tracked: The branches, each with the ids of the scopes on it.
             owes: Whether a scope's clients are to be told whatever its local branch says.
-            only_moved: Leave out a branch whose head is the one it was last compared at.
+            only_moved: Leave out a branch whose head is the one it was last compared at, but for
+                the scopes on it that ``owes`` names.
             unless: The branches that ``only_moved`` does not leave out.
             remote: The clone's remote.
 
@@ -8332,10 +8334,13 @@ class GitPolicyFetcher(PolicyFetcher):
                 found = []
                 for branch, scope_ids in sorted(tracked.items(), key=lambda item: len(item[1])):
                     head = RepoInterface.get_commit_hash(repo, branch, remote)
-                    seen = only_moved and branch not in unless and compared.get(branch) == head
-                    if head is None or seen:
+                    if head is None:
                         continue
                     ids = tuple(scope_ids)
+                    if only_moved and branch not in unless and compared.get(branch) == head:
+                        ids = tuple(filter(owes, ids))
+                        if not ids:
+                            continue
                     known = ids
                     if not GitPolicyFetcher.read_since_start(clone, branch):
                         known = tuple(
