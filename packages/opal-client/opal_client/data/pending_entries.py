@@ -385,11 +385,11 @@ class PendingEntry:
         return len(self.write.text)
 
     def is_outdated(self, data_hash: str) -> bool:
-        """Whether what was fetched for it, with this hash, may be older than what the store has.
+        """Whether what was just fetched for it, with this hash, may be older than the store's data.
 
-        Not when the store has the very same, and not for data that is not fetched again.
+        Not when the store has the very same.
         """
-        if self.is_fetched or self.outdated_by is None:
+        if self.outdated_by is None:
             return False
         return not self.outdated_by or self.outdated_by != data_hash
 

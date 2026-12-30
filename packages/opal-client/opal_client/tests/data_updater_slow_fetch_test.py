@@ -545,15 +545,69 @@ async def test_the_very_data_that_was_saved_meanwhile_is_not_fetched_again(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("patience")
+async def test_equal_data_of_another_path_does_not_count_as_the_very_data(
+    client: _HeldClient, clock: LoopClock
+) -> None:
+    """Alice was added with no data, and there were no users before: both are empty objects."""
+    await client.send(_entry(ALICE, "/users/alice"))
+    slow = await client.sources.begun(ALICE)
+    clock.advance(PATIENCE)
+    of_all = await client.send(_entry(USERS, "/users"))
+    fetch = await client.sources.begun(USERS)
+    slow.answer({})
+    await _until(lambda: len(client.reports) == 1)
+
+    fetch.answer({})
+    (await client.sources.begun(USERS)).answer({"alice": {}})
+
+    assert _saved(await client.first_report(of_all)) == [True]
+    assert client.store.history == [{"users": {"alice": {}}}] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_data_that_was_saved_with_newer_data_in_it_does_not_count_as_the_very_data(
+    client: _HeldClient, clock: LoopClock
+) -> None:
+    """The first and the last update of all users bring the same, from before alice changed."""
+    await client.send(_entry(USERS, "/users"))
+    slow = await client.sources.begun(USERS)
+    clock.advance(PATIENCE)
+    await client.send(_entry(ALICE, "/users/alice"))
+    of_alice = await client.sources.begun(ALICE)
+    clock.advance(PATIENCE)
+    last = await client.send(_entry(USERS, "/users"))
+    fetch = await client.sources.begun(USERS)
+    of_alice.answer({"version": 2})
+    await _until(lambda: len(client.reports) == 1)
+    slow.answer(_users(alice=1))
+    await _until(lambda: len(client.reports) == 2)
+
+    fetch.answer(_users(alice=1))
+    (await client.sources.begun(USERS)).answer(_users(alice=3))
+
+    assert _saved(await client.first_report(last)) == [True]
+    assert _versions(client.store.history) == [2, 2, 3]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+@pytest.mark.parametrize("is_patch", [False, True], ids=["a document", "a patch"])
 async def test_a_retry_that_brings_data_that_may_be_older_is_made_again_at_once(
-    client: _HeldClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
+    client: _HeldClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch, *, is_patch: bool
 ) -> None:
     """The source answers, so there is nothing to wait for: the next retry is an hour away."""
+
+    def alice(version: int) -> JsonableValue:
+        user = {"version": version}
+        return [{"op": "add", "path": "/alice", "value": user}] if is_patch else user
+
+    entry = _entry(ALICE, "/users", "PATCH") if is_patch else _entry(ALICE, "/users/alice")
     _retry_after(monkeypatch, 0.002)
     await client.send(_entry(BOB, "/users/alice"))
     slow = await client.sources.begun(BOB)
     clock.advance(PATIENCE)
-    failed = await client.send(_entry(ALICE, "/users/alice"))
+    failed = await client.send(entry)
     (await client.sources.begun(ALICE)).fail()
     assert _saved(await client.first_report(failed)) == [False]
     retry = await client.sources.begun(ALICE)
@@ -561,8 +615,8 @@ async def test_a_retry_that_brings_data_that_may_be_older_is_made_again_at_once(
     slow.answer({"version": 2})
     await _until(lambda: len(client.store.history) == 1)
 
-    retry.answer({"version": 1})
-    (await client.sources.begun(ALICE)).answer({"version": 3})
+    retry.answer(alice(1))
+    (await client.sources.begun(ALICE)).answer(alice(3))
     await _until(lambda: len(client.reports) == 3)
 
     assert client.reports[-1].update_id == failed

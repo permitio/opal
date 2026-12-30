@@ -1811,7 +1811,8 @@ class DataUpdater:
         Returns:
             DataEntryReport, optional: The report of the entry, if it was saved.
         """
-        if item.write.is_patch and not item.is_fetched:
+        is_just_fetched = not item.is_fetched
+        if item.write.is_patch and is_just_fetched:
             item.write.hold(data)
             if self._pending.patch_before(item) is not None:
                 self._make_room()
@@ -1820,8 +1821,9 @@ class DataUpdater:
         path = self._lock_path(item.entry)
         # in the order in which every entry takes them (see _update_policy_data)
         async with self._fetch_lock.lock(path), self._update_slot, self._dst_lock.lock(path):
-            if item.is_outdated(data_hash):
+            if is_just_fetched and item.is_outdated(data_hash):
                 self._log_outdated(item)
+                item.write.forget_data()
                 item.is_due = True
                 return None
             self._warn_if_large(item.entry, size)
