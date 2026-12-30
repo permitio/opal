@@ -34,8 +34,10 @@ NOT_TOLD = "Could not tell the clients of scope"
 @pytest.fixture(autouse=True)
 def _clean_fetcher_state() -> Iterator[None]:
     GitPolicyFetcher.reset_caches()
+    GitPolicyFetcher.source_backoff.clear()
     yield
     GitPolicyFetcher.reset_caches()
+    GitPolicyFetcher.source_backoff.clear()
 
 
 def _head(origin: GitOrigin, branch: str = "master") -> str:
@@ -332,7 +334,7 @@ async def test_owed_scopes_leave_a_repository_that_fails_to_what_tries_it_again(
                 )
     assert asked == ["git"]
     source_id = GitPolicyFetcher.source_id(leader.store.scopes["s0"].policy)
-    assert GitPolicyFetcher.source_backoff[source_id].consecutive_failures == 1
+    assert source_id not in GitPolicyFetcher.source_backoff
     assert len(leader.service.owed) == len(scope_ids)
 
     async with leader.trying_again():
@@ -371,6 +373,95 @@ async def test_a_store_that_cannot_be_read_keeps_the_scope_on_the_list(
         clock.advance(RETRY_PACE[1])
         await until(lambda: not leader.service.owed)
     assert leader.clients.told("s") == [_head(git_origin)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "clones_each_try"),
+    [
+        pytest.param("Failed to connect to its port", 1, id="no answer"),
+        pytest.param("Permission denied (publickey).", 0, id="key refused"),
+    ],
+)
+async def test_an_owed_scope_whose_new_source_cannot_be_cloned_waits_for_the_clone(
+    *,
+    tmp_path: Path,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    clones_each_try: int,
+) -> None:
+    """Only what tries failed fetches again asks for it, and not when somebody has to repair it.
+
+    With a clone for each try of the notice too, a silent host is asked twice as often, and a
+    refused key is tried every minute. Each failure would count in the source's backoff.
+    """
+    clock = LoopClock()
+    old, new = make_origin(tmp_path / "old.git"), make_origin(tmp_path / "new.git")
+    leader = _leader(tmp_path, old, "s")
+    await leader.refresh("s")
+    leader.clients.refuses = lambda _scope_id: True
+    old.commit()
+    await leader.refresh("s")
+    leader.clients.refuses = lambda _scope_id: False
+    await leader.store.put(git_scope("s", new.url, "master"))
+    source_id = GitPolicyFetcher.source_id(leader.store.scopes["s"].policy)
+    clones: list[str] = []
+
+    async def _refused(fetcher: GitPolicyFetcher) -> Never:
+        clones.append(fetcher._source_id)
+        raise GitCliError(128, f"fatal: {failure}")
+
+    def tried_since(tries: int) -> bool:
+        owed = leader.service.owed
+        running = any(clone.running for clone in owed._clones.values())
+        return owed._scopes["s"].failures > tries and not running
+
+    async with leader.trying_again():
+        with monkeypatch.context() as patched:
+            patched.setattr(GitPolicyFetcher, "_clone_measured", _refused)
+            await leader.refresh("s", repointed=True)
+            assert clones == [source_id]
+            for wait in RETRY_PACE:
+                tries, made = leader.service.owed._scopes["s"].failures, len(clones)
+                clock.advance(wait)
+                await until(lambda tries=tries: tried_since(tries))
+                await until(lambda made=made: len(clones) >= made + clones_each_try)
+                await leader.between_tries()
+            assert len(clones) == 1 + clones_each_try * len(RETRY_PACE)
+            assert GitPolicyFetcher.source_backoff[source_id].consecutive_failures == 1
+
+        if clones_each_try:
+            clock.advance(RETRY_PACE[-1])
+        else:
+            await leader.refresh("s")
+        await until(lambda: "s" not in leader.service.owed)
+    assert leader.clients.told("s")[-1] == _head(new)
+    assert leader.clients.topics[-1] == ["s:policy:."]
+
+
+@pytest.mark.asyncio
+async def test_the_first_clone_that_an_owed_scope_asks_for_is_not_counted_in_the_backoff(
+    tmp_path: Path, make_origin: Callable[[Path], GitOrigin], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scope moved, and the message about it was lost: its next try is the first to know."""
+    clock = LoopClock()
+    old, new = make_origin(tmp_path / "old.git"), make_origin(tmp_path / "new.git")
+    leader = _leader(tmp_path, old, "s")
+    leader.clients.refuses = lambda _scope_id: True
+    await leader.refresh("s")
+    await leader.store.put(git_scope("s", new.url, "master"))
+    source_id = GitPolicyFetcher.source_id(leader.store.scopes["s"].policy)
+
+    async def _no_answer(_fetcher: GitPolicyFetcher) -> Never:
+        raise GitCliError(128, "fatal: Failed to connect to its port")
+
+    monkeypatch.setattr(GitPolicyFetcher, "_clone_measured", _no_answer)
+    async with leader.telling_owed_scopes():
+        await loop_turns()
+        clock.advance(RETRY_PACE[0])
+        await until(lambda: source_id in leader.service.fetches)
+    assert source_id not in GitPolicyFetcher.source_backoff
 
 
 @pytest.mark.asyncio

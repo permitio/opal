@@ -930,7 +930,8 @@ class ScopesService:
 
         ``also_branches`` and ``counts_in_backoff`` are set by such a try
         again: the other branches its fetch asks for, and whether a failure
-        counts towards the source's backoff (see GitPolicyFetcher).
+        counts towards the source's backoff (see GitPolicyFetcher). The next
+        try of an owed notice does not count there either.
 
         ``only_tells`` is set by tell_owed_scopes. Its sync clones or fetches
         only a source whose last clone or fetch worked: a failed one is tried
@@ -1697,7 +1698,7 @@ class ScopesService:
         that did not tell its clients.
         """
         try:
-            await self.sync_scope(scope_id=scope_id, only_tells=True)
+            await self.sync_scope(scope_id=scope_id, only_tells=True, counts_in_backoff=False)
         except ScopeNotFoundError:
             self.owed.drop(scope_id)
             self.forget_scope(scope_id)
