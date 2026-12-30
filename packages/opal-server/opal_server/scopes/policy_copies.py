@@ -25,6 +25,9 @@ In Redis, none of it under a key that a scan of the scopes takes for a scope:
   It is written before a copy is, so the size is never too low, and ends when nothing changes it for
   seven days.
 
+A Redis that is short of memory may drop a copy before its end. The index then still names it, so
+no entry is believed before the copy itself was found (_CopyIndex.read).
+
 A copy key is a digest of all that a policy is made of: the clone, which tells the repository and
 the credentials, the branch and the filters. Scopes with the same ones share a copy, and a scope
 with other credentials finds none.
@@ -69,7 +72,7 @@ from opal_server.scopes.wanted_copies import (
 from pydantic import ValidationError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from opal_server.redis_utils import RedisDB
@@ -82,6 +85,8 @@ _INDEX_KEY = "permit.io/PolicyCopies"
 _TOTAL_FIELD = "bytes"
 # How long a copy is kept after the last list that lacked its branch.
 _KEPT_SECONDS = 7 * 86_400
+# How long the index may say that a copy is being stored before the copy is there.
+_STORING_SECONDS = 60
 # Seconds between two looks of a leader at the wanted list.
 _WANTED_PACE = 10.0
 # The most seconds that a start spends on asking for copies.
@@ -100,6 +105,9 @@ _ENTRY_RE = re.compile(
 # adds ARGV[4] to the size of all copies. Returns 1 when that is done, also by the same script sent
 # before; 0 when the field holds something else; and -1 when the size would grow past ARGV[5], a
 # limit unless it is negative. The hash then ends in ARGV[6] seconds.
+#
+# A Redis that is full refuses what may take memory, but only as the first write of a script: so a
+# field can be deleted all the same, as long as HDEL comes first.
 _INDEX_SCRIPT = """
 local held = redis.call('HGET', KEYS[1], ARGV[1]) or ''
 if held == ARGV[3] then
@@ -205,8 +213,13 @@ class _CopyIndex:
     def __init__(self, redis_db: RedisDB) -> None:
         self._db = redis_db
 
-    async def read(self) -> dict[str, _Held]:
-        """What it holds of every copy, by copy key. Reports the size of them all."""
+    async def read(self) -> tuple[dict[str, _Held], dict[str, _Held]]:
+        """Read what it holds of every copy. Reports the size of them all.
+
+        Returns:
+            What it holds of the copies there are, those that are being stored included, and of
+            those that are gone: they ended, or Redis was short of memory. Both by copy key.
+        """
         found: dict[str, _Held] = {}
         total = 0
         async for page in self._db.hash_pages(_INDEX_KEY):
@@ -216,7 +229,19 @@ class _CopyIndex:
                 elif (entry := _Entry.parse(raw)) is not None:
                     found[field.decode(errors="replace")] = _Held(raw, entry)
         metrics.gauge("opal_server.scopes.policy_copies_bytes", total)
-        return found
+        # One that is being stored is not there yet.
+        begun_by = time.time() - _STORING_SECONDS
+        said = [
+            key
+            for key, (_, entry) in found.items()
+            if entry is not None
+            and (entry.commit is not None or entry.end - _KEPT_SECONDS < begun_by)
+        ]
+        there = await self._db.exist_many([_COPY_PREFIX + key for key in said])
+        gone = {
+            key: found.pop(key) for key, is_there in zip(said, there, strict=True) if not is_there
+        }
+        return found, gone
 
     async def get(self, key: str) -> tuple[_Held, int]:
         """What it holds of one copy, and the size of all of them."""
@@ -341,6 +366,9 @@ class PolicyCopies:
         self._thread: ThreadPoolExecutor | None = None
         # Whether a failure is logged already, until what failed works again.
         self._store_fails = self._reading_fails = False
+        # What Redis did not store: copy key, or source id for what was to be asked for -> source
+        # id. A Redis that is full refuses that alone: it works again once it stores something.
+        self._not_stored: dict[str, str] = {}
         # The ids of the keys (None: no key at all) of the copies that did not open.
         self._unopened: set[str | None] = set()
 
@@ -419,7 +447,8 @@ class PolicyCopies:
             return
         try:
             async with asyncio.timeout(_ASKING_SECONDS):
-                copied = _copied(await self._index.read())
+                held, _ = await self._index.read()
+                copied = _copied(held)
                 for source_id, branches in tracked.items():
                     lacking = await run_sync(
                         branches_not_brought, self._clone(source_id), branches, since
@@ -513,7 +542,7 @@ class PolicyCopies:
             self._due.clear()
             self._log_store_failure(e)
             return 0.0
-        if self._store_fails:
+        if self._store_fails and not self._not_stored:
             self._store_fails = False
             logger.info("Looking after the copies of lost branches' policies in Redis again")
         return pause
@@ -527,20 +556,40 @@ class PolicyCopies:
                 err=describe_error(error),
             )
 
+    async def _storing[T: int](self, what: Mapping[str, str], command: Awaitable[T]) -> T:
+        """Await a command that stores something, and note whether Redis does that.
+
+        Args:
+            what: What is not stored when it fails, as _not_stored has it.
+            command: The command, whose result is 1 when it stored something.
+        """
+        try:
+            done = await command
+        except Exception:
+            self._not_stored |= what
+            raise
+        if done == 1:
+            self._not_stored.clear()
+        return done
+
     async def _take(self, lists: Collection[RemoteList]) -> None:
         """Remove the copies that these lists end, and note those that are to be looked after.
 
         Of a branch that our clone lacks too, the copy that isn't there is asked for.
         """
-        held = await self._index.read()
+        held, gone = await self._index.read()
+        await self._take_out(gone)
         if held or self._asked:
             back = await self._on_thread(
                 _branch_ids, [(seen.source_id, tuple(seen.present)) for seen in lists]
             )
-            await self._remove_ended(held, back)
+            await self._remove_back(held, back)
             await self._wanted.take_off(back & self._asked.keys())
         missing = _branch_ids((seen.source_id, seen.missing) for seen in lists)
-        await self._wanted.ask_for(missing - _copied(held))
+        await self._storing(
+            {seen.source_id: seen.source_id for seen in lists if seen.missing},
+            self._wanted.ask_for(missing - _copied(held)),
+        )
         for seen in lists:
             source_id = seen.source_id
             self._due = {k: c for k, c in self._due.items() if c.source_id != source_id}
@@ -555,31 +604,35 @@ class PolicyCopies:
                 for key, (of_source, growth) in self._no_room.items()
                 if of_source != source_id or key in self._due
             }
-            self._unmade = {
-                key: of_source
-                for key, of_source in self._unmade.items()
-                if of_source != source_id or key in self._due
-            }
+            self._unmade = _still_due(self._unmade, source_id, self._due)
+            self._not_stored = _still_due(self._not_stored, source_id, self._due)
 
-    async def _remove_ended(self, held: dict[str, _Held], back: Collection[str]) -> None:
-        """Remove the copies of the branches that are back, and what is said of ended ones."""
+    async def _take_out(self, gone: Mapping[str, _Held]) -> None:
+        """Take the copies out of the index that Redis no longer has. They take no room."""
         now = time.time()
+        for key, held in gone.items():
+            is_done = await self._index.put(key, held, None) is _Put.DONE
+            entry = held.entry
+            if is_done and entry is not None and entry.commit is not None and entry.end > now:
+                self._count("evicted")
+
+    async def _remove_back(self, held: dict[str, _Held], back: Collection[str]) -> None:
+        """Remove the copies of the branches that are back."""
         for key, (raw, entry) in tuple(held.items()):
-            if entry is None or not (entry.branch_id in back or entry.end < now):
+            if entry is None or entry.branch_id not in back:
                 continue
             # The copy first: of one that is there, the index has to know.
             await self._db.delete(_COPY_PREFIX + key)
             await self._index.put(key, _Held(raw, entry), None)
             del held[key]
-            if entry.branch_id in back:
-                self._count("removed")
+            self._count("removed")
 
     async def _take_off_wanted(self, copy: _Copy) -> None:
         """Take the branch of a copy off the wanted list, once the copy is there."""
         of_branch = branch_id(copy.source_id, copy.branch)
         if of_branch in self._asked:
-            held, _ = await self._index.get(copy.key)
-            if held.entry is not None and held.entry.commit is not None:
+            [is_there] = await self._db.exist_many([_COPY_PREFIX + copy.key])
+            if is_there:
                 await self._wanted.take_off([of_branch])
 
     async def _look_after(self, copy: _Copy) -> float:
@@ -607,10 +660,6 @@ class PolicyCopies:
             return took
         if isinstance(verdict, _Sealed):
             await self._store(copy, kept, stored, verdict)
-        elif not stored and kept.entry is not None and kept.entry.commit is not None:
-            # Redis dropped the copy before its end, and we have none to store. (One that another
-            # server is storing now has no commit yet.)
-            await self._index.put(copy.key, kept, None)
         return 0.0
 
     async def _keep(self, copy: _Copy, held: _Held) -> _Held | None:
@@ -624,7 +673,8 @@ class PolicyCopies:
         if held.entry is None or not is_there:
             return held
         entry = replace(held.entry, end=_end())
-        if await self._index.put(copy.key, held, entry) is not _Put.DONE:
+        put = self._index.put(copy.key, held, entry)
+        if await self._storing({copy.key: copy.source_id}, put) is not _Put.DONE:
             return None
         is_stored = entry.commit is not None and entry.key_id == self._key_id
         if is_stored and copy.commit in (None, entry.commit):
@@ -725,23 +775,29 @@ class PolicyCopies:
             key_id=self._key_id,
             branch_id=branch_id(copy.source_id, copy.branch),
         )
+        what = {copy.key: copy.source_id}
         if better.value != stored:
-            put = await self._index.put(copy.key, held, entry, limit=self._limit)
+            put = await self._storing(
+                what, self._index.put(copy.key, held, entry, limit=self._limit)
+            )
             if put is _Put.NO_ROOM:
                 size_before = 0 if held.entry is None else held.entry.size
                 self._note_no_room(copy, entry.size - size_before)
             if put is not _Put.DONE:
                 return
-            key = _COPY_PREFIX + copy.key
-            if not await self._db.run_script(
-                _COPY_SCRIPT, key, stored, better.value, _KEPT_SECONDS
-            ):
+            if not await self._storing(what, self._put_copy(copy.key, stored, better.value)):
                 return
             self._count("written")
         # Read again: another server may have removed the entry since. Without one, nothing would
         # remove the copy before its end.
         held, _ = await self._index.get(copy.key)
-        await self._index.put(copy.key, held, replace(entry, commit=better.commit))
+        stored_entry = replace(entry, commit=better.commit)
+        await self._storing(what, self._index.put(copy.key, held, stored_entry))
+
+    async def _put_copy(self, key: str, expected: bytes, value: bytes) -> int:
+        name = _COPY_PREFIX + key
+        done = await self._db.run_script(_COPY_SCRIPT, name, expected, value, _KEPT_SECONDS)
+        return cast("int", done)
 
     def _note_no_room(self, copy: _Copy, growth: int) -> None:
         self._no_room[copy.key] = (copy.source_id, growth)
@@ -770,6 +826,12 @@ class PolicyCopies:
                 written=written,
                 removed=removed,
             )
+        if evicted := self._done["evicted"]:
+            logger.info(
+                "Redis dropped {evicted} copies of lost branches' policies before their end, as "
+                "it does when it is full. A server whose clone has the branch stores them again",
+                evicted=evicted,
+            )
         self._done.clear()
         self._no_room_logged = bool(self._no_room)
 
@@ -791,13 +853,17 @@ def _branch_ids(branches: Iterable[tuple[str, Collection[str]]]) -> frozenset[st
 
 
 def _copied(held: Mapping[str, _Held]) -> frozenset[str]:
-    """The branch_id of each branch that the index says there is a copy of."""
-    now = time.time()
+    """The branch_id of each branch that there is a copy of, by the first of _CopyIndex.read."""
     return frozenset(
         entry.branch_id
         for _, entry in held.values()
-        if entry is not None and entry.commit is not None and entry.end >= now
+        if entry is not None and entry.commit is not None
     )
+
+
+def _still_due(noted: dict[str, str], source_id: str, due: Collection[str]) -> dict[str, str]:
+    """What is noted of the copies (copy key -> source id) after a new list of one clone."""
+    return {key: of for key, of in noted.items() if of != source_id or key in due}
 
 
 def _named_by(

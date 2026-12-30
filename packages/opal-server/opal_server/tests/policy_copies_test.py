@@ -18,13 +18,13 @@ import pytest
 import pytest_asyncio
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitHubTokenAuthData
-from opal_common.tests.log_capture import CapturedRecords, capture_records
+from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.redis_utils import RedisDB
-from opal_server.scopes import policy_copies
+from opal_server.scopes import policy_copies, wanted_copies
 from opal_server.scopes.policy_copies import _CopyIndex, _Entry, _Held, _Put
 from opal_server.scopes.record_encryption import SCOPE_RECORD, RecordKeys, SealedKind
 from opal_server.scopes.remote_check import RemoteList
@@ -380,24 +380,133 @@ async def test_a_copy_that_no_stored_scope_needs_ends_by_itself(fleet: Fleet, ch
     assert fleet.copies() == {}
 
 
-@pytest.mark.parametrize("has_the_branch", [True, False])
+# --- a Redis that is short of memory -------------------------------------------------
+
+
 @pytest.mark.asyncio
 async def test_a_copy_that_redis_dropped_before_its_end_is_stored_again(
-    fleet: Fleet, *, has_the_branch: bool
+    fleet: Fleet, builds: _Builds
 ) -> None:
-    """A Redis that is short of memory may drop it. Nobody remembers it as stored."""
+    """At the next check. Until then a policy request finds none, which is nothing to warn of."""
     old = await fleet.server("old")
     lost = fleet.deletes("dev")
-    new = await fleet.server("new")
     await old.hears(lost=lost)
-    fleet.redis.values.clear()
+    fleet.evicts("s1")
 
-    if has_the_branch:
+    with capture_records() as logs:
+        assert await old.reads("s1") is None
+        assert await old.reads("s1") is None
         await old.hears(lost=lost)
-        assert set(fleet.entries()) == {fleet.key("s1")}
-    else:
-        await new.hears(missing={"dev"})
+
+    assert _warnings(logs) == []
+    assert set(fleet.entries()) == {fleet.key("s1")}
+    assert builds.branches == ["dev", "dev"]
+    served = await old.reads("s1")
+    assert served is not None
+    assert served.hash == lost["dev"]
+
+
+@pytest.mark.asyncio
+async def test_a_copy_that_redis_dropped_takes_no_room_from_the_next_check_on(
+    fleet: Fleet, emitted: list[tuple[str, dict[str, str] | None]]
+) -> None:
+    """Any check of any server, also when nobody can make the copy again.
+
+    Mutation: with the index as the only word on it, it counts for up to a week.
+    """
+    await (await fleet.server("old")).hears(lost=fleet.deletes("dev", "feature/x"))
+    new = await fleet.server("new")
+    fleet.evicts("s1")
+    del emitted[:]
+
+    await new.hears(missing={"feature/x"})
+
+    assert set(fleet.entries()) == {fleet.key("s2")}
+    assert ("opal_server.scopes.policy_copies", {"outcome": "evicted"}) in emitted
+
+
+@pytest.mark.parametrize(("seconds", "is_there"), [(60, True), (61, False)])
+@pytest.mark.asyncio
+async def test_a_copy_that_was_never_stored_takes_no_room_after_a_minute(
+    fleet: Fleet, seconds: int, *, is_there: bool
+) -> None:
+    """Until then a server may be storing it, whose entry no other one takes out of the index."""
+    old = await fleet.server("old")
+    fleet.redis.fails = lambda command: command == policy_copies._COPY_SCRIPT
+    await old.hears(lost=fleet.deletes("dev"))
+    fleet.redis.fails = lambda _: False
+    assert fleet.total() > 0
+
+    fleet.clock.now += seconds
+    await fleet.new_server("new").hears()
+
+    assert bool(fleet.index()) is is_there
+    assert (fleet.total() > 0) is is_there
+
+
+@pytest.mark.parametrize("has_the_branches", [True, False])
+@pytest.mark.asyncio
+async def test_a_full_redis_is_logged_once_and_tried_again_at_each_check(
+    fleet: Fleet, *, has_the_branches: bool
+) -> None:
+    """With what Redis says. A server with the branches stores copies, one without asks for them.
+
+    Between two checks another repository is checked, which needs nothing stored: that works, and
+    Redis is as full as before.
+
+    Mutation: with every success as the end of the trouble, there is a warning at each check.
+    """
+    server = await fleet.server("old")
+    lost = fleet.deletes("dev", "feature/x")
+    if not has_the_branches:
+        server = await fleet.server("new")
+    heard: dict[str, Any] = {"lost": lost} if has_the_branches else {"missing": set(lost)}
+    script = policy_copies._INDEX_SCRIPT if has_the_branches else wanted_copies._ASK_SCRIPT
+    fleet.redis.is_full = True
+
+    with capture_records() as logs:
+        for checks in range(1, 4):
+            await server.hears(**heard)
+            assert fleet.redis.sent.count(script) == checks, "it was tried for each branch"
+            await server.copies.on_list(RemoteList("another", {}, {}, frozenset()))
+            async with server.runs():
+                await until(server.is_done)
+        [warning] = _warnings(logs)
+        assert "used memory > 'maxmemory'" in warning
+        assert starting_with(logs.deployed, "Looking after the copies") == []
+
+        fleet.redis.is_full = False
+        await server.hears(**heard)
+        await server.hears(**heard)
+
+    assert len(_warnings(logs)) == 1
+    assert len(starting_with(logs.deployed, "Looking after the copies")) == 1
+    assert len(fleet.entries()) == (2 if has_the_branches else 0)
+    assert fleet.wanted() == (set() if has_the_branches else fleet.ids(*lost))
+
+
+@pytest.mark.asyncio
+async def test_a_full_redis_serves_and_removes_the_copies_it_has(fleet: Fleet) -> None:
+    """And is logged again when it is full another time, once nothing waited to be stored.
+
+    Mutation: what was refused is never forgotten, and the second time is not logged.
+    """
+    server = await fleet.server("old")
+    lost = fleet.deletes("dev", "feature/x")
+    only_dev = {"dev": lost["dev"]}
+    await server.hears(lost=only_dev)
+    fleet.redis.is_full = True
+
+    with capture_records() as logs:
+        await server.hears(lost=lost)
+        assert await server.reads("s1") is not None
+        assert len(_warnings(logs)) == 1
+
+        await server.hears(present=lost)
         assert fleet.entries() == {}
+        await server.hears(lost=lost)
+
+    assert len(_warnings(logs)) == 2
 
 
 @pytest.mark.asyncio
@@ -819,7 +928,8 @@ async def test_an_entry_is_changed_only_by_who_read_what_it_holds(db: RedisDB) -
     for _ in range(2):
         assert await index.put("a", _held(first), second) is _Put.DONE
         assert await index.get("a") == (_held(second), 150)
-    assert await index.read() == {"a": _held(second)}
+    there, gone = await index.read()
+    assert there | gone == {"a": _held(second)}
     assert 0 < await db.redis_connection.ttl(policy_copies._INDEX_KEY) <= KEPT
 
     assert await index.put("a", _held(first), None) is _Put.CHANGED

@@ -174,6 +174,31 @@ async def test_what_there_is_a_copy_of_is_not_asked_for(fleet: Fleet) -> None:
     assert fleet.wanted() == set()
 
 
+@pytest.mark.parametrize("asks", ["at its start", "after a check"])
+@pytest.mark.asyncio
+async def test_a_copy_that_redis_dropped_is_asked_for_and_made_again(
+    fleet: Fleet, asks: str
+) -> None:
+    """The index still says that there is one.
+
+    Mutation: believed, it keeps the new server from asking until another one happens to check.
+    """
+    old = await fleet.server("old")
+    await old.hears(lost=fleet.deletes("dev"))
+    fleet.evicts("s1")
+
+    new = fleet.new_server("new")
+    if asks == "at its start":
+        await fleet.starts(new)
+    else:
+        await new.hears(missing={"dev"})
+    assert fleet.wanted() == fleet.ids("dev")
+
+    async with old.checks():
+        await until(lambda: not fleet.wanted())
+    assert await new.reads("s1") is not None
+
+
 @pytest.mark.asyncio
 async def test_a_copy_whose_server_ended_before_it_was_stored_is_asked_for(fleet: Fleet) -> None:
     """The index says that it is being stored, which it says for a week if nobody comes by."""

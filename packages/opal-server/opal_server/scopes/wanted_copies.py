@@ -77,13 +77,14 @@ class WantedCopies:
             await self._db.delete_hash_fields(_WANTED_KEY, old)
         return wanted
 
-    async def ask_for(self, branch_ids: Collection[str]) -> None:
-        """Put branches on the list, or renew when they were asked for."""
+    async def ask_for(self, branch_ids: Collection[str]) -> bool:
+        """Put branches on the list, or renew when they were asked for; False for none at all."""
         ids = tuple(branch_ids)
         now = int(time.time())
         for start in range(0, len(ids), _LOT):
             lot = ids[start : start + _LOT]
             await self._db.run_script(_ASK_SCRIPT, _WANTED_KEY, now, _WANTED_SECONDS, *lot)
+        return bool(ids)
 
     async def take_off(self, branch_ids: Collection[str]) -> None:
         """Take branches off the list: there is a copy, or the repository has them again."""

@@ -32,6 +32,7 @@ from opal_server.tests.scope_leader import Leader, _running
 from opal_server.tests.scope_policy_clone_wait_test import until
 from opal_server.tests.scope_redis_fake import FakeRedis, _bytes
 from opal_server.tests.token_cutoff_fakes import ManualTime
+from redis.exceptions import OutOfMemoryError
 
 KEPT = policy_copies._KEPT_SECONDS
 
@@ -55,6 +56,8 @@ class CopiesRedis(FakeRedis):
         self.sent: list[str] = []
         #: Whether a command that is sent now fails, as when no Redis answers.
         self.fails: Callable[[str], bool] = lambda _command: False
+        #: Whether its memory is full: it refuses what takes more, and does all else.
+        self.is_full = False
 
     def end_keys(self) -> None:
         """Drop the keys whose end has come, and the hashes that have no field left."""
@@ -65,8 +68,10 @@ class CopiesRedis(FakeRedis):
             self.values.pop(key, None)
             self.hashes.pop(key, None)
 
-    def _holds(self, key: str) -> bool:
-        return key in self.values or key in self.hashes
+    def _needs_memory(self) -> None:
+        if self.is_full:
+            msg = "command not allowed when used memory > 'maxmemory'."
+            raise OutOfMemoryError(msg)
 
     def _begin(self, command: str) -> None:
         self.sent.append(command)
@@ -79,6 +84,11 @@ class CopiesRedis(FakeRedis):
     def _hash(self, key: str) -> dict[bytes, bytes]:
         self._begin("hash")
         return super()._hash(key)
+
+    @override
+    def _exists(self, key: str) -> int:
+        self._begin("exists")
+        return super()._exists(key)
 
     @override
     async def get(self, key: str) -> bytes | None:
@@ -97,7 +107,7 @@ class CopiesRedis(FakeRedis):
     async def expire(self, key: str, seconds: int) -> bool:
         await asyncio.sleep(0)
         self._begin("expire")
-        if not self._holds(key):
+        if not super()._exists(key):
             return False
         self.ends[key] = self._clock.now + seconds
         return True
@@ -113,7 +123,7 @@ class CopiesRedis(FakeRedis):
         self.end_keys()
         if key in self.ends:
             return int(self.ends[key] - self._clock.now)
-        return -1 if self._holds(key) else -2
+        return -1 if super()._exists(key) else -2
 
     @override
     async def eval(self, script: str, _keys: int, key: str, *args: _Arg) -> int:
@@ -140,6 +150,7 @@ class CopiesRedis(FakeRedis):
         if growth > 0 and 0 <= limit < total + growth:
             return -1
         if value:
+            self._needs_memory()
             fields[field] = value
         else:
             del fields[field]
@@ -148,6 +159,7 @@ class CopiesRedis(FakeRedis):
         return 1
 
     def _ask_for(self, key: str, asked_at: _Arg, seconds: _Arg, *branches: _Arg) -> int:
+        self._needs_memory()
         fields = self.hashes.setdefault(key, {})
         for branch in branches:
             fields[_bytes(cast(bytes | str, branch))] = str(asked_at).encode()
@@ -161,6 +173,7 @@ class CopiesRedis(FakeRedis):
             return 1
         if held != expected:
             return 0
+        self._needs_memory()
         self._store(key, value)
         self.ends[key] = self._clock.now + int(args[2])
         return 1
@@ -317,6 +330,12 @@ class Fleet:
         for branch in branches:
             self.origin.delete(branch)
         return heads
+
+    def evicts(self, scope_id: str) -> None:
+        """Have Redis drop the copy that a scope is served from, as it may when it is full."""
+        name = policy_copies._COPY_PREFIX + self.key(scope_id)
+        del self.redis.values[name]
+        del self.redis.ends[name]
 
     def key(self, scope_id: str) -> str:
         """The key of the copy that the scope is served from."""

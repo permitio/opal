@@ -61,8 +61,8 @@ class RedisDB:
         # closes idle connections, the pool hands out closed connections as
         # open ones, and the first command on each would fail. A Redis that
         # is down fails the second try too. GET, SET, DEL, EXPIRE, SCAN, HGET, HSET,
-        # HDEL, HSCAN and a pipeline of GET or of HGET can each be sent twice, and so can
-        # replace_many()'s pipeline: a key it stored before its connection was
+        # HDEL, HSCAN and a pipeline of GET, EXISTS or HGET can each be sent twice, and so
+        # can replace_many()'s pipeline: a key it stored before its connection was
         # lost is reported as stored, unless another write changed it in
         # between. set_if_absent() reports such a key as not stored.
         #
@@ -183,6 +183,22 @@ class RedisDB:
                     pipe.get(key)
                 values.extend(await pipe.execute())
         return values
+
+    async def exist_many(self, keys: Sequence[str]) -> list[bool]:
+        """Return for each of ``keys``, in their order, whether Redis holds it.
+
+        No value is read. The commands go as in get_many().
+
+        Args:
+            keys: The keys to look for.
+        """
+        exist: list[bool] = []
+        for start in range(0, len(keys), _SCAN_COUNT):
+            async with self._redis.pipeline(transaction=False) as pipe:
+                for key in keys[start : start + _SCAN_COUNT]:
+                    pipe.exists(key)
+                exist.extend(bool(found) for found in await pipe.execute())
+        return exist
 
     async def scan(self, pattern: str) -> AsyncIterator[tuple[bytes, bytes | None]]:
         """Yield every key that matches ``pattern``, with its value, read as scan_pages() does.

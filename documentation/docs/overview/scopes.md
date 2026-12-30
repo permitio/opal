@@ -1582,7 +1582,8 @@ How long there is a copy:
 
 Scopes with the same repository, credentials, branch and filters share a copy.
 When Redis fails or is slow, no copy is made and the server goes on without: no
-start waits more than 10 seconds for the list.
+start waits more than 10 seconds for the list. A full Redis can refuse to store a
+copy: one WARNING says what Redis answered, and it is tried again at each check.
 
 Before you set it:
 
@@ -1596,8 +1597,21 @@ Before you set it:
   to 7 days after the last check that found the branch gone.
 - **Redis needs the room.** All copies together take at most
   [`OPAL_SCOPES_KEEP_LAST_POLICY_MAX_MB`](/getting-started/configuration#opal_scopes_keep_last_policy_max_mb).
-  Set Redis's `maxmemory-policy` to `noeviction`: with another one, a full Redis
-  removes copies, or even stored scopes.
+- **What a full Redis does depends on its `maxmemory-policy`.**
+  - With a `volatile-*` policy it removes copies, and never a stored scope: only
+    keys with an expiry are removed, which copies have and scope records don't. A
+    copy that was removed is stored again at the next check, by a server whose
+    clone has the branch.
+  - With an `allkeys-*` policy it can remove stored scopes too. Don't use one for
+    OPAL's Redis.
+  - With `noeviction` it removes nothing and refuses every write, `PUT /scopes`
+    included.
+
+  So use `volatile-lru` or `volatile-ttl` for a Redis that OPAL shares with
+  others, and one of these or `noeviction` for a Redis of OPAL's own.
+- **A Redis user limited by an ACL** needs the keys `permit.io/PolicyCop*` and the
+  commands `GET`, `SET`, `DEL`, `EXISTS`, `EXPIRE`, `HGET`, `HSET`, `HDEL`,
+  `HINCRBY`, `HSCAN` and `EVAL` for them.
 
 While a branch is lost, don't change the git credentials of its scopes. A scope
 with other credentials gets another clone, which can't have the branch, and no
