@@ -155,6 +155,12 @@ Clients that were not told of a policy change:
   broadcast backbone, the scope's clients heard of the change only with the branch's next commit.
   The leader now tries again after 5, 10, 20 and 40 seconds and then every minute, and at once when
   the gap ends. A message that the broker took and then lost is still not noticed.
+- **The data entries of a `PUT /scopes` reach all of the scope's clients after a gap.** A worker that
+  has lost the broadcast backbone alone sends a data update to no client, and after the gap only its
+  own clients load their data again. The clients of the other workers kept the old data until they
+  next connected. Now the worker sends the stored scope's entries once its gap is over, for at most
+  1,000 scopes; a worker that restarts in the gap forgets them. See
+  [A scope's data sources](/overview/scopes#a-scopes-data-sources).
 - **A fetch tells every scope whose branch it moved.** Scopes on one repository share a clone, but a
   refresh told only the clients of the scope it named. Now one refresh is enough for all scopes on
   the branch. The same goes for a clone that had to be made again.
@@ -237,6 +243,13 @@ Fetches and git:
 - **Git sends TCP keepalives over http(s)**, as it does over ssh, so a connection that the git host
   has forgotten ends after about 75 seconds. This needs git 2.50 or later, built with libcurl 8.9 or
   later, which the official images have. With an older libcurl it takes about 150 seconds on Linux.
+- **A damaged clone is replaced, and no longer deleted first.** It stays until its new clone is
+  complete, and the scopes on its branches that can still be read are served from it meanwhile.
+  Before, one lost commit left every scope on the clone without a policy until the git host answered.
+  The server logs `Replacing invalid repo: <path> stays until its new clone is complete` at INFO. The
+  WARNING `Deleting invalid repo` now comes only when the damaged clone does go first: when the disk
+  limits leave no room for both, or when the clone may hold what another scope's credentials fetched.
+  `opal_server.scopes.clone_deletions` counts all of them.
 - **A scope stored with the branch `HEAD` no longer costs its clone.** `PUT /scopes` refuses
   `HEAD`, but scopes stored with it earlier are still served. Each sync of such a scope deleted the
   clone, which other scopes share, and cloned the repository again.
