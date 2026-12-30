@@ -8154,7 +8154,8 @@ class GitPolicyFetcher(PolicyFetcher):
 
         Not when the scope's branch has that commit, as its head or in its
         history, nor when a fetch that asked for the branch started after the
-        sync's request and worked: the remote does not have the commit yet.
+        sync's request: the remote does not have the commit yet, or, when that
+        fetch failed, the syncs behind it fetch once more together (_stood_in).
         """
         branch = self._source.branch
         # Off the event loop: a commit that another branch brought is looked
@@ -8162,7 +8163,7 @@ class GitPolicyFetcher(PolicyFetcher):
         if await run_sync(_branch_has_commit, repo, self._remote, branch, hinted_hash):
             self.hint_unmet = False
             return False
-        if req_time is not None and self._fetched_after(branch, req_time) is True:
+        if req_time is not None and self._stood_in(branch, req_time):
             logger.debug(
                 "Hinted commit hash was not found on the scope's branch, but the remote "
                 "was fetched after this request; not fetching again"

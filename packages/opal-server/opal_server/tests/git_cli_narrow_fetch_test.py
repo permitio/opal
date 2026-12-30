@@ -780,6 +780,50 @@ async def test_a_refresh_that_waited_for_a_git_op_retries_its_failed_stand_in(
     )
 
 
+@pytest.mark.parametrize("force_fetch", [True, False], ids=["forced", "hint-only"])
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("git_http")
+async def test_a_down_remote_costs_two_fetches_for_twenty_refreshes_that_name_a_commit(
+    *,
+    force_fetch: bool,
+    tmp_path: Path,
+    url: str,
+    origin: GitOrigin,
+    fetches: _Fetches,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One of them fetches and fails, and one more fetch is for all of the others.
+
+    Mutation: a named commit that only a fetch that worked settles has each of the refreshes
+    fetch for itself, one after the other, each for as long as the remote takes to fail.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 0.2)
+    ids = [f"w{i}" for i in range(20)]
+    scopes = [_scope_on(url, "master").model_copy(update={"scope_id": i}) for i in ids]
+    service = _service(tmp_path, scopes)
+    await service.sync_scope(scope_id=ids[0])
+    pushed = _push(origin, "master")["master"]
+    fetches.refuse_from = fetches.hold_at = 0
+    asked = _now()
+
+    def refresh(scope_id: str) -> asyncio.Task[str | None]:
+        return asyncio.create_task(
+            service.sync_scope(
+                scope_id=scope_id, hinted_hash=pushed, force_fetch=force_fetch, req_time=asked
+            )
+        )
+
+    first = refresh(ids[0])
+    await asyncio.wait_for(fetches.entered.wait(), _WAIT)
+    others = [refresh(scope_id) for scope_id in ids[1:]]
+    batches = GitPolicyFetcher.pending_branches
+    await _until(lambda: batches.get(_source_id(url), {}) == {"master": len(others)})
+    fetches.release.set()
+    await asyncio.wait_for(asyncio.gather(first, *others), _WAIT)
+
+    assert len(fetches.calls) == 2
+
+
 @pytest.mark.parametrize("cap", [1000, 0], ids=["narrow", "cap-0"])
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("origin", "git_http")
@@ -833,20 +877,12 @@ async def test_a_failed_stand_in_past_the_longest_wait_is_left_to_the_backoff(
 
 
 @pytest.mark.asyncio
-async def test_a_sync_that_fetched_for_itself_does_not_fetch_again_for_its_stand_in(
-    *,
-    tmp_path: Path,
-    url: str,
-    origin: GitOrigin,
-    git_http: GitHttpServer,
-    fetches: _Fetches,
-    records: list[Record],
+async def test_a_sync_that_names_a_commit_fetches_once_after_its_stand_in_failed(
+    tmp_path: Path, url: str, origin: GitOrigin, git_http: GitHttpServer, fetches: _Fetches
 ) -> None:
-    """A sync that fetched for itself does not fetch again for its failed stand-in.
+    """A forced sync whose commit hint the clone lacks fetches once after its stand-in failed.
 
-    A forced sync whose commit hint the clone lacks fetches for itself, even
-    though a fetch that started after its request failed at the remote: once,
-    and not once more for that failure.
+    Not for the hint and for the failure each.
     """
     service = await _cloned(tmp_path, url, git_http, ("master", "b1"))
     _push(origin, "b1")
@@ -861,7 +897,6 @@ async def test_a_sync_that_fetched_for_itself_does_not_fetch_again_for_its_stand
     )
 
     assert len(fetches.calls) == 3
-    assert not [r for r in records if "waited for failed" in r["message"]]
 
 
 @pytest.mark.asyncio
