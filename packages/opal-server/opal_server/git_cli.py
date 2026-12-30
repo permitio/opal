@@ -288,7 +288,8 @@ PIN_GIT_VERSION = (2, 37)
 # the host has forgotten (it restarted, or a firewall between dropped it) ends after about 75
 # seconds, with git's own error rather than at the op's timeout. A host that is alive and says
 # nothing answers them, so only the timeout ends that. They need 2.50; an older git takes the
-# keys and ignores them.
+# keys and ignores them. The count also needs a git built with libcurl 8.9: without it the
+# kernel's own applies (9 on Linux), and the connection ends after about 150 seconds.
 _HTTP_KEEPALIVE = (
     ("http.keepAliveIdle", "15"),
     ("http.keepAliveInterval", "15"),

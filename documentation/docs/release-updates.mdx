@@ -210,8 +210,8 @@ Fetches and git:
 - **A commit on a branch that many scopes use costs less.** The change is compared, and its message
   built, once and not once for each scope.
 - **Git sends TCP keepalives over http(s)**, as it does over ssh, so a connection that the git host
-  has forgotten ends after about 75 seconds. This needs git 2.50 or later, which the official images
-  have.
+  has forgotten ends after about 75 seconds. This needs git 2.50 or later, built with libcurl 8.9 or
+  later, which the official images have. With an older libcurl it takes about 150 seconds on Linux.
 - **The orphan sweep removes an unused clone at its second look**, as documented. It could take one
   look more.
 - **A delete or a repoint of a scope on a shared clone reads fewer stored scopes.** It stops at the
