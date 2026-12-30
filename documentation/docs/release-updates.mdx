@@ -174,9 +174,23 @@ Clients that were not told of a policy change:
 - **After a rename, a client holds the same files as a new client.** A policy file moved to where
   `bundle_ignore` leaves it out stayed in the client's OPA, and one moved out of the `directories`
   was still sent.
-- **A file name that is not UTF-8 no longer hides the other changes.** When a push touched such a
-  file, of any type, the clients weren't told of the push and kept the older policy. A policy file
-  with a newline in its name was missing from an update.
+- **A name that is not UTF-8 no longer hides the other changes.** When a push touched such a file, of
+  any type, the clients weren't told of the push and kept the older policy. A folder with such a name
+  kept the clients of a new or moved scope from being told at all. A policy file with a newline in
+  its name was missing from an update. A client that missed changes this way before the upgrade gets
+  them when it restarts.
+
+Policy files that are not UTF-8:
+
+- **A policy file whose path or contents are not UTF-8 is a 409 that you can act on.** With such a
+  `.rego` or `data.json` file in the commit, `GET /scopes/<scope_id>/policy` answered 503
+  "temporarily unavailable" for good, and `GET /policy` 500; nothing said which file it was. Both now
+  answer 409 and name the commit, and the server logs the file at ERROR, at most once in 10 minutes
+  for a scope. The policy is not served without the file. Fix the file, or leave it out with
+  `bundle_ignore` (`OPAL_BUNDLE_IGNORE` without scopes). See
+  [A policy file that is not UTF-8](/overview/scopes#not-utf8).
+- **A file that is in no bundle may have any encoding.** A `.json` file that is not a `data.json` was
+  read all the same, and one that is not UTF-8 stopped the whole policy.
 
 A client's first policy:
 
