@@ -1196,6 +1196,9 @@ class ScopesService:
         clone = confined_clone_path(self._base_dir, source_id)
         if not tracked or clone is None:
             return
+        # Taken before the clone is read: when it is made again meanwhile, what was
+        # found in the old one is not noted for the new one (GitPolicyFetcher._clone).
+        compared_heads = GitPolicyFetcher.compared_heads.setdefault(source_id, {})
         try:
             compared = await GitPolicyFetcher.scopes_behind(
                 Path(clone),
@@ -1223,7 +1226,7 @@ class ScopesService:
                 for scope_id in lot:
                     self.owed.owe(scope_id, source_id, rank=self.branches.rank(scope_id))
                 await asyncio.sleep(0)
-            GitPolicyFetcher.compared_heads.setdefault(source_id, {})[branch] = head
+            compared_heads[branch] = head
 
     def _owes_every_directory(self, scope_id: str) -> bool:
         """Whether a scope's clients are owed a repoint's notice of every directory (_told)."""

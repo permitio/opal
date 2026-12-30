@@ -6,7 +6,8 @@ next sync pass.
 """
 
 import asyncio
-from collections.abc import Iterator
+import shutil
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Never
 
@@ -275,6 +276,84 @@ async def test_a_new_leader_tells_what_the_last_one_owed_while_git_is_down(
     await _all_told(leader)
 
     assert sorted(leader.clients.notices) == [("s1", pushed), ("s2", pushed)]
+
+
+def _break_config(clone: Path) -> None:
+    """The clone is found, and is no repository any more: the next sync deletes it."""
+    (clone / ".git" / "config").write_text("[core\nbroken")
+    GitPolicyFetcher.repos.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "lose", [pytest.param(_break_config, id="broken"), pytest.param(shutil.rmtree, id="gone")]
+)
+async def test_after_a_clone_was_made_again_every_scope_in_it_is_told(
+    tmp_path: Path, git_origin: GitOrigin, lose: Callable[[Path], None]
+) -> None:
+    """At the same heads: a client whose policy request failed meanwhile waits for a notice.
+
+    With the heads kept that the old clone's scopes were told, or that its branches were compared
+    at, nobody is found behind, and only the scope that asked is told.
+    """
+    leader = Leader(
+        tmp_path / "base",
+        [
+            git_scope("s0", git_origin.url, "master"),
+            git_scope("s1", git_origin.url, "master"),
+            git_scope("own", git_origin.url, "dev"),
+        ],
+    )
+    await leader.service.sync_scopes()
+    first_told = sorted(leader.clients.notices)
+    assert [scope_id for scope_id, _ in first_told] == ["own", "s0", "s1"]
+    del leader.clients.notices[:]
+
+    lose(leader.clone_of("s0"))
+    await leader.refresh("s0")
+    await _all_told(leader)
+
+    assert sorted(leader.clients.notices) == first_told
+
+
+@pytest.mark.asyncio
+async def test_a_comparison_in_a_clone_that_is_made_again_meanwhile_does_not_count(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Noted for the new clone, it would have the branch left out there, and s0 not told again."""
+    leader = Leader(
+        tmp_path / "base",
+        [git_scope("s0", git_origin.url, "master"), git_scope("own", git_origin.url, "dev")],
+    )
+    await _started(leader)
+    pushed = git_origin.commit()
+    found, go_on = asyncio.Event(), asyncio.Event()
+    compare, make_clone = GitPolicyFetcher.scopes_behind, GitPolicyFetcher._clone_measured
+
+    async def _compare(*args: Any, **options: Any) -> list[ComparedBranch]:
+        compared = await compare(*args, **options)
+        if not found.is_set():
+            found.set()
+            await go_on.wait()
+        return compared
+
+    async def _clone_measured(self: GitPolicyFetcher) -> pygit2.Repository:
+        go_on.set()
+        await before
+        return await make_clone(self)
+
+    monkeypatch.setattr(GitPolicyFetcher, "scopes_behind", staticmethod(_compare))
+    monkeypatch.setattr(GitPolicyFetcher, "_clone_measured", _clone_measured)
+    before = asyncio.create_task(leader.service.sync_scope(scope_id="s0", force_fetch=True))
+    await asyncio.wait_for(found.wait(), timeout=30)
+    assert leader.clients.told("s0") == [pushed]
+
+    _break_config(leader.clone_of("s0"))
+    await asyncio.wait_for(leader.refresh("own"), timeout=30)
+    await _all_told(leader)
+
+    assert len(leader.clients.told("own")) == 1
+    assert leader.clients.told("s0") == [pushed, pushed]
 
 
 @pytest.mark.asyncio

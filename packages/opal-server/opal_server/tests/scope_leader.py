@@ -160,11 +160,13 @@ class Leader:
             lambda: not any(clone.running for clone in self.service.fetches._clones.values())
         )
 
+    def clone_of(self, scope_id: str) -> Path:
+        """The directory of the clone the scope is served from."""
+        return GitPolicyFetcher.repo_clone_path(self.base_dir, self.store.scopes[scope_id].policy)
+
     def told_ref(self, scope_id: str) -> str | None:
         """The commit the scope's own branch in its clone is at: the one its clients were told."""
-        scope = self.store.scopes[scope_id]
-        clone = GitPolicyFetcher.repo_clone_path(self.base_dir, scope.policy)
-        repo = pygit2.Repository(str(clone))
+        repo = pygit2.Repository(str(self.clone_of(scope_id)))
         try:
             ref = repo.references.get(f"refs/heads/scopes/{scope_id}")
             return None if ref is None else str(ref.target)

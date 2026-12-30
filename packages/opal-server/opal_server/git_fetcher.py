@@ -5016,11 +5016,11 @@ class GitPolicyFetcher(PolicyFetcher):
     # source id -> scope id -> the head the scope's clients were last told, as
     # its local branch says too, so that comparing the scopes on a branch
     # (scopes_behind) reads no ref for each of them. Set where that branch is
-    # made or moved (_notify_on_changes).
+    # made or moved (_notify_on_changes), and dropped with the clone (_clone).
     told_heads: ClassVar[dict[str, dict[str, str]]] = {}
     # source id -> branch -> the head the scopes on it were last compared with
     # (scopes_behind): a fetch that did not move the branch since causes no
-    # comparison.
+    # comparison. Dropped as told_heads is.
     compared_heads: ClassVar[dict[str, dict[str, str]]] = {}
     # (source id, branch) -> its head, and the earlier heads that were checked
     # for a rewritten history against it (_report_rewritten_history).
@@ -7629,6 +7629,11 @@ class GitPolicyFetcher(PolicyFetcher):
         # wedge every retry for this source.
         if self._repo_path.exists() and not await self._clone_path_cleared():
             return
+        # The scopes' local branches went with the clone that was here, whatever
+        # took it away, so the new one says that nobody was told yet. Here, not
+        # once it is kept: one that lands after its sync gave up on it is not.
+        GitPolicyFetcher.told_heads.pop(self._source_id, None)
+        GitPolicyFetcher.compared_heads.pop(self._source_id, None)
         logger.info(
             "Cloning repo at '{url}' to '{path}'",
             url=redact_url(self._source.url),
