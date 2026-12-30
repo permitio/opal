@@ -32,6 +32,10 @@ its first policy sooner, and a server can go on serving while a git host is down
 gone. The fixes for scopes are in the server, so clients of an earlier release get them too. Every
 new setting is off by default.
 
+0.10.1 was published as release candidates only, so this is the first release after 0.10.0, and it
+holds everything of 0.10.1. Coming from 0.10.0 or earlier, read [what changed in 0.10.1](#opal---0101)
+too, before you upgrade.
+
 #### Check before you upgrade to 0.10.2
 
 - **A Redis user limited by an ACL.** In scopes mode the server uses new keys: the hashes
@@ -85,11 +89,12 @@ new setting is off by default.
   routes of such a scope work as before.
 
 While servers of both releases run, a `revision` and a token cutoff protect nothing yet, and a
-server of 0.10.1 that takes a `PUT /scopes` with other filters leaves the clients on the old ones.
-Use these three once every server runs 0.10.2.
+server of an earlier release that takes a `PUT /scopes` with other filters leaves the clients on the
+old ones. Use these three once every server runs 0.10.2.
 
-**To go back to 0.10.1**, install it again. It reads the stored scopes and uses the clones on the
-disk. It ignores the new settings and the new Redis keys, which can stay. Know this first:
+**To go back to 0.10.0 or a release candidate of 0.10.1**, install it again. It reads the stored
+scopes and uses the clones on the disk. It ignores the new settings and the new Redis keys, which
+can stay. Know this first:
 
 - **Token cutoffs no longer count**, so the tokens they ended are accepted again until they expire.
   Before you go back, list the ones that must stay refused, by `jti` or `sub`, in
@@ -385,6 +390,8 @@ Known limit, in earlier releases too:
 ---
 
 ## OPAL - 0.10.1
+
+0.10.1 was published as release candidates only. Its changes are in 0.10.2.
 
 #### Pub/sub libraries
 
