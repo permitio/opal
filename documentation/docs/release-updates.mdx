@@ -78,6 +78,9 @@ new setting is off by default.
   already did in their `config`. Send the original instead.
 - **A script or probe that gives a `/ws` handshake less than 5 seconds.** When its token is
   refused, it now sees a timeout and no longer a 403.
+- **A data source that takes longer than half a second to answer opal-client.** It may get up to
+  three requests for the same data at once, and some more in all, while updates of that data come
+  in: they no longer wait for each other.
 - **A scope with the id `summary`.** `GET /scopes/summary` is a route of its own now. The other
   routes of such a scope work as before.
 
@@ -324,6 +327,19 @@ opal-client, tracing and statistics:
   1001 or 1012). Shorter connections, refusals, errors and lost connections still make the wait
   longer. The fix is in the client: it needs opal-client 0.10.2, or fastapi-websocket-pubsub 2.0.2
   beside an opal-client 0.10.1.
+- **A data source that doesn't answer no longer holds back later updates of the same data.**
+  opal-client fetched and saved the updates of one path, and of the paths above and under it, one
+  after the other. One fetch that hung held back all the later ones until it timed out, after 10
+  seconds by default. Now they go ahead of a fetch that takes longer than half a second, while no
+  more than two entries are being fetched. What the slow source brings in the end undoes no newer
+  data, and an entry is fetched once more when an older one was saved while it was fetched. A `PATCH`
+  of data that OPA doesn't have yet waits for the fetch that brings it. See
+  [`OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES`](/getting-started/configuration#opal_data_updater_max_concurrent_updates).
+- **A `PATCH` from a url that is tried again is fetched once more when an older update of the same data
+  was saved meanwhile.** It could bring back an older value until the next update came.
+- **In offline mode, a stop no longer logs `failed to backup policy store`.** The regular backup could
+  come due after the inline policy engine was stopped. It now ends first, and the backup that the
+  stop makes no longer waits for one that is being written.
 - **A client whose token is refused no longer keeps the server busy.** opal-client 0.9 connects
   again as soon as its `/ws` handshake is refused, hundreds of times a second, until it has a valid
   token. The server now answers a refused handshake after 5 seconds. When 512 of them wait in one
