@@ -36,11 +36,13 @@ new setting is off by default.
 
 - **A Redis user limited by an ACL.** In scopes mode the server uses new keys: the hashes
   `permit.io/ScopeFilterChanges`, `permit.io/ScopeMoves` and `permit.io/ScopeTokenCutoffs`. The
-  user needs them, and the commands `HGET`, `HSCAN`, `HSET`, `HDEL` and `EVAL`. Without them, a
-  `PUT /scopes` that creates or moves a scope or changes its filters, and a `DELETE`, fail and
-  change nothing. With `OPAL_SCOPES_KEEP_LAST_POLICY=redis` it also needs the keys
-  `permit.io/PolicyCopy:*`, `permit.io/PolicyCopies` and `permit.io/PolicyCopiesWanted`, and the
-  commands `EXISTS`, `EXPIRE`, `GETRANGE` and `HINCRBY`.
+  user needs them, and the commands `HGET`, `HSCAN`, `HSET`, `HDEL` and `EVAL`. Change the ACL
+  before the first server of 0.10.2 starts. Without these rights, a `PUT /scopes` that creates or
+  moves a scope or changes its filters, and a `DELETE`, fail and change nothing. Token cutoffs are
+  not applied either: each worker logs one WARNING, and the counter
+  `opal_server.scopes.token_cutoff_read_errors` goes up. With `OPAL_SCOPES_KEEP_LAST_POLICY=redis`
+  the user also needs the keys `permit.io/PolicyCopy:*`, `permit.io/PolicyCopies` and
+  `permit.io/PolicyCopiesWanted`, and the commands `EXISTS`, `EXPIRE`, `GETRANGE` and `HINCRBY`.
 - **`OPAL_ENABLE_DATADOG_APM=true` together with `DD_TRACE_ENABLED=false`.** OPAL sent traces with
   these two until now, and no longer does. Unset `DD_TRACE_ENABLED` to keep them.
 - **opal-client with `OPAL_POLICY_UPDATER_ENABLED=false` and a readiness probe on `/ready`.** The
@@ -68,14 +70,25 @@ While servers of both releases run, a `revision` and a token cutoff protect noth
 server of 0.10.1 that takes a `PUT /scopes` with other filters leaves the clients on the old ones.
 Use these three once every server runs 0.10.2.
 
+**To go back to 0.10.1**, install it again. It reads the stored scopes and uses the clones on the
+disk. It ignores the new settings and the new Redis keys, which can stay. Know this first:
+
+- **Token cutoffs no longer count**, so the tokens they ended are accepted again until they expire.
+  Before you go back, list the ones that must stay refused, by `jti` or `sub`, in
+  [`OPAL_AUTH_REVOKED_TOKEN_IDS`](/getting-started/configuration#opal_auth_revoked_token_ids).
+- **A `revision` is not compared**, and a `PUT /scopes` removes the one that is stored. When you
+  upgrade again, send each scope once more with its number.
+- **The new routes are gone.** A `GET /scopes/summary` asks for a scope with the id `summary`, and
+  the token cutoff routes answer 404.
+
 #### Added in 0.10.2
 
 - **A server can serve what it has on its disk after a restart**, while the git host is down. With
   `OPAL_SCOPES_KEEP_LAST_POLICY=disk`, a server that finds a usable clone in `OPAL_BASE_DIR`
-  fetches nothing before its workers start. By default it waits until each clone's fetch has timed
-  out. Its first sync pass then fetches the clones and tells the clients what changed. The policy
-  served until then can be older than the repository; an INFO line says how old. `OPAL_BASE_DIR`
-  has to outlive the restart. See
+  fetches nothing before its workers start, and clones only what is missing or damaged. Its first
+  sync pass then fetches the clones and tells the clients what changed. The policy served until then
+  can be older than the repository; an INFO line says how old. By default, a server waits at its
+  start until each clone's fetch has timed out. `OPAL_BASE_DIR` has to outlive the restart. See
   [A restart while the git host is down](/overview/scopes#start-from-disk).
 
 - **A new server can serve a branch that its repository lost.** With
@@ -190,9 +203,9 @@ Fetches and git:
   have.
 - **The orphan sweep removes an unused clone at its second look**, as documented. It could take one
   look more.
-- **A delete or a repoint of a scope on a shared clone reads fewer stored scopes**, and a check for
-  other scopes that failed no longer clears what the workers know of the clone. While a stored
-  scope can't be read, a delete keeps the clone on disk, unless it finds another scope on it.
+- **A delete or a repoint of a scope on a shared clone reads fewer stored scopes.** It stops at the
+  first other scope that uses the clone. When it can't tell whether there is one, because a stored
+  scope can't be read, the clone stays on the disk, and the workers keep what they know of it.
 
 Scope routes:
 
