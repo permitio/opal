@@ -57,7 +57,7 @@ from opal_server.git_fetcher import (
 )
 from opal_server.health import HEARTBEAT_FILE_NAME
 from opal_server.redis_utils import RedisDB
-from opal_server.scopes import orphans
+from opal_server.scopes import orphans, source_changes
 from opal_server.scopes.orphans import (
     OrphanCloneSweeper,
     SweepOutcome,
@@ -65,7 +65,9 @@ from opal_server.scopes.orphans import (
     orphan_sweep_max_share,
 )
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
+from opal_server.scopes.source_changes import SourceChanges
 from opal_server.tests.scope_policy_clone_wait_test import idle_clock
+from opal_server.tests.scope_redis_fake import FakeRedis
 from opal_server.tests.scope_repository_all_test import _Redis
 from redis.asyncio import Redis
 
@@ -2034,6 +2036,59 @@ def test_no_marks_directory_removes_nothing(clones: Path) -> None:
 
 
 # --- metrics, the heartbeat line, the settings, the task ------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_look_forgets_when_the_filters_of_scopes_gone_for_a_week_changed(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """A scope that only one of the two listings has is a stored one."""
+    store, _, _ = _live_and_orphans(clones, live=3, unused=0)
+    store.not_listed = {"s-live-0"}
+    redis = FakeRedis()
+    sweeper = _sweeper(tmp_path, store, clock, source_changes=SourceChanges(redis.db()))
+    long_ago = b"1000"
+    times = redis.hashes[source_changes._FILTERS_KEY] = {
+        b"s-live-0": long_ago,
+        b"s-live-1": long_ago,
+        b"s-gone": long_ago,
+    }
+
+    assert (await sweeper.sweep_once(INTERVAL)).outcome == "nothing"
+
+    assert times == {b"s-live-0": long_ago, b"s-live-1": long_ago}
+
+
+@pytest.mark.asyncio
+async def test_a_look_that_decides_nothing_forgets_no_time_of_a_change(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """An emptied store lists no scope: their times would all go."""
+    _live_and_orphans(clones, live=0, unused=3)
+    redis = FakeRedis()
+    sweeper = _sweeper(tmp_path, FakeStore(), clock, source_changes=SourceChanges(redis.db()))
+    times = redis.hashes[source_changes._FILTERS_KEY] = {b"s-gone-0": b"1000"}
+
+    assert (await sweeper.sweep_once(INTERVAL)).outcome == "refused"
+
+    assert times == {b"s-gone-0": b"1000"}
+
+
+@pytest.mark.asyncio
+async def test_a_look_that_cannot_forget_the_times_of_changes_still_removes_the_clones(
+    tmp_path: Path, clones: Path, clock: Clock, logs: list[tuple[str, str]]
+) -> None:
+    store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
+    redis = FakeRedis()
+    redis.hash_error = ConnectionError("Redis is away")
+    sweeper = _sweeper(tmp_path, store, clock, source_changes=SourceChanges(redis.db()))
+
+    _, second = await _two_sightings(sweeper, clock)
+
+    assert second.outcome == "removed"
+    assert not (clones / orphan).exists()
+    about = "Orphan sweep: could not remove the times of the changes of scopes that are gone"
+    assert [level for level, line in logs if line.startswith(about)] == ["WARNING"] * 2
 
 
 @pytest.mark.asyncio

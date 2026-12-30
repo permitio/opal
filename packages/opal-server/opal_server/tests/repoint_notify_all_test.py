@@ -64,9 +64,9 @@ class Store:
 
 class PubSub:
     def __init__(self) -> None:
-        self.published: list[tuple[list[str], Any]] = []
+        self.published: list[tuple[str | list[str], Any]] = []
 
-    async def publish(self, topics: list[str], data: object = None) -> None:
+    async def publish(self, topics: str | list[str], data: object = None) -> None:
         self.published.append((topics, data))
 
     def heads_told(self, since: int = 0) -> list[str]:

@@ -60,6 +60,7 @@ from opal_server.scopes.missing_scope import MissingScopeMode, missing_scope_mod
 from opal_server.scopes.purge import subscribe_worker_purge_handler
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.scopes.source_changes import SourceChanges
 from opal_server.scopes.source_url import allowed_hosts
 from opal_server.scopes.token_cutoffs import TokenCutoffs
 from opal_server.security.api import init_security_router
@@ -575,10 +576,12 @@ class OpalServer:
         )
 
         if opal_server_config.SCOPES:
+            source_changes = SourceChanges(self._redis_db)
             scopes_service = ScopesService(
                 base_dir=Path(opal_server_config.BASE_DIR),
                 scopes=self._scopes,
                 pubsub_endpoint=self.pubsub.endpoint,
+                source_changes=source_changes,
             )
             # Held so shutdown can drain it. THIS is the instance DELETE runs on
             # (api.py -> scopes_service.delete_scope), so this is the one whose
@@ -595,6 +598,7 @@ class OpalServer:
                     self.pubsub.endpoint,
                     scopes_service,
                     token_cutoffs=self._token_cutoffs,
+                    source_changes=source_changes,
                 ),
                 tags=["Scopes"],
                 prefix="/scopes",

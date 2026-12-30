@@ -298,6 +298,7 @@ opal_server.git_fetcher:GitPolicyFetcher.branch_state async staticmethod functio
 opal_server.git_fetcher:GitPolicyFetcher.bundle_key function (base_hash)
 opal_server.git_fetcher:GitPolicyFetcher.can_be_fetched staticmethod function (branch, remote=...)
 opal_server.git_fetcher:GitPolicyFetcher.clone_source_id attribute
+opal_server.git_fetcher:GitPolicyFetcher.commit_time function (commit_hash)
 opal_server.git_fetcher:GitPolicyFetcher.compared_heads attribute
 opal_server.git_fetcher:GitPolicyFetcher.current_pass_started staticmethod function ()
 opal_server.git_fetcher:GitPolicyFetcher.failures_logged attribute
@@ -573,12 +574,13 @@ opal_server.redis_utils:RedisDB.scan async function (pattern)
 opal_server.redis_utils:RedisDB.scan_keys async function (pattern, count)
 opal_server.redis_utils:RedisDB.scan_pages async function (pattern)
 opal_server.redis_utils:RedisDB.set async function (key, value)
+opal_server.redis_utils:RedisDB.set_hash_field async function (key, field, value)
 opal_server.redis_utils:RedisDB.set_if_absent async function (key, value)
 opal_server.redis_utils:RedisDB.set_text async function (key, value)
 opal_server.redis_utils:Replacement attribute
 opal_server.scopes module
 opal_server.scopes.api module
-opal_server.scopes.api:init_scope_router function (scopes, authenticator, pubsub_endpoint, scopes_service, *, token_cutoffs=...)
+opal_server.scopes.api:init_scope_router function (scopes, authenticator, pubsub_endpoint, scopes_service, *, token_cutoffs=..., source_changes=...)
 opal_server.scopes.api:verify_branch_or_throw function (scope_in)
 opal_server.scopes.api:verify_private_key function (private_key, key_format)
 opal_server.scopes.api:verify_private_key_or_throw function (scope_in)
@@ -612,7 +614,7 @@ opal_server.scopes.missing_scope:missing_scope_mode function ()
 opal_server.scopes.missing_scope:validate_missing_scope_settings function ()
 opal_server.scopes.orphans module
 opal_server.scopes.orphans:OrphanCloneSweeper class ()
-opal_server.scopes.orphans:OrphanCloneSweeper.__init__ function (base_dir, scopes, *, clock=..., wall_clock=...)
+opal_server.scopes.orphans:OrphanCloneSweeper.__init__ function (base_dir, scopes, *, clock=..., wall_clock=..., source_changes=...)
 opal_server.scopes.orphans:OrphanCloneSweeper.run async function ()
 opal_server.scopes.orphans:OrphanCloneSweeper.sweep_once async function (interval, started=...)
 opal_server.scopes.orphans:SweepOutcome class ()
@@ -760,7 +762,7 @@ opal_server.scopes.service:NoticeNotSentError class (Exception)
 opal_server.scopes.service:NoticeNotSentError.__init__ function (reason, cause)
 opal_server.scopes.service:NoticeNotSentError.reason attribute
 opal_server.scopes.service:ScopesService class ()
-opal_server.scopes.service:ScopesService.__init__ function (base_dir, scopes, pubsub_endpoint)
+opal_server.scopes.service:ScopesService.__init__ function (base_dir, scopes, pubsub_endpoint, *, source_changes=...)
 opal_server.scopes.service:ScopesService.branches attribute
 opal_server.scopes.service:ScopesService.catch_up async function (*, source_id, branch, commit, scope_id)
 opal_server.scopes.service:ScopesService.delete_scope async function (scope_id)
@@ -773,6 +775,14 @@ opal_server.scopes.service:ScopesService.sync_scope async function (*, scope_id=
 opal_server.scopes.service:ScopesService.sync_scopes async function (*, only_poll_updates=..., notify_on_changes=..., honor_backoff=..., run_due_repacks=...)
 opal_server.scopes.service:ScopesService.tell_owed_scopes async function ()
 opal_server.scopes.service:is_rego_source_file function (f, extensions=...)
+opal_server.scopes.source_changes module
+opal_server.scopes.source_changes:SourceChanges class ()
+opal_server.scopes.source_changes:SourceChanges.__init__ function (redis_db)
+opal_server.scopes.source_changes:SourceChanges.forget_gone_scopes async function (stored)
+opal_server.scopes.source_changes:SourceChanges.last_filter_change async function (scope_id)
+opal_server.scopes.source_changes:SourceChanges.note_filter_change async function (scope_id)
+opal_server.scopes.source_changes:filters_fingerprint function (source)
+opal_server.scopes.source_changes:is_from_before function (commit_time, filters_changed_at)
 opal_server.scopes.source_url module
 opal_server.scopes.source_url:ALLOWED_HOSTS_SETTING attribute
 opal_server.scopes.source_url:ALLOW_LOCAL_ADDRESSES_SETTING attribute

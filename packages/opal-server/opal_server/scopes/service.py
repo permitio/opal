@@ -54,6 +54,7 @@ from opal_server.scopes.scope_repository import (
     ScopeNotFoundError,
     ScopeRepository,
 )
+from opal_server.scopes.source_changes import filters_fingerprint
 from opal_server.scopes.source_url import (
     ALLOW_PRIVATE_ADDRESSES_SETTING,
     ALLOWED_HOSTS_SETTING,
@@ -75,6 +76,7 @@ if TYPE_CHECKING:
     from fastapi_websocket_pubsub import PubSubEndpoint
     from opal_common.git_utils.commit_viewer import VersionedFile
     from opal_common.schemas.policy import PolicyUpdateMessageNotification
+    from opal_server.scopes.source_changes import SourceChanges
 
 # How many of one clone's scopes a sync pass syncs at once, in the clone's one
 # slot: they take its lock_source one at a time, and the next ones read their
@@ -645,11 +647,19 @@ async def _remove_deleted_scope_clone(safe_path: str, scope_id: str) -> None:
             )
 
 
+class _ToldAs(NamedTuple):
+    """What a scope's clients were told of: the head of a branch, as these filters show it."""
+
+    source_id: str
+    branch: str
+    filters: str
+
+
 # What ScopesService keeps per scope of what its clients were told: a number
 # no other record of the service has, so that a sync can tell whether another
-# sync recorded since it read the record, and the source and branch whose head
-# they were told of, or None while a notification of every directory is owed.
-_Told = tuple[int, tuple[str, str] | None]
+# sync recorded since it read the record, and what they were told of, or None
+# while a notification of every directory is owed.
+_Told = tuple[int, _ToldAs | None]
 
 
 class ScopesService:
@@ -660,10 +670,22 @@ class ScopesService:
         base_dir: Path,
         scopes: ScopeRepository,
         pubsub_endpoint: PubSubEndpoint | None,
+        *,
+        source_changes: SourceChanges | None = None,
     ) -> None:
+        """Hold what the syncs need; nothing is synced yet.
+
+        Args:
+            base_dir: BASE_DIR, where the scopes' clones are.
+            scopes: The store of the scopes.
+            pubsub_endpoint: Tells the scopes' clients; None only for a service that never does.
+            source_changes: The store of when the scopes' filters changed. Without it a delete
+                and a change of the filters this service finds are not stored there.
+        """
         self._base_dir = base_dir
         self._scopes = scopes
         self._pubsub_endpoint = pubsub_endpoint
+        self._source_changes = source_changes
         # Strong refs to the best-effort local clone purges delete_scope spawns
         # (create_task results are otherwise GC-able); discarded on completion.
         self._local_purges: set[asyncio.Task[None]] = set()
@@ -687,7 +709,7 @@ class ScopesService:
         # going out and was logged, until no scope is owed one.
         self._logged_not_sent: set[tuple[str, str]] = set()
 
-    def _record_told(self, scope_id: str, told: tuple[str, str] | None) -> _Told:
+    def _record_told(self, scope_id: str, told: _ToldAs | None) -> _Told:
         record = (next(self._told_numbers), told)
         self._told[scope_id] = record
         return record
@@ -702,6 +724,35 @@ class ScopesService:
         """
         self._told.pop(scope_id, None)
         self.branches.forget(scope_id)
+
+    async def _note_changed_filters(self, scope_id: str, told_as: _ToldAs) -> _ToldAs:
+        """Store that the scope's filters changed, when its clients were last told of other ones.
+
+        The PUT that changed them stored it already, unless a server without this stored the
+        scope. Told without it, a client that holds the head would get an empty difference.
+
+        Args:
+            scope_id: The scope being synced.
+            told_as: What this sync tells the scope's clients of.
+
+        Returns:
+            What to record as told: ``told_as``, or with the filters told before when the change
+            could not be stored, so that the scope's next sync stores it and tells them again.
+        """
+        _, held = self._told.get(scope_id, (0, None))
+        if self._source_changes is None or held is None or held.filters == told_as.filters:
+            return told_as
+        try:
+            await self._source_changes.note_filter_change(scope_id)
+        except Exception as error:  # noqa: BLE001  # the sync goes on, the next one tries again (logged)
+            logger.warning(
+                "Could not store that the filters of scope {scope_id} changed: {error}. Its "
+                "clients are told of the change after the scope's next sync that can",
+                scope_id=scope_id,
+                error=describe_error(error),
+            )
+            return told_as._replace(filters=held.filters)
+        return told_as
 
     async def sync_scope(
         self,
@@ -726,19 +777,20 @@ class ScopesService:
         to that request's wait in seconds (see
         GitPolicyFetcher.fetch_and_notify_on_changes).
 
-        ``notify_all`` is set by a repoint (PUT /scopes that changes the source
-        or its branch): once the sync has the head, the scope's clients are told
+        ``notify_all`` is set by a repoint (PUT /scopes that changes the source,
+        its branch or its filters: the directories, extensions, manifest and
+        bundle_ignore): once the sync has the head, the scope's clients are told
         to fetch every directory, even when the head equals what this clone last
         recorded for the scope. Without it a move back to a repository the scope
-        used before, or a stale PUT followed by the corrective one, notifies
-        nobody, and a client that fetched in between keeps that policy until the
-        next commit.
+        used before, a stale PUT followed by the corrective one, or a change of
+        the filters alone notifies nobody, and a client that fetched before it
+        keeps that policy until the next commit.
 
         The flag reaches only the sync the repoint's refresh starts, so the
-        service also keeps, per scope, the source and branch whose head it
-        last told the scope's clients of. A later sync notifies every
-        directory too when the scope has moved since (a repoint whose own sync
-        was refused, gave up, or never ran because its refresh was published
+        service also keeps, per scope, the source, branch and filters whose
+        policy it last told the scope's clients of. A later sync notifies every
+        directory too when one of them has changed since (a repoint whose own
+        sync was refused, gave up, or never ran because its refresh was published
         during a backbone gap), and when a sync that was to do so did not get
         to tell them. A sync that is to do so records the notification as
         owed when it starts, and a sync records what it told only while no
@@ -794,11 +846,13 @@ class ScopesService:
             )
 
             self.branches.note(scope.scope_id, source_id, source.branch)
-            told_as = (source_id, source.branch)
+            told_as = _ToldAs(source_id, source.branch, filters_fingerprint(source))
             owed_number = self.owed.number(scope.scope_id)
             callbacks = PolicyFetcherCallbacks()
-            record = self._told.get(scope.scope_id)
+            record: _Told | None = None
             if notify_on_changes:
+                told_as = await self._note_changed_filters(scope.scope_id, told_as)
+                record = self._told.get(scope.scope_id)
                 notify_all = notify_all or (record is not None and record[1] != told_as)
                 if notify_all:
                     record = self._record_told(scope.scope_id, None)
@@ -1418,6 +1472,11 @@ class ScopesService:
             deleted_source_id = GitPolicyFetcher.source_id(scope.policy)
             scope_dir = GitPolicyFetcher.repo_clone_path(self._base_dir, scope.policy)
 
+            if self._source_changes is not None:
+                # The scope may be stored again with other filters, while its clients still hold
+                # the policy of these: nothing else would tell that PUT, which finds no record,
+                # from a new scope's.
+                await self._source_changes.note_filter_change(scope_id)
             try:
                 await self._scopes.delete(scope_id)
             finally:

@@ -32,10 +32,12 @@ from opal_server.git_fetcher import (
     _mark_git_op_started,
 )
 from opal_server.pubsub import PubSub
+from opal_server.redis_utils import RedisDB
 from opal_server.scopes import api as opal_server_api
 from opal_server.scopes.purge import confined_clone_path
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.scopes.source_changes import SourceChanges
 from opal_server.scopes.token_cutoffs import TokenCutoffs
 from opal_server.server import OpalServer
 from opal_server.tests.scope_fakes import FirstOnAll
@@ -587,10 +589,16 @@ async def test_shutdown_drains_the_routers_scopes_service(
         scopes_service: ScopesService,
         *,
         token_cutoffs: TokenCutoffs | None,
+        source_changes: SourceChanges,
     ) -> APIRouter:
         captured["service"] = scopes_service
         return real_init(
-            scopes, authenticator, pubsub_endpoint, scopes_service, token_cutoffs=token_cutoffs
+            scopes,
+            authenticator,
+            pubsub_endpoint,
+            scopes_service,
+            token_cutoffs=token_cutoffs,
+            source_changes=source_changes,
         )
 
     monkeypatch.setattr("opal_server.server.init_scope_router", _capture)
@@ -601,6 +609,7 @@ async def test_shutdown_drains_the_routers_scopes_service(
     server._scopes_service = None
     server._token_cutoffs = None
     server._token_cutoffs_task = None
+    server._redis_db = RedisDB("redis://localhost:1")  # never asked anything here
     server._scopes = cast(
         ScopeRepository, FakeScopeRepository([_scope("only", "https://git/repo-a.git")])
     )

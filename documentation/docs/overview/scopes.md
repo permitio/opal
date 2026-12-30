@@ -216,6 +216,42 @@ example the time of the change or a row's version in a database:
   had. Nothing else changes for it, but count on the number only once every
   server runs 0.10.2, and send each scope once more then.
 
+### Changing which files a scope serves {#scope-filters}
+
+`directories`, `extensions`, `manifest` and `bundle_ignore` choose the files of
+the branch that a scope's clients get, and in which order. Since 0.10.2 a
+`PUT /scopes` that changes one of them reaches the connected clients at once,
+with no new commit: they are told to fetch their policy, and get the whole of it,
+with the files the change lets in and without those it leaves out. Before, a
+client that had the branch's last commit was told nothing, and got only the
+differences between commits from then on, also when it connected again.
+
+- The server can't tell which files a client got, only the commit it got them
+  from. So it stores the time of the change, and from then on sends a client the
+  whole policy instead of a difference until the client has a commit dated more
+  than a day after the change. On a branch with few commits that means the whole
+  policy at every reconnect, for weeks if no commit comes. It is more to send,
+  and never a wrong policy.
+- The day is for commits made on a computer whose clock is ahead. A client whose
+  commit is dated more than a day ahead of its real time still gets a
+  difference, without the change.
+- What counts is what is chosen, not how it is written: another order, a
+  repeated entry, or `policies/` for `policies` changes nothing. Neither does a
+  `PUT` that changes only `auth` or `poll_updates`, or one that is ignored for
+  its [`revision`](#scope-revision).
+- `DELETE /scopes/<scope_id>` stores the time too, as the scope may be created
+  again with other files.
+- The times are in one Redis hash, `permit.io/ScopeFilterChanges`, by scope id. A
+  `PUT` that can't store the time fails, and changes nothing. When a policy
+  request can't read it, the client gets the difference as before 0.10.2, and
+  the server logs one WARNING until it can read the times again. When Redis is
+  emptied, the times are gone with the scopes: a client that was away during the
+  change then gets a difference as well. A Redis user limited by an ACL needs
+  this key, and the commands `HSET`, `HGET`, `HSCAN` and `EVAL`.
+- A server of an earlier release stores no time and always sends the difference.
+  So change these settings once every server runs 0.10.2. To make up for a change
+  made earlier, delete the scope and create it again.
+
 ### A scope's data sources
 
 A client of a scope fetches the scope's `data.entries` from
@@ -832,6 +868,9 @@ removal counts `opal_server.scopes.orphan_clone_removed`.
 - In the clones it keeps, each look also removes the fetch marks
   (`.git/opal-fetched`), of success and of failure, of branches no stored
   scope of the clone tracks, and the temp files a mark writer that died left.
+- Each look that could read the store also removes the
+  [times of the changes](#scope-filters) of scopes that have been gone for a
+  week. With the sweep off they stay, a few bytes for each scope.
 - Each look, whatever the store says, also removes the lock files
   (`.<clone>.lock`) of clones that are no longer there, each under its lock
   taken without waiting: one a git op holds stays for a later look. A scope's

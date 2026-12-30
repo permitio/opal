@@ -88,6 +88,11 @@ from opal_server.scopes.missing_scope import (
 )
 from opal_server.scopes.purge import ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
+from opal_server.scopes.source_changes import (
+    SourceChanges,
+    filters_fingerprint,
+    is_from_before,
+)
 from opal_server.scopes.source_url import is_policy_repo_url, source_url_refusal
 from opal_server.scopes.summary import SUMMARY_PAGE_SIZE, summarize
 from opal_server.scopes.token_cutoffs import TokenCutoff, TokenCutoffs, token_cutoff_refusal
@@ -995,6 +1000,37 @@ async def _refuse_a_bundle_behind_the_client(
     )
 
 
+async def _diff_base(
+    fetcher: GitPolicyFetcher,
+    base_hash: str | None,
+    scope_id: str,
+    source_changes: SourceChanges | None,
+) -> str | None:
+    """The commit a policy request's bundle is to be diffed from: its ``base_hash``, or None.
+
+    None, for the whole policy, when the filters of the scope's source (its directories,
+    extensions, manifest and bundle_ignore) changed since the client may have got the policy of
+    that commit: the difference between two commits has neither the files the change let in nor
+    those it left out. Asked after the scope's record was read (``last_filter_change``).
+
+    A commit the clone does not have gets None too: the clone may be one that is being made, and
+    have the commit by the time the bundle is built.
+    """
+    if base_hash is None or base_hash == "" or source_changes is None:
+        return base_hash
+    changed_at = await source_changes.last_filter_change(scope_id)
+    if changed_at is None or not is_from_before(
+        await run_sync(fetcher.commit_time, base_hash), changed_at
+    ):
+        return base_hash
+    logger.info(
+        "Scope {scope_id}: the filters of its source changed, and base_hash is not a commit "
+        "dated more than a day after that; serving the full policy bundle",
+        scope_id=scope_id,
+    )
+    return None
+
+
 def _make_bundle(
     fetcher: GitPolicyFetcher, base_hash: str | None, head: str | None = None
 ) -> PolicyBundle:
@@ -1799,6 +1835,9 @@ class _PreviousRecord:
     source_id: str | None = None
     clone_path: str | None = None
     branch: str | None = None
+    #: The filters_fingerprint of the stored scope's source: None without a
+    #: record that can be read.
+    filters: str | None = None
     #: Whether the PUT changes the scope's data config: a record that cannot
     #: be read counts as changed.
     data_changed: bool = True
@@ -1825,16 +1864,20 @@ class _PutChanges:
 
     def __init__(self, scope_in: Scope) -> None:
         self._scope_in = scope_in
-        self._source_id = (
-            GitPolicyFetcher.source_id(scope_in.policy)
-            if isinstance(scope_in.policy, GitPolicyScopeSource)  # ty: ignore[redundant-condition-strict]  # guards other source types
-            else None
-        )
+        self._source_id: str | None = None
+        self._filters: str | None = None
+        if isinstance(scope_in.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types
+            self._source_id = GitPolicyFetcher.source_id(scope_in.policy)
+            self._filters = filters_fingerprint(scope_in.policy)
         #: The clone path of each other source the scope had, by source id: to purge.
         self.old_sources: dict[str, str] = {}
         #: Whether the scope's clients are told of its policy whatever commit
         #: they were last told of.
         self.repointed = False
+        #: Whether the filters of the scope's source change (its directories,
+        #: extensions, manifest and bundle_ignore), so that the policy of a
+        #: commit is not the one a client may have of it.
+        self.filters_changed = False
         #: Whether the scope's connected clients are sent its data entries.
         self.data_changed = False
 
@@ -1849,10 +1892,16 @@ class _PutChanges:
             self._scope_in.revision is not None and self._scope_in.revision == previous.revision
         )
         self.data_changed |= is_repeat or previous.data_changed
+        # Not for a scope that was not stored, whose clients have no policy of
+        # it yet (a delete notes the change itself), nor for a mere repeat:
+        # the PUT it repeats noted it before it stored anything. A record that
+        # cannot be read may have had other filters.
+        self.filters_changed |= not previous.is_missing and previous.filters != self._filters
         # The source id names a clone, and with the default single shard every
         # branch of a repository shares one, so it does not see a branch change.
         self.repointed |= (
             is_repeat
+            or self.filters_changed
             or previous.source_id != self._source_id
             or previous.branch not in (None, self._scope_in.policy.branch)
         )
@@ -1886,6 +1935,7 @@ async def _replaced_by(scope_in: Scope, stored: Awaitable[Scope]) -> _PreviousRe
     old_source_id: str | None = None
     old_clone_path: str | None = None
     old_branch: str | None = None
+    old_filters: str | None = None
     old_revision: int | None = None
     is_missing = False
     # Unknown until the stored record is read: an unreadable one counts as
@@ -1897,6 +1947,7 @@ async def _replaced_by(scope_in: Scope, stored: Awaitable[Scope]) -> _PreviousRe
         data_changed = old_scope.data != scope_in.data
         if isinstance(old_scope.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types
             old_branch = old_scope.policy.branch
+            old_filters = filters_fingerprint(old_scope.policy)
             old_source_id = GitPolicyFetcher.source_id(old_scope.policy)
             old_clone_path = str(
                 GitPolicyFetcher.repo_clone_path(
@@ -1920,10 +1971,23 @@ async def _replaced_by(scope_in: Scope, stored: Awaitable[Scope]) -> _PreviousRe
         source_id=old_source_id,
         clone_path=old_clone_path,
         branch=old_branch,
+        filters=old_filters,
         data_changed=data_changed,
         revision=old_revision,
         is_missing=is_missing,
     )
+
+
+async def _note_source_changes(
+    scope_id: str, changes: _PutChanges, source_changes: SourceChanges | None
+) -> None:
+    """Store what a PUT changes in the scope's source, before the scope is stored.
+
+    A policy request that reads the new record then finds the change too. One that fails here
+    fails the PUT, with nothing stored.
+    """
+    if source_changes is not None and changes.filters_changed:
+        await source_changes.note_filter_change(scope_id)
 
 
 async def _store_over(scopes: ScopeRepository, scope_in: Scope, previous: _PreviousRecord) -> bool:
@@ -2093,6 +2157,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
     scopes_service: ScopesService,
     *,
     token_cutoffs: TokenCutoffs | None = None,
+    source_changes: SourceChanges | None = None,
 ) -> APIRouter:
     """The router of the /scopes routes.
 
@@ -2103,6 +2168,9 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         scopes_service: Deletes scopes.
         token_cutoffs: The store of the scopes' token cutoffs. Without it the
             router has no routes that change them.
+        source_changes: The store of when the filters of the scopes' sources
+            changed. Without it, a client that holds a commit gets only the
+            difference from it, whatever changed in the filters since.
 
     Returns:
         The router, for the app to include under /scopes.
@@ -2369,6 +2437,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             reason=f"Scope '{scope_in.scope_id}' data source configuration updated",
         )
         publish_data = changes.data_changed and _can_publish(scope_in.scope_id, data_update)
+        await _note_source_changes(scope_in.scope_id, changes, source_changes)
         data_published = False
         # Until the store says it was not: one that fails may have stored it.
         stored = True
@@ -2410,14 +2479,15 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 data_published = True
 
             # All server replicas (leaders) should sync the scope. A repoint (the
-            # source or branch changed, or there was no readable previous record)
-            # also tells their syncs to notify the scope's clients whatever
-            # the clone's scope ref says: a clone of a repository the scope used
-            # before still holds the ref it had then (a repoint leaves the old
-            # clone on disk), and when the branch head equals it the sync would
-            # notify nobody, leaving a client that fetched while the scope pointed
-            # elsewhere on that policy. A repoint also forces the fetch: that old
-            # clone may not have been fetched since, and an update-all for its
+            # source, its branch or its filters changed, or there was no readable
+            # previous record) also tells their syncs to notify the scope's
+            # clients whatever the clone's scope ref says: a clone of a repository
+            # the scope used before still holds the ref it had then (a repoint
+            # leaves the old clone on disk), and when the branch head equals it
+            # the sync would notify nobody, leaving a client that fetched while
+            # the scope pointed elsewhere on that policy. A change of the filters
+            # alone moves no head either. A repoint also forces the fetch: that
+            # old clone may not have been fetched since, and an update-all for its
             # stale head would move every client back to an older policy.
             #
             # The flag is lost when put() stored the record and then raised, or a
@@ -2782,7 +2852,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             _require_a_ref_name(fetcher, scope.policy.branch, scope_id)
             bundle = await _make_bundle_waiting_for_clone(
                 fetcher,
-                base_hash,
+                await _diff_base(fetcher, base_hash, scope_id, source_changes),
                 scope_id,
                 request,
                 # Not after a wait for this server's fetch of the branch,

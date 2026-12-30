@@ -45,6 +45,7 @@ from opal_server.scopes.scope_repository import (
     reseal_at_start,
 )
 from opal_server.scopes.service import ScopesService
+from opal_server.scopes.source_changes import SourceChanges
 from opal_server.startup_checks import (
     check_scopes_settings,
     refuse_to_start_on_signer,
@@ -246,11 +247,14 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         # successful start, or a second stop()).
         self._purger_sub_id: str | None = None
 
-        self._scopes = ScopeRepository(RedisDB(opal_server_config.REDIS_URL))
+        redis_db = RedisDB(opal_server_config.REDIS_URL)
+        source_changes = SourceChanges(redis_db)
+        self._scopes = ScopeRepository(redis_db)
         self._service = ScopesService(
             base_dir=Path(opal_server_config.BASE_DIR),
             scopes=self._scopes,
             pubsub_endpoint=self._pubsub_endpoint,
+            source_changes=source_changes,
         )
         self._purger = LeaderScopePurger(
             base_dir=Path(opal_server_config.BASE_DIR),
@@ -260,7 +264,9 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         )
         self._passes = _SyncPassQueue(self._run_pass)
         self._orphans = OrphanCloneSweeper(
-            base_dir=Path(opal_server_config.BASE_DIR), scopes=self._scopes
+            base_dir=Path(opal_server_config.BASE_DIR),
+            scopes=self._scopes,
+            source_changes=source_changes,
         )
 
     @override

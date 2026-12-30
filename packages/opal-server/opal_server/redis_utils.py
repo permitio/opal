@@ -60,8 +60,8 @@ class RedisDB:
         # once more, at once, on a new connection: after Redis restarts, or
         # closes idle connections, the pool hands out closed connections as
         # open ones, and the first command on each would fail. A Redis that
-        # is down fails the second try too. GET, SET, DEL, SCAN, HGET, HSCAN
-        # and a pipeline of GETs can each be sent twice, and so can
+        # is down fails the second try too. GET, SET, DEL, SCAN, HGET, HSET,
+        # HSCAN and a pipeline of GETs can each be sent twice, and so can
         # replace_many()'s pipeline: a key it stored before its connection was
         # lost is reported as stored, unless another write changed it in
         # between. set_if_absent() reports such a key as not stored.
@@ -284,6 +284,16 @@ class RedisDB:
         """
         return cast("bytes | None", await self._redis.hget(key, field))
 
+    async def set_hash_field(self, key: str, field: str, value: str) -> None:
+        """Store ``value`` in ``field`` of the hash ``key``, over the one it holds.
+
+        Args:
+            key: The key of the hash.
+            field: The field to store in.
+            value: The text to store.
+        """
+        await self._redis.hset(key, field, value)
+
     async def hash_pages(self, key: str) -> AsyncIterator[dict[bytes, bytes]]:
         """Yield the fields and values of the hash ``key``, about _SCAN_COUNT of them at a time.
 
@@ -306,7 +316,7 @@ class RedisDB:
             if not cursor:
                 return
 
-    async def run_script(self, script: str, key: str, *args: str | int) -> object:
+    async def run_script(self, script: str, key: str, *args: bytes | str | int) -> object:
         """Run the Lua ``script`` on ``key`` alone, as one step no other command runs within.
 
         It may be sent twice (see ``__init__``), so running it again with the

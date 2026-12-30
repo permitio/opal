@@ -46,6 +46,9 @@ Every interval, the first one an interval after the leader starts, one look:
 5. In each clone kept, the fetch marks (of success and of failure) of
    branches no stored scope of it tracks go, and the temp files of a mark
    writer that died (remove_stale_fetch_marks).
+6. The stored times of a change of a scope's filters (source_changes) go for
+   the scopes that have not been stored for a week. A failure is logged, and
+   the next look tries again.
 
 Before all that, at every look and whatever the store says, the lock files
 (``.<source id>.lock``) of clones that are gone go: one that no delete or
@@ -100,6 +103,7 @@ if TYPE_CHECKING:
 
     from opal_common.schemas.scopes import Scope
     from opal_server.scopes.scope_repository import ScopeRepository
+    from opal_server.scopes.source_changes import SourceChanges
 
 # Clones a look tries to remove, whatever comes of each: a look that finds
 # many clones unused at once spreads their removal over several. A try reads
@@ -361,6 +365,8 @@ class OrphanCloneSweeper:
         scopes: The scope store (a ScopeRepository).
         clock: The monotonic clock the looks and sightings are dated with.
         wall_clock: The clock fetch marks are dated with (epoch seconds).
+        source_changes: The store of when the scopes' filters changed, whose
+            entries of scopes long gone a look removes; None to leave it alone.
     """
 
     def __init__(
@@ -370,11 +376,13 @@ class OrphanCloneSweeper:
         *,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
+        source_changes: SourceChanges | None = None,
     ) -> None:
         self._clones = GitPolicyFetcher.base_dir(base_dir)
         self._scopes = scopes
         self._clock = clock
         self._wall_clock = wall_clock
+        self._source_changes = source_changes
         # source id -> the start of the look that first found it unused, since none
         # found it used.
         self._first_seen: dict[str, float] = {}
@@ -551,6 +559,7 @@ class OrphanCloneSweeper:
             marks += await self._remove_stale_marks(
                 source_id, branches.get(source_id, set()), read_at
             )
+        await self._forget_changes_of_gone_scopes(listed | {scope.scope_id for scope in scopes})
         return SweepOutcome(
             outcome="removed" if tally["removed"] else "nothing",
             counted=len(counted),
@@ -562,6 +571,23 @@ class OrphanCloneSweeper:
             waiting=waiting,
             marks_removed=marks,
         )
+
+    async def _forget_changes_of_gone_scopes(self, stored: set[str]) -> None:
+        """Remove the times of a change of the filters of the scopes gone for a week.
+
+        Args:
+            stored: The ids of every scope the look found stored.
+        """
+        if self._source_changes is None:
+            return
+        try:
+            await _bounded(self._source_changes.forget_gone_scopes(stored))
+        except Exception as e:  # noqa: BLE001  # nothing else of the look depends on it (logged)
+            logger.warning(
+                "Orphan sweep: could not remove the times of the changes of scopes that are "
+                "gone: {err}. The next look tries again",
+                err=describe_error(e),
+            )
 
     async def _list_clones(self) -> set[str]:
         """The clones in git_sources (_counted_clones); a symlink named like one is warned of once.

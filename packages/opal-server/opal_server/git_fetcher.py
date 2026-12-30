@@ -8458,6 +8458,34 @@ class GitPolicyFetcher(PolicyFetcher):
         finally:
             repo.free()
 
+    def commit_time(self, commit_hash: str) -> int | None:
+        """Return when the commit ``commit_hash`` was made, by its committer's clock.
+
+        A fresh handle, for the reason _get_current_branch_head gives.
+
+        Args:
+            commit_hash: The full hash of a commit.
+
+        Returns:
+            The time in seconds since the epoch. None for anything but the full hash of a commit
+            the clone has, and when the clone cannot be read.
+        """
+        if not _COMMIT_HASH_RE.match(commit_hash):
+            return None
+        if _served_clone_problem(self._repo_path) is not None:
+            return None
+        try:
+            repo = Repository(str(self._repo_path))
+        except pygit2.GitError:
+            return None
+        try:
+            commit = repo.get(commit_hash)
+            return commit.commit_time if isinstance(commit, pygit2.Commit) else None
+        except ValueError, pygit2.GitError:
+            return None
+        finally:
+            repo.free()
+
     def bundle_key(self, base_hash: str | None) -> tuple[str, str, str, str | None, str] | None:
         """Return what make_bundle would make the scope's bundle of now.
 
