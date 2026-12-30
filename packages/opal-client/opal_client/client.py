@@ -190,8 +190,13 @@ class OpalClient:
         # Init policy store client
         self.policy_store_type: PolicyStoreTypes = policy_store_type
         self.policy_store: BasePolicyStoreClient = policy_store or PolicyStoreClientFactory.create(
-            policy_store_type, offline_mode_enabled=self.offline_mode_enabled
+            policy_store_type,
+            # an updater that does not run brings nothing to wait for
+            data_updater_enabled=False if data_updater is False else None,
+            policy_updater_enabled=False if policy_updater is False else None,
+            offline_mode_enabled=self.offline_mode_enabled,
         )
+        self._expect_backup()
         # callbacks register
         if hasattr(opal_client_config.DEFAULT_UPDATE_CALLBACKS, "callbacks"):
             default_callbacks = opal_client_config.DEFAULT_UPDATE_CALLBACKS.callbacks
@@ -370,9 +375,23 @@ class OpalClient:
         was_ready = self.policy_store.forget_ready() or self._backup_loaded
         self._was_ready = self._was_ready or was_ready
         self._backup_loaded = False
+        self._expect_backup()
         if self.data_updater is not None and self.data_updater:
             self.data_updater.forget_loaded_data()
         self._expect_refill()
+
+    def _expect_backup(self) -> None:
+        """Lets the store wait for the backup, which offline mode loads as the engine starts."""
+        if self.offline_mode_enabled and isinstance(self.policy_store, OpaClient):
+            self.policy_store.expect_backup()
+
+    async def _skip_backup(self, restarts: int) -> None:
+        """Lets the store no longer wait for the backup, unless the engine restarted meanwhile.
+
+        ``restarts`` is how often it had when the load began: the next load follows the restart.
+        """
+        if self._engine_restarts == restarts and isinstance(self.policy_store, OpaClient):
+            await self.policy_store.skip_backup()
 
     def _expect_refill(self) -> None:
         """Notes that the engine has no policies until the backup or a full bundle is in it."""
@@ -820,9 +839,14 @@ class OpalClient:
                         self._awaits_refill = False
                     return True
             logger.warning("policy store backup file wasn't found")
+            await self._skip_backup(restarts)
         except Exception:
             logger.exception("failed to load backup data to policy store")
             self._expect_refill()
+            if self.data_updater is not None and self.data_updater:
+                # The data the updater brings is then all there is to wait for. With no updater,
+                # nothing fills the engine.
+                await self._skip_backup(restarts)
         return False
 
     async def backup_store(self) -> None:

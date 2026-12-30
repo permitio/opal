@@ -107,6 +107,28 @@ async def test_with_policy_updates_off_the_ready_rule_waits_for_the_data_only(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("backup", ["is loaded", "is skipped"])
+async def test_with_policy_updates_off_the_ready_rule_waits_for_an_expected_backup(
+    opa: _Opa, opa_url: str, tmp_path: Path, backup: str
+) -> None:
+    """The data alone is not enough: the policies come with the backup."""
+    store = OpaClient(opa_url, policy_updater_enabled=False)
+    store.expect_backup()
+    await store.init_healthcheck_policy(HEALTH_POLICY, TEMPLATE)
+    await store.log_transaction(_stored(TransactionType.data))
+    assert not await store.is_ready()
+    assert opa.policies[HEALTH_POLICY] == "false"
+
+    if backup == "is loaded":
+        await _load_backup(store, tmp_path)
+    else:
+        await store.skip_backup()
+
+    assert await store.is_ready()
+    assert opa.policies[HEALTH_POLICY] == "true"
+
+
+@pytest.mark.asyncio
 async def test_a_backup_loaded_while_the_engine_restarted_leaves_it_not_ready(
     opa: _Opa, store: OpaClient, tmp_path: Path
 ) -> None:

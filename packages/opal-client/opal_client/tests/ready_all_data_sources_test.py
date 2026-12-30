@@ -40,6 +40,7 @@ from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
 from opal_client.policy_store.cedar_client import CedarClient
 from opal_client.policy_store.opa_client import OpaClient
+from opal_client.policy_store.schemas import PolicyStoreTypes
 from opal_common.config import opal_common_config
 from opal_common.fetcher.conditional import CacheValidators
 from opal_common.fetcher.events import FetcherConfig
@@ -820,3 +821,25 @@ async def test_without_a_data_updater_ready_answers_as_with_the_setting_off(
         assert (await api.get("/ready")).status_code == 503
         await _load_policy(store)
         assert (await api.get("/ready")).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store_type", [PolicyStoreTypes.OPA, PolicyStoreTypes.CEDAR])
+@pytest.mark.parametrize("updates_on", [TransactionType.policy, TransactionType.data])
+async def test_the_store_the_client_makes_does_not_wait_for_an_updater_turned_off_in_code(
+    monkeypatch: pytest.MonkeyPatch, store_type: PolicyStoreTypes, updates_on: TransactionType
+) -> None:
+    monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", None)
+    client = OpalClient(
+        policy_store_type=store_type,
+        policy_updater=None if updates_on == TransactionType.policy else False,
+        data_updater=None if updates_on == TransactionType.data else False,
+    )
+    assert not await client._answers_ready()
+
+    await client.policy_store.log_transaction(
+        StoreTransaction(id="1", actions=["set"], transaction_type=updates_on, success=True)
+    )
+
+    assert await client._answers_ready()
+    assert await client.policy_store.is_healthy()

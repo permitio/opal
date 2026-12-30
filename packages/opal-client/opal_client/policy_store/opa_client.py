@@ -378,6 +378,8 @@ class OpaTransactionLogState:
         # whether the engine got the data files of a full bundle, or the backup, since it last
         # started. It can have them without the policy, of which OPA may refuse a module
         self._engine_has_data_files = False
+        # whether a backup is still to be loaded into the engine
+        self._awaits_backup = False
         # set once the engine has them. One for each wait, as an event belongs to the event loop
         # it is awaited in, and the client may be started again in another one
         self._data_file_waits: set[asyncio.Event] = set()
@@ -398,11 +400,14 @@ class OpaTransactionLogState:
 
     @property
     def policy_ready(self) -> bool:
-        """Whether the engine got a policy since it started, or policy updates are off.
+        """Whether the engine got a policy since it started, or none is to come.
 
-        It gets one by a transaction or a backup.
+        It gets one by a transaction or a backup. With policy updates off, only a backup that is
+        still to be loaded brings one.
         """
-        return self._policy_updater_disabled or self._engine_has_policy
+        if self._engine_has_policy:
+            return True
+        return self._policy_updater_disabled and not self._awaits_backup
 
     @property
     def has_data_files(self) -> bool:
@@ -443,8 +448,13 @@ class OpaTransactionLogState:
         self._engine_has_data = False
         self._engine_has_data_files = False
 
+    def expect_backup(self, *, expected: bool) -> None:
+        """Notes whether a backup is still to be loaded into the engine."""
+        self._awaits_backup = expected
+
     def note_loaded_backup(self) -> None:
         """Notes that the engine has the policy and data of the backup."""
+        self._awaits_backup = False
         self._engine_has_policy = True
         self._engine_has_data = True
         self.note_data_files()
@@ -1934,12 +1944,25 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         if self._engine_restarts != restarts:
             return  # the engine lost a part of it
         self._transaction_state.note_loaded_backup()
+        await self._write_state_after_backup("was loaded")
+
+    def expect_backup(self) -> None:
+        """Notes that a backup comes next: with policy updates off, ready waits for it."""
+        self._transaction_state.expect_backup(expected=True)
+
+    async def skip_backup(self) -> None:
+        """Notes that the expected backup does not come, so that ready no longer waits for it."""
+        self._transaction_state.expect_backup(expected=False)
+        await self._write_state_after_backup("was skipped")
+
+    async def _write_state_after_backup(self, outcome: str) -> None:
         try:
             await self._write_transaction_state()
-        except Exception as e:  # noqa: BLE001  # logged: the backup is loaded all the same
+        except Exception as e:  # noqa: BLE001  # logged: the state holds all the same
             logger.error(  # noqa: TRY400  # no traceback, as in log_transaction
-                "Could not write the health check policy after the backup was loaded: {err}. The "
+                "Could not write the health check policy after the backup {outcome}: {err}. The "
                 "next update writes it again.",
+                outcome=outcome,
                 err=describe_error(e),
             )
 

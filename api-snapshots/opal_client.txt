@@ -550,6 +550,7 @@ opal_client.policy_store.opa_client:OpaClient.__init__ function (opa_server_url=
 opal_client.policy_store.opa_client:OpaClient.awaits_policy function ()
 opal_client.policy_store.opa_client:OpaClient.delete_policy async function (policy_id, transaction_id=...)
 opal_client.policy_store.opa_client:OpaClient.delete_policy_data async function (path=..., transaction_id=...)
+opal_client.policy_store.opa_client:OpaClient.expect_backup function ()
 opal_client.policy_store.opa_client:OpaClient.forget_ready function ()
 opal_client.policy_store.opa_client:OpaClient.full_export async function (writer)
 opal_client.policy_store.opa_client:OpaClient.full_import async function (reader)
@@ -569,6 +570,7 @@ opal_client.policy_store.opa_client:OpaClient.patch_policy_data async function (
 opal_client.policy_store.opa_client:OpaClient.set_policies async function (bundle, transaction_id=...)
 opal_client.policy_store.opa_client:OpaClient.set_policy async function (policy_id, policy_code, transaction_id=...)
 opal_client.policy_store.opa_client:OpaClient.set_policy_data async function (policy_data, path=..., transaction_id=...)
+opal_client.policy_store.opa_client:OpaClient.skip_backup async function ()
 opal_client.policy_store.opa_client:OpaClient.wait_for_policy async function ()
 opal_client.policy_store.opa_client:OpaStaticDataCache class ()
 opal_client.policy_store.opa_client:OpaStaticDataCache.__init__ function ()
@@ -583,6 +585,7 @@ opal_client.policy_store.opa_client:OpaTransactionLogPolicyWriter.persist async 
 opal_client.policy_store.opa_client:OpaTransactionLogState class ()
 opal_client.policy_store.opa_client:OpaTransactionLogState.__init__ function (*, data_updater_enabled=..., policy_updater_enabled=...)
 opal_client.policy_store.opa_client:OpaTransactionLogState.engine_reachable attribute
+opal_client.policy_store.opa_client:OpaTransactionLogState.expect_backup function (*, expected)
 opal_client.policy_store.opa_client:OpaTransactionLogState.forget_ready function ()
 opal_client.policy_store.opa_client:OpaTransactionLogState.has_data_files attribute
 opal_client.policy_store.opa_client:OpaTransactionLogState.healthy attribute
