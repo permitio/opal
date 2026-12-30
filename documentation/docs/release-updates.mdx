@@ -61,6 +61,18 @@ new setting is off by default.
     change, and at DEBUG for the others. `Told <n> scopes of <m> new commits` (INFO) sums it up.
   - The two warnings of a clone's purge with the text `confirming defensively` now say
     `not confirming`.
+  - A scope source whose clone or fetch keeps failing for the same reason is logged at ERROR once an
+    hour while it goes on. Before, it was logged at ERROR once and then at DEBUG only, so an alert
+    that counts these lines now sees one an hour for each failing source. The tries between stay at
+    DEBUG, and so do the lines that each try logs (`Cloning repo at`, `Repo not found at`,
+    `Stopped git` and others).
+  - The line of such a failure ends with `(repo:<repo>; failures in a row: <n>)`. `<repo>` is the
+    `repo` tag of `opal_server.scopes.repo_fetch_failures` and
+    `opal_server.scopes.repo_fetch_age_seconds`, so the metric leads to the repository. It is not
+    shown for a URL that holds a credential itself. A log filter that matches the end of these lines
+    needs a change. See
+    [From a `repo` tag to its repository](/tutorials/monitoring_opal#repo-tag), with an example of an
+    alert for one repository.
 - **A service that reads a scope with `GET /scopes/<scope_id>` and sends it back with
   `PUT /scopes`.** It now stores `***` in the inline `data` of the scope's entries too, as it
   already did in their `config`. Send the original instead.
@@ -216,6 +228,11 @@ A client's first policy:
 - **`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0` still answers a new client at once, and now
   fetches in the background.** A client that holds a newer commit than the server waits up to 10
   seconds and then gets a 503. Before, it was sent the older policy.
+- **A new client that got an older policy is told of the newest commit first.** A client with no
+  policy is answered while the server still fetches, when it doesn't wait or its wait ran out. On a
+  branch with thousands of scopes it then waited for its notice in line with all the others. Now
+  every server tells the scopes of such clients first, up to 100 for each second and server worker.
+  There are no more fetches than before, and no notice when the fetch brings nothing new.
 - A policy request whose scope, or the scope `default` in its place, can't be read from Redis is
   a 503 with `Retry-After: 5`. It was a 500.
 
@@ -280,6 +297,14 @@ Scope routes:
   as they do in its `config`.
 - `GET /scopes/<scope_id>/policy` and `GET /scopes/<scope_id>/data` answer a `listener` token 403, as
   `/ws` does. Clients use a `client` token.
+- A POST to `OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL` that failed holds its scope back for 10 seconds,
+  not 5 minutes. After a POST that timed out, found no connection or got an answer other than 2xx, a
+  worker posts the scope again at the first request for it that comes 10 seconds or more after that
+  POST began. It still doesn't retry by itself, posts a scope at most once per 5 minutes after a POST
+  that worked, and never posts one scope twice at the same time. The WARNING of a failed POST comes
+  once a minute at most for each worker, with the number that failed since the last one. Count
+  failures with [`opal_server.scopes.missing_scope_webhook`](/tutorials/monitoring_opal), not with
+  the WARNING.
 - When Redis fails the read of the scope that a `PUT /scopes` replaces, the server reads it once more
   before it stores the new one. A single failed read made all the scope's clients load their data
   again.
