@@ -102,6 +102,10 @@ _SLOW_FETCH_SECONDS = 0.5
 #: They then go ahead of it, but only while no more fetches than this are under way, of all paths
 #: together: theirs may hang too, and must leave slots and fetch workers to the other paths.
 _MOST_FETCHES_TO_PASS_ONE = 2
+#: How long an entry whose data is here waits for a newer one of the same data that is still being
+#: fetched, and is to be saved first, as a multiple of _SLOW_FETCH_SECONDS. More than one: the
+#: newer fetch began that much later, and takes about as long.
+_WAIT_FOR_NEWER = 1.5
 #: How many entries that were not saved are fetched again at once.
 _RETRIES_AT_ONCE = 5
 #: How many of them from one host: one that does not answer must not hold back the others.
@@ -886,7 +890,9 @@ class DataUpdater:
              entries waiting for a busy path hold no slot.
           5. Fetch the data from the source (if applicable), unless newer data that was saved
              replaces all the entry writes. A fetch that is slow gives up the fetch lock,
-             unless many are under way, and goes on beside the later ones of its path.
+             unless many are under way, and goes on beside the later ones of its path. Of those
+             that were fetched at once the newest is saved first: the others wait for it, less
+             than a second for one that is still being fetched.
           6. Acquire the lock for writes to the path, and look again at what may have changed
              since the fetch began: newer data may have replaced the entry, or an older entry
              may have been written with newer data. Then the entry is fetched again, without
@@ -898,9 +904,9 @@ class DataUpdater:
              is saved.
           9. Send a consolidated report after processing all entries.
 
-        Who holds the lock for writes waits for the policy store alone, and who holds a slot
-        waits for its source and for that lock, and never for a fetch lock: so no two entries
-        wait for each other.
+        Who holds the lock for writes waits for the policy store alone. Who holds a slot waits
+        for its source, for a newer entry that holds one too, and for that lock, and never for a
+        fetch lock: so no two entries wait for each other.
 
         An update of the data sources configuration ends early once a newer configuration was
         loaded, which brings the data of its own time.
@@ -1189,10 +1195,36 @@ class DataUpdater:
                 self._conditional_fetches.forget(entry)
                 self._after_failed_fetch(item, e)
                 return self._not_fetched(entry, describe_error(e, entry.url), store_transaction)
+            await self._let_newer_go_first(item, fetch_lock)
             async with self._dst_lock.lock(self._lock_path(entry)):
                 report = await self._save_fetched(item, kept, fetched, store_transaction)
             if report is not None:
                 return report
+
+    async def _let_newer_go_first(
+        self, item: PendingEntry, fetch_lock: AsyncExitStack[bool | None] | None = None
+    ) -> None:
+        """Waits until newer entries that were fetched at the same time as ``item`` were saved.
+
+        One of them that is still being fetched, or that is late, is waited for only shortly: it
+        may hang. One whose data is here waits for the policy store alone, or for one that is
+        newer still, and those are few (see _fetch_for_save). ``fetch_lock``, if ``item`` still
+        holds it, is given up meanwhile.
+        """
+        here_since = asyncio.get_running_loop().time()
+        for newer in self._pending.newer_fetches(item):
+            if fetch_lock is not None:
+                await fetch_lock.aclose()
+            while self._pending.is_fetched_to_save(newer):
+                until = None
+                if not (newer.was_answered and self._pending.is_queued(newer)):
+                    since = max(here_since, newer.fetching_since)
+                    until = since + _WAIT_FOR_NEWER * _SLOW_FETCH_SECONDS
+                try:
+                    async with asyncio.timeout_at(until):
+                        await newer.fetch_changed.wait()
+                except TimeoutError:
+                    break
 
     async def _save_fetched(
         self,
@@ -1261,7 +1293,9 @@ class DataUpdater:
     ) -> ValidatedData | NotModified:
         """Fetches an entry's data to save it, conditionally with the validators of ``kept``.
 
-        A fetch that is slow gives up ``fetch_lock``, once few are under way, and goes on.
+        A fetch that is slow gives up ``fetch_lock``, once few are under way, and goes on. Few
+        others of the same data may wait to be saved then: each waits for the newer ones, so in
+        a steady stream of updates none would ever be saved.
 
         Returns:
             The data, with the validators that came with it. NotModified only for a fetch with
@@ -1277,10 +1311,16 @@ class DataUpdater:
         self._note_fetch(fetch)
         try:
             await asyncio.wait({fetch}, timeout=_SLOW_FETCH_SECONDS)
-            while not fetch.done() and not self._few_fetches.is_set():
-                await _wait_for_any(self._few_fetches.wait(), asyncio.wait({fetch}))
-            if not fetch.done():
-                await fetch_lock.aclose()
+            while not fetch.done():
+                others = self._pending.other_fetches(item)
+                if not self._few_fetches.is_set():
+                    may_be_few = [self._few_fetches.wait()]
+                elif len(others) >= _MOST_FETCHES_TO_PASS_ONE:
+                    may_be_few = [other.fetch_changed.wait() for other in others]
+                else:
+                    await fetch_lock.aclose()
+                    break
+                await _wait_for_any(asyncio.wait({fetch}), *may_be_few)
             fetched = await fetch
         except asyncio.CancelledError:
             fetch.cancel()
@@ -1817,6 +1857,8 @@ class DataUpdater:
             if self._pending.patch_before(item) is not None:
                 self._make_room()
                 return None
+        if is_just_fetched:
+            await self._let_newer_go_first(item)
         data_hash, size = self._hash_and_size(data)
         path = self._lock_path(item.entry)
         # in the order in which every entry takes them (see _update_policy_data)

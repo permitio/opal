@@ -21,8 +21,10 @@ older value after a newer one. So:
   that is late. So it does for an older document whose fetch is slow, if the store lacks what it
   changes; if not, it goes ahead.
 - Two entries of the same data may be fetched at once, when the first fetch is slow. Which of them
-  has the newer data is not known then, so once the older entry was written, the newer one is
-  fetched again: see ``PendingEntries.outdate_fetches``.
+  has the newer data is not known then, so the newer entry is written first, and its data is put
+  into the older one: see ``PendingEntries.newer_fetches``. If its fetch takes too long to wait
+  for, the older one is written after all, and the newer one is fetched again: see
+  ``PendingEntries.outdate_fetches``.
 
 The caller holds the lock of an entry's path while it writes the entry, so writes that overlap
 come one at a time.
@@ -336,6 +338,11 @@ class PendingEntry:
     # when the last fetch of its data began, and when it ended, counted over all entries' fetches
     fetch_began: int = 0
     fetch_ended: int = 0
+    # when it began, on the event loop's clock
+    fetching_since: float = 0
+    # set, and replaced, when that fetch ends, or begins again, and once its data is saved or
+    # will not be
+    fetch_changed: asyncio.Event = field(default_factory=asyncio.Event)
     # set when that data may be older than what the store has: the hash of the document that the
     # store has at its path, or "" when it has something else there
     outdated_by: str | None = None
@@ -383,6 +390,11 @@ class PendingEntry:
         if self.config_load is not None or self.write.text is None:
             return 0
         return len(self.write.text)
+
+    @property
+    def was_answered(self) -> bool:
+        """Whether its last fetch has ended with its data."""
+        return self.fetch_ended > self.fetch_began
 
     def is_outdated(self, data_hash: str) -> bool:
         """Whether what was just fetched for it, with this hash, may be older than the store's data.
@@ -572,23 +584,57 @@ class PendingEntries:
         """Notes that the data of ``item`` is fetched from now on."""
         self.forget_fetch(item)
         item.fetch_began = next(self._moments)
+        item.fetching_since = asyncio.get_running_loop().time()
         item.outdated_by = None
         self._fetches.add(item.fetch_began, item, item.write)
 
     def end_fetch(self, item: PendingEntry) -> None:
         """Notes that the data of ``item`` is here: its source had it before now."""
         item.fetch_ended = next(self._moments)
+        self._fetch_changed(item)
 
     def forget_fetch(self, item: PendingEntry) -> None:
         """Notes that what was last fetched for ``item`` will not be saved, or was."""
         if item.fetch_began in self._fetches:
             self._fetches.remove(item.fetch_began)
+            self._fetch_changed(item)
+
+    @staticmethod
+    def _fetch_changed(item: PendingEntry) -> None:
+        item.fetch_changed.set()
+        item.fetch_changed = asyncio.Event()
+
+    def is_fetched_to_save(self, item: PendingEntry) -> bool:
+        """Whether what is fetched for ``item``, or was, may still be saved."""
+        return item.fetch_began in self._fetches
+
+    def other_fetches(self, item: PendingEntry) -> list[PendingEntry]:
+        """The other entries of the same data that were fetched, or are, in a turn not over yet."""
+        fetched = self._fetches.older(next(self._moments), item.write)
+        return [other for other in fetched if other is not item and self.is_queued(other)]
+
+    def newer_fetches(self, item: PendingEntry) -> list[PendingEntry]:
+        """The newer entries of the same data whose fetch began before the one of ``item`` ended.
+
+        Nothing tells which of two such answers the source made first, and a second fetch does
+        not always: a source may answer the same request with the same data again. If the newer
+        entry is written first, and its data is put into what ``item`` writes, the policy store
+        shows no older value whichever it was.
+
+        Two patches are written in the order they came.
+        """
+        return [
+            newer
+            for newer in self._fetches.older(item.fetch_ended, item.write)
+            if newer.write.order > item.write.order
+            and not (newer.write.is_patch and item.write.is_patch)
+        ]
 
     def outdate_fetches(self, item: PendingEntry, data_hash: str) -> None:
         """Notes that ``item`` is about to be written, so that no older data is written after it.
 
         That is what a newer entry may have when its fetch began before the one of ``item`` had
-        ended: nothing tells which of the two answers the source made first. Such an entry is
+        ended, and took too long to be written first (see newer_fetches). Such an entry is
         fetched again, unless it has the very document that is written now. Entries older than
         ``item`` need no new fetch, as its data is put into what they write.
 

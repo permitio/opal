@@ -12,7 +12,7 @@ reported as saved only once the store has its data, or newer data.
 import asyncio
 import gc
 import random
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Iterable
 from copy import deepcopy
 from typing import Any, override
@@ -56,8 +56,11 @@ PATIENCE = 60
 class _Fetch:
     """A fetch that waits for the test to answer it."""
 
-    def __init__(self, url: str, validators: CacheValidators | None) -> None:
+    def __init__(
+        self, url: str, config: object = None, validators: CacheValidators | None = None
+    ) -> None:
         self.url = url
+        self.request = url, repr(config)
         self.validators = validators
         self.answered = asyncio.get_running_loop().create_future()
 
@@ -90,7 +93,7 @@ class _HeldSources(_Sources):
             return await super().handle_url(url, config, data, validators=validators)
         if self.are_down:
             raise ConnectionRefusedError
-        fetch = _Fetch(url, validators)
+        fetch = _Fetch(url, config, validators)
         self.fetches.append(fetch)
         self._begun[url].put_nowait(fetch)
         return await fetch.answered
@@ -136,6 +139,19 @@ async def clock() -> LoopClock:
 @pytest.fixture
 def patience(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(updater, "_SLOW_FETCH_SECONDS", PATIENCE)
+
+
+def _assert_each_saved_once(client: _HeldClient, updates: Iterable[str]) -> None:
+    """Each of ``updates`` has one report, which says that all of it was saved."""
+    assert Counter(report.update_id for report in client.reports) == Counter(updates)
+    assert all(_saved(report) == [True] for report in client.reports)
+
+
+async def _answer_long_before_newer(fetch: _Fetch, data: JsonableValue, clock: LoopClock) -> None:
+    """Answers a fetch. The newer ones take longer than its entry waits for them."""
+    fetch.answer(data)
+    await loop_turns()
+    clock.advance(2 * PATIENCE)
 
 
 def _users(**versions: int) -> dict[str, Any]:
@@ -482,7 +498,7 @@ async def test_data_that_may_be_older_than_what_was_saved_meanwhile_is_fetched_a
     clock.advance(PATIENCE)
     second = await client.send(_entry(ALICE, newer))
     fetch = await client.sources.begun(ALICE)
-    slow.answer(_at(older, 2))
+    await _answer_long_before_newer(slow, _at(older, 2), clock)
     assert _saved(await client.first_report(first)) == [True]
 
     fetch.answer(_at(newer, 1))
@@ -503,6 +519,278 @@ async def test_data_that_may_be_older_than_what_was_saved_meanwhile_is_fetched_a
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("patience")
+@pytest.mark.parametrize(
+    ("older", "newer", "versions"),
+    [
+        ("/users/alice", "/users/alice", [2, 3]),
+        ("/users", "/users/alice", [2, 2, 3]),
+        ("/users/alice", "/users", [2, 3]),
+    ],
+)
+async def test_of_two_fetches_at_once_the_newer_entry_is_saved_first(
+    client: _HeldClient, clock: LoopClock, older: str, newer: str, versions: list[int]
+) -> None:
+    """The source read version 2 for the second update, and 3 for the first, which it answers first.
+
+    It may answer the same request with the same data again, so fetching version 2 again would
+    not help. The update of version 3 is still on its way. Each update is reported once, with its
+    path, as the store has its version or a newer one.
+    """
+    first = await client.send(_entry(BOB, older))
+    slow = await client.sources.begun(BOB)
+    clock.advance(PATIENCE)
+    second = await client.send(_entry(ALICE, newer))
+    fetch = await client.sources.begun(ALICE)
+
+    slow.answer(_at(older, 3))
+    await loop_turns()
+    assert client.store.history == []
+    fetch.answer(_at(newer, 2))
+    await _until(lambda: len(client.reports) == 2)
+    third = await client.send(_entry(ALICE, newer))
+    (await client.sources.begun(ALICE)).answer(_at(newer, 3))
+    await client.first_report(third)
+
+    assert _versions(client.store.history) == versions
+    assert len(client.sources.fetches) == 3
+    _assert_each_saved_once(client, [first, second, third])
+    paths = {report.update_id: report.reports[0].entry.dst_path for report in client.reports}
+    assert paths == {first: older, second: newer, third: newer}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_an_entry_that_is_fetched_again_is_not_saved_over_a_newer_one(
+    client: _HeldClient, clock: LoopClock
+) -> None:
+    """The source answers the same request with the same data again, for both that are."""
+    users = _entry(USERS, "/users")
+    updates = [await client.send(users)]
+    oldest = await client.sources.begun(USERS)
+    clock.advance(PATIENCE)
+    updates.append(await client.send(_entry(BOB, "/users/alice")))
+    older = await client.sources.begun(BOB)
+    clock.advance(PATIENCE)
+    updates.append(await client.send(_entry(ALICE, "/users/alice")))
+    newer = await client.sources.begun(ALICE)
+    await _answer_long_before_newer(oldest, _users(alice=1), clock)
+    await client.first_report(updates[0])
+
+    await _answer_long_before_newer(older, {"version": 2}, clock)
+    older_again = await client.sources.begun(BOB)
+    newer.answer({"version": 3})
+    (await client.sources.begun(ALICE)).answer({"version": 3})
+    await client.first_report(updates[2])
+    older_again.answer({"version": 2})
+    await client.first_report(updates[1])
+
+    assert _versions(client.store.history) == [1, 3]
+    _assert_each_saved_once(client, updates)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_data_that_is_here_does_not_wait_long_for_a_newer_fetch(
+    client: _HeldClient, clock: LoopClock
+) -> None:
+    first = await client.send(_entry(BOB, "/users/alice"))
+    slow = await client.sources.begun(BOB)
+    clock.advance(PATIENCE)
+    second = await client.send(_entry(ALICE, "/users/alice"))
+    hanging = await client.sources.begun(ALICE)
+
+    slow.answer({"version": 1})
+    await loop_turns()
+    assert client.store.history == []
+    clock.advance(2 * PATIENCE)
+
+    assert _saved(await client.first_report(first)) == [True]
+    assert _versions(client.store.history) == [1]
+    hanging.answer({"version": 2})
+    (await client.sources.begun(ALICE)).answer({"version": 2})
+    assert _saved(await client.first_report(second)) == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_data_that_is_here_is_saved_as_soon_as_the_newer_fetch_fails(
+    client: _HeldClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The clock stands still from the first answer on."""
+    _retry_after(monkeypatch, 3600)
+    first = await client.send(_entry(BOB, "/users/alice"))
+    slow = await client.sources.begun(BOB)
+    clock.advance(PATIENCE)
+    second = await client.send(_entry(ALICE, "/users/alice"))
+    failing = await client.sources.begun(ALICE)
+
+    slow.answer({"version": 1})
+    await loop_turns()
+    failing.fail()
+
+    assert _saved(await client.first_report(first)) == [True]
+    assert _saved(await client.first_report(second)) == [False]
+    assert _versions(client.store.history) == [1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_of_three_fetches_at_once_the_newest_entry_is_saved_first(
+    client: _HeldClient, clock: LoopClock
+) -> None:
+    """No fourth fetch begins before one of them is saved. In a steady stream none would be."""
+    updates, fetches = [], []
+    for _ in range(3):
+        updates.append(await client.send(_entry(ALICE, "/users/alice")))
+        fetches.append(await client.sources.begun(ALICE))
+        clock.advance(PATIENCE)
+    updates.append(await client.send(_entry(ALICE, "/users/alice")))
+
+    fetches[1].answer({"version": 3})
+    fetches[0].answer({"version": 4})
+    await loop_turns()
+    assert client.sources.under_way() == [fetches[2]]
+    assert client.store.history == []
+    fetches[2].answer({"version": 2})
+    (await client.sources.begun(ALICE)).answer({"version": 4})
+    await _until(lambda: len(client.reports) == 4)
+
+    assert _versions(client.store.history) == [2, 4]
+    _assert_each_saved_once(client, updates)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_a_retry_lets_a_newer_entry_that_is_fetched_at_once_be_saved_first(
+    client: _HeldClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The newer entry replaces it, so the update that had failed gets no other report."""
+    _retry_after(monkeypatch, 0.002)
+    failed = await client.send(_entry(BOB, "/users/alice"))
+    (await client.sources.begun(BOB)).fail()
+    await client.first_report(failed)
+    retry = await client.sources.begun(BOB)
+    newer = await client.send(_entry(ALICE, "/users/alice"))
+    fetch = await client.sources.begun(ALICE)
+    clock.advance(PATIENCE)
+    await loop_turns()
+
+    retry.answer({"version": 3})
+    await loop_turns()
+    assert client.store.history == []
+    fetch.answer({"version": 2})
+    await _until(client.has_no_retry_left)
+    await client.first_report(newer)
+
+    assert _versions(client.store.history) == [2]
+    assert [(report.update_id, _saved(report)) for report in client.reports] == [
+        (failed, [False]),
+        (newer, [True]),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_retries_that_hang_do_not_keep_later_updates_from_passing_a_slow_fetch(
+    client: _HeldClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _retry_after(monkeypatch, 0.002)
+    for url in (BOB, USERS):
+        failed = await client.send(_entry(url, "/users/alice"))
+        (await client.sources.begun(url)).fail()
+        await client.first_report(failed)
+        await client.sources.begun(url)
+    await client.send(_entry(ALICE, "/users/alice"))
+    await client.sources.begun(ALICE)
+    clock.advance(PATIENCE)
+
+    last = await client.send(_entry(ALICE, "/users/alice"))
+    (await client.sources.begun(ALICE)).answer({"version": 1})
+
+    assert _saved(await client.first_report(last)) == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_a_late_patch_does_not_wait_for_a_newer_patch(
+    client: _HeldClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They are saved in the order they came. The clock stands still."""
+    _retry_after(monkeypatch, 0.002)
+    await client.update(_put("/users", {}))
+    await client.send(_entry(BOB, "/users", "PATCH"))
+    (await client.sources.begun(BOB)).fail()
+    older = await client.sources.begun(BOB)
+    await client.send(_entry(ALICE, "/users", "PATCH"))
+    newer = await client.sources.begun(ALICE)
+
+    newer.answer([{"op": "add", "path": "/alice/version", "value": 2}])
+    await loop_turns()
+    older.answer([{"op": "add", "path": "/alice", "value": {"version": 1}}])
+    await _until(client.has_no_retry_left)
+
+    assert _versions(client.store.history) == [1, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_a_document_does_not_wait_long_for_a_newer_patch_that_waits_itself(
+    client: _HeldClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The patch waits for an older one, whose source hangs."""
+    _retry_after(monkeypatch, 0.002)
+    await client.update(_put("/users", {}))
+    await client.send(_entry(BOB, "/users", "PATCH"))
+    (await client.sources.begun(BOB)).fail()
+    await client.sources.begun(BOB)
+    of_all = await client.send(_entry(USERS, "/users"))
+    slow = await client.sources.begun(USERS)
+    clock.advance(PATIENCE)
+    await client.send(_entry(ALICE, "/users", "PATCH"))
+    (await client.sources.begun(ALICE)).answer(
+        [{"op": "add", "path": "/alice/version", "value": 2}]
+    )
+    await loop_turns()
+
+    await _answer_long_before_newer(slow, _users(alice=1), clock)
+
+    assert _saved(await client.first_report(of_all)) == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_a_patch_that_is_tried_again_lets_the_retry_of_a_newer_document_go_first(
+    client: _HeldClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The patch waited for its document. The retry needs the lock that it holds as it fetches."""
+    _retry_after(monkeypatch, 0.002)
+    first = await client.send(_entry(USERS, "/users"))
+    slow = await client.sources.begun(USERS)
+    clock.advance(PATIENCE)
+    patch = await client.send(_entry(BOB, "/users", "PATCH"))
+    alice = [{"op": "add", "path": "/alice", "value": {"version": 3}}]
+    (await client.sources.begun(BOB)).answer(alice)
+    await loop_turns()
+    newer = await client.send(_entry(ALICE, "/users"))
+    (await client.sources.begun(ALICE)).fail()
+    await client.first_report(newer)
+    retry = await client.sources.begun(ALICE)
+    await _answer_long_before_newer(slow, _users(alice=1), clock)
+    await client.first_report(first)
+    fetched_anew = await client.sources.begun(BOB)
+    retry.answer(_users(alice=2))
+    await loop_turns()
+
+    fetched_anew.answer(alice)
+    (await client.sources.begun(ALICE)).answer(_users(alice=2))
+
+    assert _saved(await client.first_report(patch)) == [True]
+    await _until(client.has_no_retry_left)
+    assert _versions(client.store.history) == [1, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
 async def test_a_write_whose_answer_was_lost_counts_as_newer_data_too(
     client: _HeldClient, clock: LoopClock
 ) -> None:
@@ -513,7 +801,7 @@ async def test_a_write_whose_answer_was_lost_counts_as_newer_data_too(
     second = await client.send(_entry(ALICE, "/users/alice"))
     fetch = await client.sources.begun(ALICE)
     client.store.lost_answer = aiohttp.ServerDisconnectedError()
-    slow.answer({"version": 2})
+    await _answer_long_before_newer(slow, {"version": 2}, clock)
     assert _saved(await client.first_report(first)) == [False]
 
     fetch.answer({"version": 1})
@@ -534,7 +822,7 @@ async def test_the_very_data_that_was_saved_meanwhile_is_not_fetched_again(
     clock.advance(PATIENCE)
     second = await client.send(_entry(ALICE, "/users/alice"))
     fetch = await client.sources.begun(ALICE)
-    slow.answer({"version": 2})
+    await _answer_long_before_newer(slow, {"version": 2}, clock)
     await client.first_report(first)
 
     fetch.answer({"version": 2})
@@ -554,7 +842,7 @@ async def test_equal_data_of_another_path_does_not_count_as_the_very_data(
     clock.advance(PATIENCE)
     of_all = await client.send(_entry(USERS, "/users"))
     fetch = await client.sources.begun(USERS)
-    slow.answer({})
+    await _answer_long_before_newer(slow, {}, clock)
     await _until(lambda: len(client.reports) == 1)
 
     fetch.answer({})
@@ -578,9 +866,9 @@ async def test_data_that_was_saved_with_newer_data_in_it_does_not_count_as_the_v
     clock.advance(PATIENCE)
     last = await client.send(_entry(USERS, "/users"))
     fetch = await client.sources.begun(USERS)
-    of_alice.answer({"version": 2})
+    await _answer_long_before_newer(of_alice, {"version": 2}, clock)
     await _until(lambda: len(client.reports) == 1)
-    slow.answer(_users(alice=1))
+    await _answer_long_before_newer(slow, _users(alice=1), clock)
     await _until(lambda: len(client.reports) == 2)
 
     fetch.answer(_users(alice=1))
@@ -612,7 +900,7 @@ async def test_a_retry_that_brings_data_that_may_be_older_is_made_again_at_once(
     assert _saved(await client.first_report(failed)) == [False]
     retry = await client.sources.begun(ALICE)
     _retry_after(monkeypatch, 3600)
-    slow.answer({"version": 2})
+    await _answer_long_before_newer(slow, {"version": 2}, clock)
     await _until(lambda: len(client.store.history) == 1)
 
     retry.answer(alice(1))
@@ -843,16 +1131,22 @@ async def test_a_key_that_the_source_added_before_a_retry_undoes_no_newer_data(
 
 
 class _World:
-    """Users that change, and a source that reads and answers the fetches of them in any order."""
+    """Users that change, and a source that reads and answers the fetches of them in any order.
+
+    One that repeats itself answers the same request with the same data again. Each update makes
+    another request then, and an answer takes less than half a second once its data was read.
+    """
 
     names = ("alice", "bob")
 
-    def __init__(self, seed: int, client: _HeldClient, clock: LoopClock) -> None:
+    def __init__(self, seed: int, client: _HeldClient, clock: LoopClock, source: str) -> None:
         self._random = random.Random(seed)  # noqa: S311  # an order to repeat, not cryptography
         self._client = client
         self._clock = clock
+        self._fails = source == "fails at times"
+        self._repeats_itself = source == "repeats itself"
         self._users: dict[str, int] = dict.fromkeys(self.names, 0)
-        self._read: dict[_Fetch, dict[str, Any]] = {}
+        self._read: dict[object, dict[str, Any]] = {}
         # who changed before each update was sent, and to which version
         self.sent: dict[str, tuple[str, int]] = {}
 
@@ -862,27 +1156,47 @@ class _World:
         if roll < 0.3 or not fetches:
             await self._change()
         elif roll < 0.5:
-            fetch = self._random.choice(fetches)
-            self._read.setdefault(fetch, self._document(fetch.url))
+            self._answer_to(self._random.choice(fetches))
         elif roll < 0.75:
-            self.end(self._random.choice(fetches), fails=self._random.random() < 0.15)
+            fails = self._fails and self._random.random() < 0.15
+            self.end(self._random.choice(fetches), fails=fails)
         else:
-            self._clock.advance(PATIENCE)
+            await self._let_time_pass()
         await loop_turns()
+
+    async def _let_time_pass(self) -> None:
+        while self._repeats_itself and (
+            made := [
+                fetch for fetch in self._client.sources.under_way() if fetch.request in self._read
+            ]
+        ):
+            self.end(self._random.choice(made))
+            await loop_turns()
+        self._clock.advance(PATIENCE)
 
     async def _change(self) -> None:
         """Changes a user, and sends an update of that one, or of all of them."""
         name = self._random.choice(self.names)
         self._users[name] += 1
         path = self._random.choice(["/users", f"/users/{name}"])
-        update_id = await self._client.send(_entry(f"https://data.example{path}", path))
+        entry = _entry(f"https://data.example{path}", path)
+        if self._repeats_itself:
+            entry = entry.model_copy(
+                update={"config": {"headers": {"update": str(len(self.sent))}}}
+            )
+        update_id = await self._client.send(entry)
         self.sent[update_id] = name, self._users[name]
 
     def end(self, fetch: _Fetch, *, fails: bool = False) -> None:
         if fails:
             fetch.fail()
         else:
-            fetch.answer(self._read.get(fetch, self._document(fetch.url)))
+            fetch.answer(self._answer_to(fetch))
+
+    def _answer_to(self, fetch: _Fetch) -> dict[str, Any]:
+        """What the source answers: what it has when it reads that first."""
+        request = fetch.request if self._repeats_itself else fetch
+        return self._read.setdefault(request, self._document(fetch.url))
 
     def _document(self, url: str) -> dict[str, Any]:
         users = _users(**self._users)
@@ -905,17 +1219,19 @@ class _World:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("patience")
+@pytest.mark.parametrize("source", ["fails at times", "works", "repeats itself"])
 @pytest.mark.parametrize("seed", range(40))
 async def test_in_whatever_order_a_source_answers_no_older_value_follows_a_newer_one(
-    client: _HeldClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch, seed: int
+    client: _HeldClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch, seed: int, source: str
 ) -> None:
-    """Some fetches fail, and some writes, so that late entries are among them.
+    """Some writes fail too when the source does, so that late entries are among them.
 
     An update is sent once its user changed, so the store has that version, or a newer one, when
-    the update is reported as saved.
+    the update is reported as saved. If nothing fails, that is its only report.
     """
-    world = _World(seed, client, clock)
-    client.store.flaky = random.Random(seed + 1000)  # noqa: S311  # what fails, not cryptography
+    world = _World(seed, client, clock, source)
+    if source == "fails at times":
+        client.store.flaky = random.Random(seed + 1000)  # noqa: S311  # not cryptography
     problems: list[str] = []
     report = client.updater.callbacks_reporter.report_update_results
 
@@ -938,7 +1254,10 @@ async def test_in_whatever_order_a_source_answers_no_older_value_follows_a_newer
         if versions != sorted(versions):
             problems.append(f"{name} went through the versions {versions}")
     assert not problems, f"seed {seed}: {problems}"
-    assert {report.update_id for report in client.reports} == world.sent.keys(), f"seed {seed}"
+    if source == "fails at times":
+        assert {report.update_id for report in client.reports} == world.sent.keys(), f"seed {seed}"
+    else:
+        _assert_each_saved_once(client, list(world.sent))
     # a user that never changed may be there too, once all users were saved
     users = client.store.document["users"]
     assert {name: user for name, user in users.items() if user["version"]} == world.document[
