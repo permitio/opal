@@ -3839,6 +3839,26 @@ class TestE2eRedis:
 
         assert map_of(services, "redis")["image"] == map_of(override, "broadcast_channel")["image"]
 
+    def test_the_unit_jobs_redis_is_on_the_port_the_unit_tests_use(
+        self, workflow: Workflow
+    ) -> None:
+        """The unit tests that need Redis skip when none answers on their REDIS_PORT.
+
+        So with its Redis on another port the unit job would pass without them. The port is read
+        from the files as git has them staged: a working tree may use a Redis of its own.
+        """
+        found = subprocess.run(
+            [executable("git"), "-C", str(ROOT), "grep", "--cached", "-hE", "^REDIS_PORT = "],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        used = {line.removeprefix("REDIS_PORT = ") for line in found.stdout.splitlines()}
+        redis = map_of(map_of(jobs_of(workflow)["build"], "services"), "redis")
+
+        assert [f"{port}:6379" for port in used] == strs_of(redis, "ports")
+
     def test_the_redis_override_puts_the_broadcast_channel_on_redis(self) -> None:
         """app-tests/docker-compose-redis.yml puts the E2E stack's broadcast channel on Redis.
 
