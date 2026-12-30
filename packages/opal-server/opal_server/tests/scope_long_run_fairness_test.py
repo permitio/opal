@@ -193,6 +193,46 @@ async def test_a_refresh_during_a_pass_tells_the_few_scopes_on_its_branch_before
 
 
 @pytest.mark.asyncio
+async def test_the_many_scopes_of_a_repository_that_is_new_during_a_pass_are_told_at_its_end(
+    tmp_path: Path,
+    git_origin: GitOrigin,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """They are left to the pass, which read the stored scopes before there were any of them."""
+    new_origin = make_origin(tmp_path / "new.git")
+    many = [f"many{n}" for n in range(_SCOPES_IN_FLIGHT_PER_CLONE + 1)]
+    leader = Leader(tmp_path / "base", [git_scope("held", git_origin.url, "master")])
+    await _started(leader)
+    git_origin.commit()
+    held, go_on = asyncio.Event(), asyncio.Event()
+    publish = leader.clients.publish
+
+    async def _publish(topics: list[str], data: object = None) -> None:
+        if topics[0].startswith("held:"):
+            held.set()
+            await go_on.wait()
+        await publish(topics, data)
+
+    monkeypatch.setattr(leader.clients, "publish", _publish)
+    full = asyncio.create_task(leader.runs_pass())
+    try:
+        await asyncio.wait_for(held.wait(), timeout=30)
+        for scope_id in many:
+            await leader.store.put(git_scope(scope_id, new_origin.url, "master"))
+            await asyncio.wait_for(leader.refresh(scope_id, repointed=True), timeout=30)
+        pushed = new_origin.commit()
+        await asyncio.wait_for(leader.refresh("many0"), timeout=30)
+        assert not leader.service.owed
+    finally:
+        go_on.set()
+    await asyncio.wait_for(full, timeout=30)
+    async with leader.telling_owed_scopes():
+        await until(lambda: not leader.service.owed)
+    assert {leader.clients.told(s)[-1] for s in many} == {pushed}
+
+
+@pytest.mark.asyncio
 async def test_a_poll_that_brings_a_newer_commit_during_a_pass_reaches_every_scope(
     tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
 ) -> None:

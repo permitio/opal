@@ -796,6 +796,9 @@ class ScopesService:
         self._read_all_at: float | None = None
         # Sync passes of every scope that are running their syncs.
         self._full_passes = 0
+        # The clones that _owe_scopes_behind left a branch of to such a pass, each with its
+        # source's URL.
+        self._left_to_pass: dict[str, str] = {}
         # The scopes whose clients were not told of a change, which
         # tell_owed_scopes tries again.
         self.owed = OwedScopes()
@@ -1515,6 +1518,10 @@ class ScopesService:
             unreached: Those the pass could not fetch, for a reason that may pass by itself.
             every_scope: The pass was one of every scope: compare every branch, moved or not.
         """
+        if every_scope:
+            # A clone made since the pass read the scopes is not among its own.
+            urls = {**self._left_to_pass, **urls}
+            self._left_to_pass.clear()
         for source_id, url in urls.items():
             if every_scope and source_id in unreached:
                 self._owe_fetch(source_id, url, self.branches.on(source_id), refreshed=False)
@@ -1545,11 +1552,14 @@ class ScopesService:
         """
         tracked = self.branches.on(source_id, asked)
         if self._full_passes:
-            tracked = {
+            small = {
                 branch: scope_ids
                 for branch, scope_ids in tracked.items()
                 if len(scope_ids) <= _SCOPES_IN_FLIGHT_PER_CLONE
             }
+            if len(small) < len(tracked):
+                self._left_to_pass[source_id] = url
+            tracked = small
         clone = confined_clone_path(self._base_dir, source_id)
         if not tracked or clone is None:
             return
