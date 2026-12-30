@@ -15,6 +15,7 @@ from unittest.mock import NonCallableMock
 from fastapi_websocket_pubsub import EventBroadcaster
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
+from opal_server.scopes.owed import OwedScopes
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 
 # --- authenticators -----------------------------------------------------------
@@ -74,6 +75,18 @@ class TopicListPubSub:
 
     async def publish(self, topics: str | list[str], data: object = None) -> None:
         self.published.append((list(topics), data))
+
+
+# --- the scopes service --------------------------------------------------------
+
+
+class NothingOwed:
+    """The part of a ScopesService that tells owed scopes, for a stand-in that owes none."""
+
+    owed = OwedScopes()
+
+    async def tell_owed_scopes(self) -> None:
+        pass
 
 
 # --- scope repositories -------------------------------------------------------

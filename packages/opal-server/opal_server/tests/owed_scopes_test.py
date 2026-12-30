@@ -1,0 +1,191 @@
+"""The list of scopes a leader owes a notice: who is tried when, and who leaves it."""
+
+import asyncio
+import math
+from typing import override
+
+import pytest
+from opal_common.tests.loop_clock import LoopClock, loop_turns
+from opal_server.scopes import owed as owed_module
+from opal_server.scopes.owed import RETRY_PACE, OwedScopes
+
+CLONE = "a-0"
+
+
+class _StoppedClock(LoopClock):
+    """A clock that only the test moves, at a whole number, so that sums of seconds are exact."""
+
+    def __init__(self) -> None:
+        self._start = float(math.ceil(asyncio.get_running_loop().time()))
+        super().__init__()
+
+    @override
+    def time(self) -> float:
+        return self._start + self._ahead
+
+
+async def _run(owed: OwedScopes, *, told: bool, source_id: str) -> list[str]:
+    assert await owed.next_clone() == source_id
+    tried = []
+    while (scope_id := owed.next_on(source_id)) is not None:
+        tried.append(scope_id)
+        number = owed.number(scope_id)
+        if told:
+            owed.told(scope_id, source_id, number)
+        else:
+            owed.failed(scope_id, source_id)
+        owed.tried(scope_id, source_id)
+    owed.run_ended(source_id)
+    return tried
+
+
+async def _started(
+    owed: OwedScopes, *, told: bool, source_id: str = CLONE
+) -> asyncio.Task[list[str]]:
+    """One run over the due scopes of the clone that is next, as far as it gets by itself."""
+    run = asyncio.create_task(_run(owed, told=told, source_id=source_id))
+    await loop_turns()
+    return run
+
+
+async def _tried(run: asyncio.Task[list[str]]) -> list[str]:
+    """The scopes a run tried, once it ended; it must need no more time than has passed."""
+    await loop_turns()
+    if not run.done():
+        run.cancel()
+        pytest.fail("nothing was due")
+    return run.result()
+
+
+@pytest.mark.asyncio
+async def test_a_scope_that_fails_is_tried_after_5_10_20_40_and_then_every_60_seconds() -> None:
+    clock = _StoppedClock()
+    owed = OwedScopes()
+    owed.failed("s", CLONE)
+    for wait in (*RETRY_PACE, RETRY_PACE[-1], RETRY_PACE[-1]):
+        run = await _started(owed, told=False)
+        clock.advance(wait - 1)
+        await loop_turns()
+        assert not run.done(), f"tried before {wait} s"
+        clock.advance(1)
+        assert await _tried(run) == ["s"]
+    assert RETRY_PACE == (5.0, 10.0, 20.0, 40.0, 60.0)
+    assert len(owed) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_scope_owed_twice_is_tried_once_and_keeps_its_turn() -> None:
+    clock = _StoppedClock()
+    owed = OwedScopes()
+    owed.failed("s", CLONE)
+    clock.advance(RETRY_PACE[0] - 1)
+    owed.failed("s", CLONE)
+    clock.advance(1)
+    assert await _tried(await _started(owed, told=True)) == ["s"]
+    assert len(owed) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_scope_owed_again_while_it_is_synced_stays_on_the_list() -> None:
+    """The sync that began before may have told a commit older than the one it is owed for."""
+    owed = OwedScopes()
+    owed.failed("s", CLONE)
+    number = owed.number("s")
+    owed.failed("s", CLONE)
+    owed.told("s", CLONE, number)
+    assert "s" in owed
+    owed.told("s", CLONE, owed.number("s"))
+    assert "s" not in owed
+
+
+@pytest.mark.asyncio
+async def test_everything_is_due_after_a_gap_and_the_order_stays() -> None:
+    owed = OwedScopes()
+    for scope_id in ("s1", "s2", "s3"):
+        owed.failed(scope_id, CLONE)
+    owed.drop("s2")
+    owed.all_due_now()
+    assert await _tried(await _started(owed, told=True)) == ["s1", "s3"]
+
+
+@pytest.mark.asyncio
+async def test_a_clone_none_of_whose_scopes_can_be_told_is_left_alone_for_a_while(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A few failures speak for all its scopes: without that each of them is tried in each round."""
+    monkeypatch.setattr(owed_module, "_FAILURES_THAT_END_A_RUN", 3)
+    clock = _StoppedClock()
+    owed = OwedScopes()
+    scope_ids = [f"s{n}" for n in range(10)]
+    for scope_id in scope_ids:
+        owed.failed(scope_id, CLONE)
+    owed.failed("other", "b-0")
+    clock.advance(RETRY_PACE[0])
+
+    assert await _tried(await _started(owed, told=False)) == scope_ids[:3]
+    assert await _tried(await _started(owed, told=True, source_id="b-0")) == ["other"], (
+        "another clone waited too"
+    )
+
+    next_run = await _started(owed, told=True)
+    assert not next_run.done()
+    clock.advance(RETRY_PACE[0])
+    assert await _tried(next_run) == scope_ids[3:]
+    clock.advance(RETRY_PACE[1])
+    assert await _tried(await _started(owed, told=True)) == scope_ids[:3]
+    assert len(owed) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_clone_left_alone_is_tried_at_once_when_one_of_its_scopes_was_told(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another sync got through, so nothing keeps the clone's notices any more."""
+    monkeypatch.setattr(owed_module, "_FAILURES_THAT_END_A_RUN", 1)
+    clock = _StoppedClock()
+    owed = OwedScopes()
+    owed.failed("s1", CLONE)
+    owed.failed("s2", CLONE)
+    clock.advance(RETRY_PACE[0])
+    assert await _tried(await _started(owed, told=False)) == ["s1"]
+
+    owed.told("s3", CLONE, None)
+    assert await _tried(await _started(owed, told=True)) == ["s2"]
+
+
+@pytest.mark.asyncio
+async def test_a_sync_that_neither_told_nor_failed_puts_the_scope_off() -> None:
+    """A sync the clone was too busy for, say: without this the scope would never be tried again."""
+    clock = _StoppedClock()
+    owed = OwedScopes()
+    owed.failed("s", CLONE)
+    clock.advance(RETRY_PACE[0])
+    assert await owed.next_clone() == CLONE
+    assert owed.next_on(CLONE) == "s"
+    assert owed.tried("s", CLONE) is False
+    owed.run_ended(CLONE)
+
+    clock.advance(RETRY_PACE[1])
+    assert await _tried(await _started(owed, told=True)) == ["s"]
+
+
+@pytest.mark.asyncio
+async def test_many_due_scopes_leave_the_loop_its_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another task runs between the parts of a long list that comes due at once."""
+    monkeypatch.setattr(owed_module, "_HANDED_OVER_AT_ONCE", 10)
+    owed = OwedScopes()
+    for n in range(100):
+        owed.failed(f"s{n}", CLONE)
+    owed.all_due_now()
+    turns = 0
+
+    async def count() -> None:
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    counting = asyncio.create_task(count())
+    assert len(await _tried(await _started(owed, told=True))) == 100
+    counting.cancel()
+    assert turns > 5

@@ -10,6 +10,7 @@ from fastapi_websocket_pubsub import (  # noqa: TC002  # inspect.signature evalu
     TopicList,
 )
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
 
 
 class TopicPublisher:
@@ -45,7 +46,7 @@ class TopicPublisher:
             self._tasks.add(task)
             task.add_done_callback(self._cleanup_task)
 
-    async def wait(self) -> None:
+    async def wait(self) -> list[BaseException]:
         """Wait for the publishing tasks running when called.
 
         The lock is held only to copy the tasks, not while waiting for
@@ -53,15 +54,25 @@ class TopicPublisher:
         been notified, so holding it would block every other publish
         until the slowest of those finished. Finished tasks remove
         themselves (``_cleanup_task``).
+
+        Returns:
+            What the tasks it waited for raised, a cancelled one's CancelledError too.
         """
         async with self._tasks_lock:
             tasks = list(self._tasks)
-        await asyncio.gather(*tasks, return_exceptions=True)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        return [result for result in results if isinstance(result, BaseException)]
 
     async def stop(self) -> None:
-        """Stops the publisher (cancels any running publishing tasks)."""
+        """Stops the publisher once its running publishing tasks ended, and logs their failures."""
         logger.debug("stopping topic publisher")
-        await self.wait()
+        failures = await self.wait()
+        if failures:
+            logger.warning(
+                "{count} publish(es) failed and reached no client or only some; the first: {err}",
+                count=len(failures),
+                err=describe_error(failures[0]),
+            )
 
     def _cleanup_task(self, task: asyncio.Task[object]) -> None:
         with contextlib.suppress(KeyError):
@@ -178,6 +189,17 @@ class ServerSideTopicPublisher(TopicPublisher):
         """Publishes ``data`` on ``topics`` through the endpoint, in a task."""
         await self._add_task(asyncio.create_task(self._publish_impl(topics, data)))
 
+    async def publish_and_wait(self, topics: TopicList, data: object = None) -> None:
+        """Publishes ``data`` on ``topics`` and returns once the publish ended.
+
+        Unlike ``publish``, it raises what the publish raised. With an endpoint that can refuse
+        a publish (``publish_or_raise``, opal-server's in a backbone gap), it raises for a
+        refused one too, which ``publish`` only logs.
+        """
+        publish = getattr(self._endpoint, "publish_or_raise", self._endpoint.publish)
+        with tracer.trace("topic_publisher.publish", resource=str(topics)):
+            await publish(topics=topics, data=data)
+
 
 class ScopedServerSideTopicPublisher(ServerSideTopicPublisher):
     """A ServerSideTopicPublisher that publishes on its scope's topics."""
@@ -189,6 +211,14 @@ class ScopedServerSideTopicPublisher(ServerSideTopicPublisher):
     @override
     async def publish(self, topics: TopicList, data: object = None) -> None:
         """Publishes ``data`` on each of ``topics`` prefixed with the scope id."""
+        await super().publish(self._scoped(topics), data)
+
+    @override
+    async def publish_and_wait(self, topics: TopicList, data: object = None) -> None:
+        """Publishes on the scope's topics and returns once the publish ended, or raises."""
+        await super().publish_and_wait(self._scoped(topics), data)
+
+    def _scoped(self, topics: TopicList) -> TopicList:
         scoped_topics = [f"{self._scope_id}:{topic}" for topic in topics]
         logger.debug("Publishing to topics: {topics}", topics=scoped_topics)
-        await super().publish(scoped_topics, data)
+        return scoped_topics

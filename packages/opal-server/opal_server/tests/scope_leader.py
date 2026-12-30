@@ -1,0 +1,108 @@
+"""A scopes leader over repositories on local disk, and what the clients of its scopes were told.
+
+The syncs are the real ones. The endpoint is a stand-in, which a test can have refuse the notices
+of some scopes.
+"""
+
+import asyncio
+import contextlib
+from collections.abc import AsyncGenerator, Callable, Iterable
+from pathlib import Path
+from typing import Any, cast
+
+import pygit2
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.schemas.policy import PolicyUpdateMessage
+from opal_common.schemas.scopes import Scope
+from opal_server.config import opal_server_config
+from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.scopes.scope_repository import ScopeRepository
+from opal_server.scopes.service import ScopesService
+from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
+from opal_server.tests.scope_fakes import WritableScopeStore
+
+
+class Clients:
+    """The endpoint a leader publishes on, and the notices its scopes' clients got."""
+
+    def __init__(self) -> None:
+        # (scope id, commit) of each notice that went out, in order.
+        self.notices: list[tuple[str, str]] = []
+        # The topics of each, as published.
+        self.topics: list[list[str]] = []
+        # The messages on the topic that asks leaders for a sync.
+        self.asked: list[dict[str, Any]] = []
+        # Whether a notice for this scope fails now.
+        self.refuses: Callable[[str], bool] = lambda _scope_id: False
+        # Every notice, refused ones too.
+        self.tries: list[str] = []
+
+    async def publish(self, topics: list[str], data: object = None) -> None:
+        if opal_server_config.POLICY_REPO_WEBHOOK_TOPIC in topics:
+            self.asked.append(cast(dict[str, Any], data))
+            return
+        scope_id = topics[0].partition(":policy:")[0]
+        self.tries.append(scope_id)
+        if self.refuses(scope_id):
+            msg = "the broker is gone"
+            raise ConnectionError(msg)
+        assert isinstance(data, PolicyUpdateMessage), data
+        self.notices.append((scope_id, data.new_policy_hash))
+        self.topics.append(topics)
+
+    def told(self, scope_id: str) -> list[str]:
+        """The commits the scope's clients were told of, in order."""
+        return [commit for told, commit in self.notices if told == scope_id]
+
+
+class Leader:
+    """One server's leader: its scope store, its service, and its watcher without the listeners."""
+
+    def __init__(
+        self,
+        base_dir: Path,
+        scopes: Iterable[Scope] = (),
+        *,
+        store: WritableScopeStore | None = None,
+        endpoint: object | None = None,
+    ) -> None:
+        self.base_dir = base_dir
+        self.store = WritableScopeStore(scopes) if store is None else store
+        self.clients = Clients()
+        self.service = ScopesService(
+            base_dir=base_dir,
+            scopes=cast(ScopeRepository, self.store),
+            pubsub_endpoint=cast(PubSubEndpoint, self.clients if endpoint is None else endpoint),
+        )
+        self.task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
+        self.task._service = self.service
+        self.task._passes = _SyncPassQueue(self.task._run_pass)
+
+    async def refresh(self, scope_id: str, **options: object) -> None:
+        """The sync POST /scopes/{scope_id}/refresh asks for."""
+        await self.task.trigger(
+            opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
+            {"scope_id": scope_id, "force_fetch": True, **options},
+        )
+
+    @contextlib.asynccontextmanager
+    async def telling_owed_scopes(self) -> AsyncGenerator[None]:
+        """The leader's task that tries the owed scopes again runs within the block."""
+        telling = asyncio.create_task(self.service.tell_owed_scopes())
+        try:
+            yield
+        finally:
+            telling.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await telling
+
+    def told_ref(self, scope_id: str) -> str | None:
+        """The commit the scope's own branch in its clone is at: the one its clients were told."""
+        scope = self.store.scopes[scope_id]
+        clone = GitPolicyFetcher.repo_clone_path(self.base_dir, scope.policy)
+        repo = pygit2.Repository(str(clone))
+        try:
+            ref = repo.references.get(f"refs/heads/scopes/{scope_id}")
+            return None if ref is None else str(ref.target)
+        finally:
+            repo.free()

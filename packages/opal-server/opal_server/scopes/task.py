@@ -301,6 +301,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         self._tasks.append(
             asyncio.create_task(self._passes.request(only_poll_updates=False, honor_backoff=True))
         )
+        self._tasks.append(asyncio.create_task(self._service.tell_owed_scopes()))
 
         if opal_server_config.POLICY_REFRESH_INTERVAL > 0:
             self._tasks.append(asyncio.create_task(self._periodic_polling()))
@@ -368,17 +369,22 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
 
     @override
     async def _catch_up_after_gap(self) -> None:
-        """Run one sync pass of every scope after a backbone gap, honouring the source backoff.
+        """Tell the clients the gap kept from being told, and run one sync pass of every scope.
 
-        A refresh published while this leader's backbone subscription
-        was down never reaches it, and a gap resync only reconnects
-        clients, which then fetch from clones nothing advanced. A lost
-        repoint's notification of every directory is the pass's too (see
-        ScopesService.sync_scope). Only with BROADCAST_RESYNC_ON_RECONNECT on.
+        The scopes whose notices the gap froze are due at once, whatever
+        BROADCAST_RESYNC_ON_RECONNECT is.
+
+        The pass, which honours the source backoff: a refresh published while
+        this leader's backbone subscription was down never reaches it, and a
+        gap resync only reconnects clients, which then fetch from clones
+        nothing advanced. A lost repoint's notification of every directory is
+        the pass's too (see ScopesService.sync_scope). Only with
+        BROADCAST_RESYNC_ON_RECONNECT on.
 
         Not the base's pull: that is trigger(topic, None), POST
         /scopes/refresh's pass, which skips the backoff.
         """
+        self._service.owed.all_due_now()
         if not opal_server_config.BROADCAST_RESYNC_ON_RECONNECT:
             return
         # The pass is not waited for: the broadcaster's recovery waits for

@@ -4,8 +4,10 @@ opal_server.backbone:FROZEN_PUBLISHES_METRIC attribute
 opal_server.backbone:FreezingPubSubEndpoint class (fastapi_websocket_pubsub.PubSubEndpoint)
 opal_server.backbone:FreezingPubSubEndpoint.__init__ function (*args, freeze_on_disconnect=..., freeze_exempt_topics=..., **kwargs)
 opal_server.backbone:FreezingPubSubEndpoint.publish async function (topics, data=...)
+opal_server.backbone:FreezingPubSubEndpoint.publish_or_raise async function (topics, data=...)
 opal_server.backbone:FreezingPubSubEndpoint.would_freeze function (topics)
 opal_server.backbone:POSTGRES_NOTIFY_MAX_BYTES attribute
+opal_server.backbone:PublishFrozenError class (Exception)
 opal_server.backbone:TOPICS_SHOWN attribute
 opal_server.backbone:TOPIC_CHARS_SHOWN attribute
 opal_server.backbone:backbone_is_postgres function (uri)
@@ -283,6 +285,7 @@ opal_server.git_fetcher:GitPolicyFetcher.branch attribute
 opal_server.git_fetcher:GitPolicyFetcher.branch_attempts attribute
 opal_server.git_fetcher:GitPolicyFetcher.branch_behind function (base_hash)
 opal_server.git_fetcher:GitPolicyFetcher.branch_can_be_a_ref function ()
+opal_server.git_fetcher:GitPolicyFetcher.branch_missing attribute
 opal_server.git_fetcher:GitPolicyFetcher.bundle_key function (base_hash)
 opal_server.git_fetcher:GitPolicyFetcher.clone_source_id attribute
 opal_server.git_fetcher:GitPolicyFetcher.current_pass_started staticmethod function ()
@@ -336,7 +339,6 @@ opal_server.git_fetcher:PolicyFetcher.callbacks attribute
 opal_server.git_fetcher:PolicyFetcherCallbacks class ()
 opal_server.git_fetcher:PolicyFetcherCallbacks.on_update async function (old_head, head)
 opal_server.git_fetcher:RepoInterface class ()
-opal_server.git_fetcher:RepoInterface.create_local_branch_ref staticmethod function (repo, branch_name, remote_name, base_branch)
 opal_server.git_fetcher:RepoInterface.get_commit_hash staticmethod function (repo, branch, remote)
 opal_server.git_fetcher:RepoInterface.get_local_branch staticmethod function (repo, branch)
 opal_server.git_fetcher:RepoInterface.has_remote_branch staticmethod function (repo, branch, remote)
@@ -597,6 +599,22 @@ opal_server.scopes.orphans:SweepOutcome.used_again attribute
 opal_server.scopes.orphans:SweepOutcome.waiting attribute
 opal_server.scopes.orphans:orphan_sweep_interval function ()
 opal_server.scopes.orphans:orphan_sweep_max_share function ()
+opal_server.scopes.owed module
+opal_server.scopes.owed:OwedScopes class ()
+opal_server.scopes.owed:OwedScopes.__contains__ function (scope_id)
+opal_server.scopes.owed:OwedScopes.__init__ function ()
+opal_server.scopes.owed:OwedScopes.__len__ function ()
+opal_server.scopes.owed:OwedScopes.all_due_now function ()
+opal_server.scopes.owed:OwedScopes.drop function (scope_id)
+opal_server.scopes.owed:OwedScopes.failed function (scope_id, source_id)
+opal_server.scopes.owed:OwedScopes.next_clone async function ()
+opal_server.scopes.owed:OwedScopes.next_on function (source_id)
+opal_server.scopes.owed:OwedScopes.number function (scope_id)
+opal_server.scopes.owed:OwedScopes.run_ended function (source_id, *, nobody_reached=...)
+opal_server.scopes.owed:OwedScopes.told function (scope_id, source_id, number)
+opal_server.scopes.owed:OwedScopes.tried function (scope_id, source_id)
+opal_server.scopes.owed:RETRY_PACE attribute
+opal_server.scopes.owed:retry_delay function (failures)
 opal_server.scopes.purge module
 opal_server.scopes.purge:LeaderScopePurger class ()
 opal_server.scopes.purge:LeaderScopePurger.__init__ function (base_dir, scopes, pubsub_endpoint, forget_scope=...)
@@ -683,13 +701,18 @@ opal_server.scopes.service:NewCommitsCallbacks.__init__ function (base_dir, scop
 opal_server.scopes.service:NewCommitsCallbacks.on_update async function (old_head, head)
 opal_server.scopes.service:NewCommitsCallbacks.told attribute
 opal_server.scopes.service:NewCommitsCallbacks.trigger_notification async function (notification)
+opal_server.scopes.service:NoticeNotSentError class (Exception)
+opal_server.scopes.service:NoticeNotSentError.__init__ function (reason, cause)
+opal_server.scopes.service:NoticeNotSentError.reason attribute
 opal_server.scopes.service:ScopesService class ()
 opal_server.scopes.service:ScopesService.__init__ function (base_dir, scopes, pubsub_endpoint)
 opal_server.scopes.service:ScopesService.delete_scope async function (scope_id)
 opal_server.scopes.service:ScopesService.forget_scope function (scope_id)
+opal_server.scopes.service:ScopesService.owed attribute
 opal_server.scopes.service:ScopesService.stop async function ()
 opal_server.scopes.service:ScopesService.sync_scope async function (*, scope_id=..., scope=..., hinted_hash=..., force_fetch=..., notify_on_changes=..., req_time=..., honor_backoff=..., notify_all=..., expected_source_id=..., fresh_within=...)
 opal_server.scopes.service:ScopesService.sync_scopes async function (*, only_poll_updates=..., notify_on_changes=..., honor_backoff=..., run_due_repacks=...)
+opal_server.scopes.service:ScopesService.tell_owed_scopes async function ()
 opal_server.scopes.service:is_rego_source_file function (f, extensions=...)
 opal_server.scopes.source_url module
 opal_server.scopes.source_url:ALLOWED_HOSTS_SETTING attribute

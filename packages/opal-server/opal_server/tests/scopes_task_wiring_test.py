@@ -11,7 +11,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, override
 
 import pygit2
 import pytest
@@ -29,7 +29,7 @@ from opal_server.scopes.purge import LeaderScopePurger, subscribe_worker_purge_h
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
-from opal_server.tests.scope_fakes import FirstOnAll
+from opal_server.tests.scope_fakes import FirstOnAll, NothingOwed
 from opal_server.tests.shared_backbone import CHANNEL, SharedBackbone
 
 type _Callback = Callable[[Subscription, object], Awaitable[object]]
@@ -39,7 +39,7 @@ type _Callback = Callable[[Subscription, object], Awaitable[object]]
 _TOPIC = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
 
 
-class _Recorder:
+class _Recorder(NothingOwed):
     def __init__(self, events: list[str], *, fail_sync: bool = False) -> None:
         self._events = events
         self._fail_sync = fail_sync
@@ -54,6 +54,10 @@ class _Recorder:
 
     async def sync_scope(self, *_args: object, **_kwargs: object) -> None:
         self._events.append("sync_one")
+
+    @override
+    async def tell_owed_scopes(self) -> None:
+        self._events.append("tell_owed")
 
     async def handle(self, *_args: object, **_kwargs: object) -> None:  # the purge subscriber
         return None
@@ -260,7 +264,7 @@ async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
 
     leader_calls: list[object] = []
 
-    class _RecordingPurger:
+    class _RecordingPurger(NothingOwed):
         async def handle(self, _subscription: Subscription, data: object) -> None:
             leader_calls.append(data)
 
@@ -427,7 +431,7 @@ async def test_stop_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
         async def stop(self) -> None:
             stops.append("purger")
 
-    class _Service:
+    class _Service(NothingOwed):
         async def sync_scopes(self, *_args: object, **_kwargs: object) -> None:
             return None
 
@@ -449,6 +453,23 @@ async def test_stop_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
     # on the leader while a DELETE usually lands on a non-leader. That drain is
     # pinned by test_shutdown_drains_the_routers_scopes_service.
     assert stops == ["purger", "purger"]
+
+
+@pytest.mark.usefixtures("_noop_base_start")
+@pytest.mark.asyncio
+async def test_start_tries_the_owed_scopes_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without it a scope whose notice did not go out is told only by the next pass."""
+    monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", 0)
+    events: list[str] = []
+    t = _task(_Recorder(events))
+
+    await t.start()
+    await asyncio.wait_for(asyncio.gather(*t._tasks), timeout=30)
+
+    assert sorted(events) == ["sync", "tell_owed"]
 
 
 @pytest.mark.usefixtures("_noop_base_start")
@@ -474,7 +495,7 @@ async def test_the_orphan_sweep_runs_on_the_leader_when_on(
         await asyncio.gather(*t._tasks, return_exceptions=True)
 
 
-class _BlockingService:
+class _BlockingService(NothingOwed):
     """sync_scopes records each pass's flags and blocks until released."""
 
     def __init__(self) -> None:

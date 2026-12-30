@@ -18,6 +18,7 @@ from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource
 from opal_common.topics.publisher import ScopedServerSideTopicPublisher
 from opal_common.topics.utils import policy_topics
+from opal_server.backbone import FreezingPubSubEndpoint, PublishFrozenError
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
     GitConcurrencyLimitExceededError,
@@ -34,6 +35,7 @@ from opal_server.policy.watcher.callbacks import (
     create_update_all_directories_in_repo,
     publications_of,
 )
+from opal_server.scopes.owed import OwedScopes
 from opal_server.scopes.purge import (
     ScopePurgeCommand,
     confined_clone_path,
@@ -214,6 +216,21 @@ async def _wait_out[T](work: asyncio.Future[T]) -> BaseException | None:
     return None if work.cancelled() else work.exception()
 
 
+class NoticeNotSentError(Exception):
+    """A scope's clients were not told of a change, or not all of them were."""
+
+    def __init__(self, reason: str, cause: str) -> None:
+        """Make the error.
+
+        Args:
+            reason: Why, in one word that is the same for every scope it keeps from being told:
+                ``clone_unreadable``, ``build_failed``, ``frozen`` or ``publish_failed``.
+            cause: What happened, for the log.
+        """
+        super().__init__(cause)
+        self.reason = reason
+
+
 class NewCommitsCallbacks(PolicyFetcherCallbacks):
     """A scope sync's callbacks: tell the scope's clients of the changes its sync finds."""
 
@@ -238,7 +255,7 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         # clients of every directory even when the head has not moved.
         self._notify_all = notify_all
         # Set once on_update has told the scope's clients of the head, or
-        # found nothing to tell them.
+        # found nothing to tell them. It raises when it could do neither.
         self.told = False
 
     @override
@@ -249,7 +266,11 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
             old_head: The head the scope's branch was at in the clone, or
                 None for a branch new to it.
             head: The head the branch is at now.
+
+        Raises:
+            NoticeNotSentError: The clients were not told, or not all of them.
         """
+        self.told = False
         if old_head == head and not self._notify_all:
             logger.debug("scope '{}': No new commits, HEAD is at '{}'", self._scope_id, head)
             self.told = True
@@ -288,40 +309,34 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
                         err=repr(failed),
                     )
                 raise
+            except NoticeNotSentError:
+                raise
+            except Exception as e:
+                reason = "build_failed"
+                raise NoticeNotSentError(reason, describe_error(e)) from e
         if notification is not None:
             await self.trigger_notification(notification)
-        # Without notify-all, None is a change no tracked file is in, or a
-        # clone that could not be read (logged): either way the head counts as
-        # told. With notify-all it is the latter, and the notification is
-        # still owed.
-        self.told = notification is not None or not self._notify_all
+        self.told = True
 
     def _build_notification(
         self, previous_head: str | None, head: str
     ) -> PolicyUpdateMessageNotification | None:
         """Build the notification of the scope's change to ``head``; blocking.
 
-        Returns None when there is nothing to publish, or when the clone
-        cannot be read (logged).
-        """
-        if not self._scope_repo_dir.exists():
-            logger.error(
-                "on_update({}) was triggered, but repo path is not found: {}",
-                self._scope_id,
-                self._scope_repo_dir,
-            )
-            return None
+        Returns None when no tracked file changed, so there is nothing to
+        publish.
 
+        Raises:
+            NoticeNotSentError: The clone cannot be read.
+        """
+        reason = "clone_unreadable"
+        if not self._scope_repo_dir.exists():
+            raise NoticeNotSentError(reason, f"there is no clone at {self._scope_repo_dir}")
         try:
             repo = git.Repo(self._scope_repo_dir)
         except git.GitError as exc:
-            logger.error(  # noqa: TRY400  # a repoint's is retried every pass: one line per try
-                "Got exception for repo in path: {}, scope_id: {}, error: {}",
-                self._scope_repo_dir,
-                self._scope_id,
-                exc,
-            )
-            return None
+            cause = f"cannot read the clone at {self._scope_repo_dir}: {describe_error(exc)}"
+            raise NoticeNotSentError(reason, cause) from exc
 
         notification: PolicyUpdateMessageNotification | None = None
         predicate = partial(is_rego_source_file, extensions=self._source.extensions)
@@ -355,21 +370,31 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         return notification
 
     async def trigger_notification(self, notification: PolicyUpdateMessageNotification) -> None:
-        """Publish ``notification`` to the scope's clients, a publication per topic.
+        """Publish ``notification`` to the scope's clients and wait until it went out.
 
         Args:
             notification: The change to tell the scope's clients of.
+
+        Raises:
+            NoticeNotSentError: A publication of it did not go out. The others did.
         """
         logger.info(
             "Triggering policy update for scope {}: {}",
             self._scope_id,
             notification.model_dump(),
         )
-        async with ScopedServerSideTopicPublisher(
-            self._pubsub_endpoint, self._scope_id
-        ) as publisher:
-            for publication in publications_of(notification, f"{self._scope_id}:"):
-                await publisher.publish(publication.topics, publication.update)
+        publisher = ScopedServerSideTopicPublisher(self._pubsub_endpoint, self._scope_id)
+        results = await asyncio.gather(
+            *(
+                publisher.publish_and_wait(publication.topics, publication.update)
+                for publication in publications_of(notification, f"{self._scope_id}:")
+            ),
+            return_exceptions=True,
+        )
+        for failure in results:
+            if failure is not None:
+                reason = "frozen" if isinstance(failure, PublishFrozenError) else "publish_failed"
+                raise NoticeNotSentError(reason, describe_error(failure)) from failure
 
 
 # Whether the start's count of the scopes on private addresses was made
@@ -437,6 +462,34 @@ def _log_refused_sync(
         )
 
 
+def _log_failed_sync(scope: Scope, fetcher: GitPolicyFetcher, err: Exception) -> None:
+    """Log a scope's sync that raised, called from its except block.
+
+    Without the traceback: with a broken tail of dozens of sources this line
+    is emitted per source per pass, and the ~40-line traceback that used to
+    ride along rotated the container log (10 MiB) within minutes of a boot —
+    the boot markers were gone before anyone could read them, and those
+    tracebacks were the bulk of the server's log output. The traceback is
+    still there at DEBUG for anyone chasing a specific source; the source,
+    scope and reason are in the line. At ERROR, but at DEBUG for a failed
+    fetch of a source whose failure was logged at ERROR already for the same
+    reason and that has not worked since: opal_server.scopes.git_op_failures
+    counts every one.
+    """
+    logger.log(
+        "DEBUG" if fetcher.repeats_logged_failure(err) else "ERROR",
+        "Could not fetch policy for scope {scope_id} (remote: {url}): {etype}: {err}",
+        scope_id=scope.scope_id,
+        url=redact_url(scope.policy.url),
+        etype=type(err).__name__,
+        err=err,
+    )
+    logger.opt(exception=True).debug(
+        "traceback for the failed sync of scope {scope_id}",
+        scope_id=scope.scope_id,
+    )
+
+
 async def _remove_deleted_scope_clone(safe_path: str, scope_id: str) -> None:
     """Remove the clone dir of a deleted scope's source, logging a removal that fails."""
     try:
@@ -490,6 +543,12 @@ class ScopesService:
         # scope's clients were told (_Told; see sync_scope).
         self._told: dict[str, _Told] = {}
         self._told_numbers = itertools.count(1)
+        # The scopes whose clients were not told of a change, which
+        # tell_owed_scopes tries again.
+        self.owed = OwedScopes()
+        # (source id, NoticeNotSentError.reason) of what kept notices from
+        # going out and was logged, until no scope is owed one.
+        self._logged_not_sent: set[tuple[str, str]] = set()
 
     def _record_told(self, scope_id: str, told: tuple[str, str] | None) -> _Told:
         record = (next(self._told_numbers), told)
@@ -548,6 +607,9 @@ class ScopesService:
         starts ends without recording. Kept in this process's memory: a new
         leader starts without it.
 
+        A sync whose notice did not go out puts the scope on the ``owed``
+        list, and tell_owed_scopes syncs it again until its clients were told.
+
         ``honor_backoff`` marks this call as pass-originated, or as the sync
         a bundle request asked for because the scope's branch was missing from
         its clone, letting the fetcher skip a source that keeps failing (see
@@ -568,8 +630,7 @@ class ScopesService:
         may have left due; None for a scope that is not on git, or one
         skipped because it moved.
         """
-        if scope is None:
-            scope = await self._scope_to_sync(scope_id)
+        scope = await self._scope_to_sync(scope_id) if scope is None else scope
 
         with tracer.trace("scopes_service.sync_scope", resource=scope.scope_id):
             if not isinstance(scope.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types
@@ -595,11 +656,11 @@ class ScopesService:
             )
 
             told_as = (source_id, source.branch)
+            owed_number = self.owed.number(scope.scope_id)
             callbacks = PolicyFetcherCallbacks()
             record = self._told.get(scope.scope_id)
             if notify_on_changes:
-                if record is not None and record[1] != told_as:
-                    notify_all = True
+                notify_all = notify_all or (record is not None and record[1] != told_as)
                 if notify_all:
                     record = self._record_told(scope.scope_id, None)
                 callbacks = NewCommitsCallbacks(
@@ -626,6 +687,8 @@ class ScopesService:
                     honor_backoff=honor_backoff,
                     fresh_within=fresh_within,
                 )
+            except NoticeNotSentError as e:
+                self._note_not_sent(scope, source_id, e)
             except GitConcurrencyLimitExceededError as e:
                 # Expected backpressure, not a fault: the zombie cap
                 # (SCOPES_GIT_MAX_ZOMBIES) is refusing new git ops because too
@@ -638,41 +701,129 @@ class ScopesService:
                 # every directory this one owed (self._told).
                 _log_refused_sync(scope.scope_id, e, notify_all=notify_all)
             except Exception as e:  # noqa: BLE001  # one scope's failure is logged, traceback at DEBUG
-                # Without the traceback: with a broken tail of dozens of
-                # sources this line is emitted per source per pass, and the
-                # ~40-line traceback that used to ride along rotated the
-                # container log (10 MiB) within minutes of a boot — the boot
-                # markers were gone before anyone could read them, and those
-                # tracebacks were the bulk of the server's log output. The
-                # traceback is still there at DEBUG for anyone chasing a
-                # specific source; the source, scope and reason are in the
-                # line. At ERROR, but at DEBUG for a failed fetch of a source
-                # whose failure was logged at ERROR already for the same reason
-                # and that has not worked since: opal_server.scopes.git_op_failures counts
-                # every one.
-                logger.log(
-                    "DEBUG" if fetcher.repeats_logged_failure(e) else "ERROR",
-                    "Could not fetch policy for scope {scope_id} (remote: {url}): {etype}: {err}",
-                    scope_id=scope.scope_id,
-                    url=redact_url(scope.policy.url),
-                    etype=type(e).__name__,
-                    err=e,
-                )
-                logger.opt(exception=True).debug(
-                    "traceback for the failed sync of scope {scope_id}",
-                    scope_id=scope.scope_id,
-                )
+                _log_failed_sync(scope, fetcher, e)
             finally:
+                told = isinstance(callbacks, NewCommitsCallbacks) and callbacks.told
                 # A record another sync of the scope made since this one
                 # started (a repoint's) is newer than what this one told, and
                 # stands. An owed record this sync made stays until it tells.
-                if (
-                    isinstance(callbacks, NewCommitsCallbacks)
-                    and callbacks.told
-                    and self._told.get(scope.scope_id) == record
-                ):
+                if told and self._told.get(scope.scope_id) == record:
                     self._record_told(scope.scope_id, told_as)
+                if told or fetcher.branch_missing:
+                    self._note_told(scope.scope_id, source_id, owed_number)
             return source_id
+
+    def _note_told(self, scope_id: str, source_id: str, owed_number: int | None) -> None:
+        """Take a scope off the owed list: its sync told its clients, or found no branch to tell of.
+
+        Args:
+            scope_id: The scope.
+            source_id: The source its sync was of.
+            owed_number: The scope's number on the list as the sync started.
+        """
+        self.owed.told(scope_id, source_id, owed_number)
+        if not self.owed:
+            self._logged_not_sent.clear()
+
+    def _note_not_sent(self, scope: Scope, source_id: str, err: NoticeNotSentError) -> None:
+        """Put a scope whose clients were not told of a change on the owed list, and log it.
+
+        Logged above DEBUG once for each clone and reason: what keeps one scope's notice from
+        going out mostly keeps every scope's on the clone, at every try.
+        """
+        self.owed.failed(scope.scope_id, source_id)
+        case = (source_id, err.reason)
+        if case in self._logged_not_sent:
+            level = "DEBUG"
+        elif err.reason in {"clone_unreadable", "build_failed"}:
+            level = "ERROR"
+        else:
+            level = "WARNING"
+        self._logged_not_sent.add(case)
+        logger.log(
+            level,
+            "Could not tell the clients of scope {scope_id} of a change (remote: {url}): "
+            "{reason}: {err}. It is tried again until they were told, and logged at DEBUG "
+            "meanwhile, as is every other scope of this clone",
+            scope_id=scope.scope_id,
+            url=redact_url(scope.policy.url),
+            reason=err.reason,
+            err=err,
+        )
+        logger.opt(exception=err).debug(
+            "traceback for the notice of scope {scope_id} that did not go out",
+            scope_id=scope.scope_id,
+        )
+
+    async def tell_owed_scopes(self) -> None:
+        """Sync the scopes on the owed list as they come due, until cancelled.
+
+        The leader runs it next to its sync passes. A clone's due scopes are synced in one run,
+        as many at once as a pass syncs of a clone, and SCOPES_GIT_MAX_WORKERS clones at once.
+        """
+        slots = asyncio.Semaphore(max(1, opal_server_config.SCOPES_GIT_MAX_WORKERS))
+
+        async def run(source_id: str) -> None:
+            try:
+                await self._tell_owed_scopes_of(source_id)
+            except Exception:
+                # Raised, it would end every other clone's run, and this loop.
+                logger.exception("A run over a clone's owed scopes failed")
+            finally:
+                slots.release()
+
+        async with asyncio.TaskGroup() as runs:
+            while True:
+                await slots.acquire()
+                runs.create_task(run(await self.owed.next_clone()))
+
+    async def _tell_owed_scopes_of(self, source_id: str) -> None:
+        """One clone's run: sync its due scopes until none is left, or nobody can be told."""
+        told = 0
+
+        async def lane() -> None:
+            nonlocal told
+            while (scope_id := self.owed.next_on(source_id)) is not None:
+                if await self._sync_owed_scope(scope_id, source_id):
+                    told += 1
+
+        frozen = self._freezes_notices()
+        try:
+            if not frozen:
+                await asyncio.gather(*(lane() for _ in range(_SCOPES_IN_FLIGHT_PER_CLONE)))
+        finally:
+            self.owed.run_ended(source_id, nobody_reached=frozen)
+        if told:
+            logger.info(
+                "Told the clients of {count} scope(s) of a change whose notice had not gone out",
+                count=told,
+            )
+
+    async def _sync_owed_scope(self, scope_id: str, source_id: str) -> bool:
+        """Sync one scope of a clone's run; whether it is told, and off the list.
+
+        On whichever source the scope is stored by now: a repoint's sync may have been the one
+        that did not tell its clients.
+        """
+        try:
+            await self.sync_scope(scope_id=scope_id)
+        except ScopeNotFoundError:
+            self.owed.drop(scope_id)
+            return False
+        except Exception as e:  # noqa: BLE001  # logged, and the scope stays on the list
+            logger.warning(
+                "Could not sync scope {scope_id}, whose clients are to be told of a change: {err}",
+                scope_id=scope_id,
+                err=describe_error(e),
+            )
+        return self.owed.tried(scope_id, source_id)
+
+    def _freezes_notices(self) -> bool:
+        """Whether a backbone gap would freeze a notice to clients published now."""
+        endpoint = self._pubsub_endpoint
+        return isinstance(endpoint, FreezingPubSubEndpoint) and endpoint.would_freeze(
+            policy_topics([Path()])
+        )
 
     async def _scope_to_sync(self, scope_id: str | None) -> Scope:
         """The stored scope ``scope_id`` names, for sync_scope called without a scope."""

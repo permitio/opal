@@ -31,7 +31,7 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeRepository
-from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
+from opal_server.scopes.service import NewCommitsCallbacks, NoticeNotSentError, ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
 from opal_server.tests.scope_fakes import RecordingPubSub
@@ -138,29 +138,26 @@ async def test_push_with_no_tracked_files_warns_and_does_not_publish(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("clone_state", "error_prefix"),
-    [
-        ("missing", f"on_update({SCOPE_ID}) was triggered, but repo path is not found"),
-        ("not a repo", "Got exception for repo in path"),
-    ],
+    ("clone_state", "cause"),
+    [("missing", "there is no clone at"), ("not a repo", "cannot read the clone at")],
     ids=["missing", "not-a-repo"],
 )
-async def test_on_update_error_lines_stay_error(
-    tmp_path: Path, clone_state: str, error_prefix: str
+async def test_on_update_raises_for_a_clone_it_cannot_read(
+    tmp_path: Path, clone_state: str, cause: str
 ) -> None:
+    """Returning, it would count the head as told."""
     source = _source()
     if clone_state == "not a repo":
         GitPolicyFetcher.repo_clone_path(tmp_path, source).mkdir(parents=True)
     pubsub = RecordingPubSub()
     callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, cast(PubSubEndpoint, pubsub))
 
-    with capture_records() as logs:
+    with pytest.raises(NoticeNotSentError, match=cause) as raised:
         await callbacks.on_update("a" * 40, "b" * 40)
 
+    assert raised.value.reason == "clone_unreadable"
+    assert callbacks.told is False
     assert pubsub.published == []
-    assert starting_with(logs.emitted, f"scope '{SCOPE_ID}': Found new commits")
-    [error] = starting_with(logs.emitted, error_prefix)
-    assert error["level"].name == "ERROR"
 
 
 @pytest.mark.asyncio

@@ -108,6 +108,7 @@ async def test_both_passes_bounded_by_the_git_worker_knob(
 
 
 class _ExplodingFetcher:
+    branch_missing = False
     """Stands in for GitPolicyFetcher: the sync raises the way a broken remote does.
 
     Stands in for GitPolicyFetcher: the sync raises the way a broken remote

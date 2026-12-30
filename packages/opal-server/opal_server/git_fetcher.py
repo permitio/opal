@@ -4539,29 +4539,6 @@ class RepoInterface:
     """Manages a git repo with pygit2."""
 
     @staticmethod
-    def create_local_branch_ref(
-        repo: Repository,
-        branch_name: str,
-        remote_name: str,
-        base_branch: str,
-    ) -> pygit2.Reference:
-        """Return the local branch ``branch_name``, made at ``base_branch`` of the remote if new.
-
-        Raises:
-            RuntimeError: the branch is new and the remote has no ``base_branch``.
-        """
-        if branch_name not in repo.branches.local:
-            try:
-                commit = remote_branch_commit(repo, remote_name, base_branch)
-            except KeyError:
-                msg = "Base branch was not found on remote"
-                raise RuntimeError(msg) from None
-            logger.debug("Created local branch '{}', pointing to: {}", branch_name, commit.id)
-            return repo.create_reference(f"refs/heads/{branch_name}", commit.id)
-        logger.debug("No need to create local branch '{}': already exists!", branch_name)
-        return repo.references[f"refs/heads/{branch_name}"]
-
-    @staticmethod
     def has_remote_branch(repo: Repository, branch: str, remote: str) -> bool:
         """Return whether the clone has the remote-tracking ref of ``branch``."""
         try:
@@ -4977,6 +4954,9 @@ class GitPolicyFetcher(PolicyFetcher):
         # The start of the failed fetch that stood in for this sync's own, as
         # _should_fetch last found it (_stood_in).
         self._failed_stand_in_at: dt.datetime | None = None
+        # Whether the sync's last look at the clone found it without the
+        # scope's branch: there is no head to tell the scope's clients of.
+        self.branch_missing = False
         # The failed fetch this fetcher raised last whose source had a failure
         # logged at ERROR already (repeats_logged_failure).
         self._repeated_failure: BaseException | None = None
@@ -7791,6 +7771,11 @@ class GitPolicyFetcher(PolicyFetcher):
     async def _notify_on_changes(self, repo: Repository, *, remote_read: bool = True) -> None:
         """Tell the scope's callbacks of a new head of its branch in ``repo``.
 
+        The scope's own branch (local_branch_name) says what its clients were
+        told: it is made, or moved, only once on_update returned, and to the
+        very commit on_update got. An on_update that raises leaves it, so the
+        scope's next sync tells the change again.
+
         Args:
             repo: The scope's clone.
             remote_read: Outside a sync pass, whether a fetch or clone for
@@ -7799,6 +7784,7 @@ class GitPolicyFetcher(PolicyFetcher):
         """
         # Get the latest commit hash of the target branch
         new_revision = RepoInterface.get_commit_hash(repo, self._source.branch, self._remote)
+        self.branch_missing = new_revision is None
         if new_revision is None:
             self._report_missing_branch(remote_read=remote_read)
             return
@@ -7806,15 +7792,8 @@ class GitPolicyFetcher(PolicyFetcher):
 
         # Get the previous commit hash of the target branch
         local_branch = RepoInterface.get_local_branch(repo, self.local_branch_name)
-        if local_branch is None:
-            # First sync of a new branch (the first synced branch in this
-            # repo was set by the clone (see `checkout_branch`))
-            old_revision = None
-            local_branch = RepoInterface.create_local_branch_ref(
-                repo, self.local_branch_name, self._remote, self._source.branch
-            )
-        else:
-            old_revision = str(local_branch.target)
+        # None at the scope's first sync in this clone.
+        old_revision = None if local_branch is None else str(local_branch.target)
 
         await self.callbacks.on_update(old_revision, new_revision)
 
@@ -7822,10 +7801,11 @@ class GitPolicyFetcher(PolicyFetcher):
         # changes again. Only when it moved: every pass checks every scope,
         # and a ref write costs several times more in a clone whose refs are
         # packed, as a git clone's are.
-        if str(local_branch.target) != new_revision:
+        if local_branch is None:
+            repo.create_reference(f"refs/heads/{self.local_branch_name}", new_revision)
+        elif old_revision is not None and old_revision != new_revision:
             local_branch.set_target(new_revision)
-            if old_revision is not None:
-                self._report_rewritten_history(repo, old_revision, new_revision)
+            self._report_rewritten_history(repo, old_revision, new_revision)
         GitPolicyFetcher.scope_branches.setdefault(self._source_id, {})[self._scope_id] = (
             self._source.branch
         )

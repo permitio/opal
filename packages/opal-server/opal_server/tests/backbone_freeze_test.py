@@ -7,16 +7,21 @@ freezes is a WARNING, the next ones DEBUG, and the first publish after the gap s
 there were. Each counts ``opal_server.broadcast.frozen_publishes``, tagged with what it carried.
 """
 
+import asyncio
 import re
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 
 import pytest
-from fastapi_websocket_pubsub import ALL_TOPICS, EventBroadcaster
+from fastapi_websocket_pubsub import ALL_TOPICS, EventBroadcaster, PubSubEndpoint
 from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
 from opal_common.monitoring import metrics
 from opal_common.tests.log_capture import CapturedRecords, capture_records
-from opal_server.backbone import FROZEN_PUBLISHES_METRIC, FreezingPubSubEndpoint
+from opal_server.backbone import (
+    FROZEN_PUBLISHES_METRIC,
+    FreezingPubSubEndpoint,
+    PublishFrozenError,
+)
 from opal_server.tests.scope_policy_clone_wait_test import until
 from opal_server.tests.shared_backbone import CHANNEL, SharedBackbone
 
@@ -148,6 +153,46 @@ async def test_a_publish_in_a_gap_reaches_no_client_and_the_gap_is_summed_up_aft
             await worker.endpoint.publish(["policy_data"], {"x": 4})
     assert worker.delivered == [{"x": 3}, {"x": 4}]
     assert _gap_warnings(logs) == [FREEZING, _recovered(2)]
+
+
+@pytest.mark.asyncio
+async def test_publish_or_raise_says_that_the_gap_froze_the_publish(
+    frozen_counts: list[str | None],
+) -> None:
+    """It is logged and counted as ``publish``'s is; only the caller learns of it too."""
+    async with _running(_Worker(exempt=["webhook"])) as worker:
+        await worker.endpoint.publish_or_raise(["policy:."], {"x": 1})
+        await worker.lose_the_backbone()
+        with capture_records() as logs:
+            with pytest.raises(PublishFrozenError):
+                await worker.endpoint.publish_or_raise(["policy:."], {"x": 2})
+            await worker.endpoint.publish_or_raise(["webhook"], {"w": 1})
+            await worker.get_it_back()
+            await worker.endpoint.publish_or_raise(["policy:."], {"x": 3})
+    assert worker.delivered == [{"x": 1}, {"w": 1}, {"x": 3}]
+    assert _gap_warnings(logs) == [FREEZING, _recovered(1)]
+    assert frozen_counts == ["policy"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["publish", "publish_or_raise"])
+async def test_no_other_task_runs_between_the_gap_check_and_the_publish(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A gap could open there, and the publish would go out to this worker's clients alone."""
+    order: list[str] = []
+
+    async def publish(_self: PubSubEndpoint, _topics: list[str], _data: object = None) -> None:
+        order.append("published")
+
+    monkeypatch.setattr(PubSubEndpoint, "publish", publish)
+    endpoint = FreezingPubSubEndpoint(notifier=EventNotifier())
+    asyncio.get_running_loop().call_soon(order.append, "another task")
+
+    await getattr(endpoint, method)(["policy:."], {"x": 1})
+    await asyncio.sleep(0)
+
+    assert order == ["published", "another task"]
 
 
 @pytest.mark.asyncio

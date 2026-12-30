@@ -95,6 +95,10 @@ def frozen_publish_kind(topics: str | Sequence[object] | None) -> str:
     return "other"
 
 
+class PublishFrozenError(Exception):
+    """A backbone gap froze a publish: no client got it, and none will."""
+
+
 class FreezingPubSubEndpoint(PubSubEndpoint):
     """The library's endpoint, which freezes the server's publishes for clients in a backbone gap.
 
@@ -173,6 +177,27 @@ class FreezingPubSubEndpoint(PubSubEndpoint):
 
         A frozen publish reaches no client; it is logged and counted.
         """
+        if not self._froze(topics):
+            await super().publish(topics, data)
+
+    async def publish_or_raise(self, topics: str | list[str], data: object = None) -> None:
+        """Publish ``data`` on ``topics`` as ``publish`` does, and raise when a gap freezes it.
+
+        For a caller that publishes again later. The question and the publish are one step: no
+        other task runs between them, so no gap can open there. One that opens during the
+        publish finds it on its way to this worker's clients, and the library holds it for the
+        other workers.
+
+        Raises:
+            PublishFrozenError: The backbone is in a gap. No client got the publish.
+        """
+        if self._froze(topics):
+            msg = "the broadcaster backbone is in a gap, which freezes the publish"
+            raise PublishFrozenError(msg)
+        await super().publish(topics, data)
+
+    def _froze(self, topics: str | Sequence[str]) -> bool:
+        """Whether a gap freezes a publish on ``topics`` made now, which this logs and counts."""
         in_gap = self._in_gap()
         if in_gap and self.broadcaster is not None and not self._is_exempt(topics):
             gap = self.broadcaster.gap_count
@@ -190,10 +215,10 @@ class FreezingPubSubEndpoint(PubSubEndpoint):
                 topics=topics_for_log([topics] if isinstance(topics, str) else topics),
                 count=self._frozen_in_gap,
             )
-            return
+            return True
         if self._frozen_in_gap and not in_gap:
             self._log_gap_summary()
-        await super().publish(topics, data)
+        return False
 
     def _log_gap_summary(self) -> None:
         count, self._frozen_in_gap = self._frozen_in_gap, 0
