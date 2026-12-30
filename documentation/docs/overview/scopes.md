@@ -1450,10 +1450,10 @@ a fetch has shown that the repository has no such branch.
 With the setting at `0` a client with no policy doesn't wait: the server asks for the
 fetch, at most once per 10 seconds for a branch, and serves what it has. A newer
 commit reaches the client with the notice that follows the fetch. On a branch with
-thousands of scopes it takes a while until all of them are told, so the scopes whose
-clients were answered before the fetch was over are told first. The same goes for a
-client whose wait ran out, or whose fetch failed and is tried again. When more than
-100 scopes of a branch ask a server worker within a second, the others are told in
+thousands of scopes it takes a while until all of them are told, so every server first
+tells the scopes whose clients were answered before the fetch was over. The same goes
+for a client whose wait ran out, or whose fetch failed and is tried again. When more
+than 100 scopes of a branch ask a server worker within a second, the others are told in
 the usual order.
 
 A client asks for its policy a few times, and may then only wait for a notice. So a

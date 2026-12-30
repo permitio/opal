@@ -44,7 +44,7 @@ from opal_server.scopes.refused import (
     RefusalNotes,
     RefusedScopes,
     RefusedScopesNote,
-    note_for_this_server,
+    read_note,
     this_server,
 )
 from opal_server.scopes.task import ScopesPolicyWatcherTask
@@ -279,19 +279,14 @@ async def test_notes_that_do_not_go_out_are_logged_as_one_warning() -> None:
     assert [line["level"].name for line in lines] == ["WARNING", "DEBUG", "WARNING"]
 
 
-def test_a_leader_takes_the_notes_of_its_own_server_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Told by another one, whose clone has the branch, a client asks this one again too early."""
-    note = _refusal("s", 10.0).model_dump()
-    assert note_for_this_server(note) == _refusal("s", 10.0)
-    assert note_for_this_server({**note, "of_a_later_version": 1}) == _refusal("s", 10.0)
-
-    monkeypatch.setattr(opal_server_config, "BASE_DIR", "/another/server")
-    assert note_for_this_server(note) is None
+def test_a_note_of_a_later_version_is_read() -> None:
+    note = _refusal("s", 10.0)
+    assert read_note({**note.model_dump(), "of_a_later_version": 1}) == note
 
 
 def test_a_note_that_cannot_be_read_is_logged_and_ignored() -> None:
     with capture_records() as logs:
-        assert note_for_this_server({"scope_ids": 3}) is None
+        assert read_note({"scope_ids": 3}) is None
 
     [line] = starting_with(logs.emitted, "Ignored a note of refused scopes")
     assert line["level"].name == "WARNING"
@@ -524,6 +519,7 @@ async def test_a_note_without_names_has_every_scope_on_that_branch_told(
 async def test_a_note_of_another_server_puts_nothing_on_the_list(
     tmp_path: Path, git_origin: GitOrigin
 ) -> None:
+    """Told by this one, whose clone has the branch, a client asks the other again too early."""
     leader = await _leader(tmp_path, git_scope("s", git_origin.url, "master"))
 
     await leader.hears_of_refusals({**_note(git_origin, "s"), "refused_by": "another"})
@@ -1035,6 +1031,41 @@ async def test_new_clients_that_get_the_older_policy_are_told_before_the_rest_of
         assert {scope_id for scope_id, _ in told[: len(askers)]} == set(askers)
     assert len(server.asks()) - asked_before == 1
     assert len(host.asked) - fetched_before == 1
+
+
+@pytest.mark.usefixtures("one_at_a_time")
+@pytest.mark.asyncio
+async def test_a_client_that_another_server_told_already_is_told_first_by_this_one_too(
+    server: _Server, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other server's fetch was over first. This one's is not when the client asks it next.
+
+    It holds the commit that this server has, so the request neither waits nor asks for a fetch.
+    """
+    scope_ids = [f"s{n}" for n in range(30)]
+    for scope_id in scope_ids:
+        await server.put(git_scope(scope_id, git_origin.url, "master"))
+    await server.settled()
+    old, pushed = _head(git_origin), git_origin.commit()
+    fetches = _HeldFetches(monkeypatch)
+    before = len(server.backbone.published)
+
+    async with server.running():
+        note = {**_early(git_origin, "s20"), "refused_by": "another server"}
+        await server.backbone.publish(_REFUSED_TOPIC, note)
+        ask = {"scope_id": "s0", "force_fetch": True, "honor_backoff": True, "fresh_within": 10.0}
+        await server.backbone.publish(_WEBHOOK_TOPIC, ask)
+        await until(fetches.started.is_set)
+        asked = len(server.backbone.published)
+        answer = await server._http.get("/scopes/s20/policy", params={"base_hash": old})
+        assert answer.json()["hash"] == old
+        assert len(server.backbone.published) == asked
+        fetches.let_go.set()
+        await until(lambda: len(server.backbone.told(before)) == len(scope_ids))
+        await server.settled()
+
+    told = server.backbone.told(before)
+    assert told[:2] == [("s0", pushed), ("s20", pushed)]
 
 
 @pytest.mark.asyncio

@@ -16,7 +16,8 @@ that stops forgets the scopes it kept.
 
 The same notes name the scopes whose clients were answered before the fetch they asked for was
 over. When it brings a commit, the leader tells them of it before the other scopes on the branch
-(ScopesService.note_answered_early).
+(ScopesService.note_answered_early). So does the leader of each other server: told by the one
+whose fetch was over first, a client may ask another one next, and get the older policy again.
 """
 
 import asyncio
@@ -102,7 +103,7 @@ class RefusedScopesNote(BaseModel):
     scope_ids: list[str] | None
     # Those whose clients were answered before the fetch they asked for was over.
     answered_early: list[str] = []
-    # The server whose leader is to act on it (this_server).
+    # The worker's server (this_server). Only its leader acts on the refused ones.
     refused_by: str
     # When the last of them was refused. This and the next one are epoch seconds.
     refused_at: float
@@ -115,17 +116,16 @@ class RefusedScopesNote(BaseModel):
     copy_failed: bool = False
 
 
-def note_for_this_server(data: object) -> RefusedScopesNote | None:
-    """Read a message of SCOPES_REFUSED_TOPIC; None for one that another server's leader takes."""
+def read_note(data: object) -> RefusedScopesNote | None:
+    """Read a message of SCOPES_REFUSED_TOPIC; None for one that this version cannot read."""
     try:
-        note = RefusedScopesNote.model_validate(data)
+        return RefusedScopesNote.model_validate(data)
     except ValidationError as e:
         logger.warning(
             "Ignored a note of refused scopes that this version cannot read: {err}",
             err=describe_error(e),
         )
         return None
-    return note if note.refused_by == this_server() else None
 
 
 @dataclass(slots=True)

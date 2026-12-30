@@ -849,7 +849,7 @@ opal_server.scopes.refused:RefusedScopesNote.scope_ids attribute required
 opal_server.scopes.refused:RefusedScopesNote.since attribute required
 opal_server.scopes.refused:RefusedScopesNote.source_id attribute required
 opal_server.scopes.refused:can_be_served async function (clone, branch, *, fetched_since=...)
-opal_server.scopes.refused:note_for_this_server function (data)
+opal_server.scopes.refused:read_note function (data)
 opal_server.scopes.refused:this_server function ()
 opal_server.scopes.remote_check module
 opal_server.scopes.remote_check:CheckedClone class (typing.Protocol)

@@ -46,7 +46,7 @@ from opal_server.scopes.orphans import OrphanCloneSweeper, orphan_sweep_interval
 from opal_server.scopes.policy_copies import PolicyCopies
 from opal_server.scopes.purge import LeaderScopePurger
 from opal_server.scopes.readiness import required_clones, required_source_ids
-from opal_server.scopes.refused import note_for_this_server
+from opal_server.scopes.refused import read_note, this_server
 from opal_server.scopes.remote_check import RemoteCheckTask, remote_check_interval
 from opal_server.scopes.scope_repository import (
     ScopeNotFoundError,
@@ -423,11 +423,17 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
 
         And of those it answered early. They only go on the lists: publish() waits for its
         subscribers, a policy request's worker among them.
+
+        Of another server's note only the order is taken over in which scopes are told.
         """
-        note = note_for_this_server(data)
-        if note is not None:
+        note = read_note(data)
+        if note is None:
+            return
+        if note.refused_by == this_server():
             self._service.refused.note(note)
             self._service.note_answered_early(note.source_id, note.answered_early)
+        else:
+            self._service.owed.first(note.answered_early)
 
     @override
     async def _catch_up_after_gap(self) -> None:
