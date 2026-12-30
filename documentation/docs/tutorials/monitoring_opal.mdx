@@ -273,7 +273,9 @@ OPAL supports DataDog APM (Application Performance Monitoring) for observing you
 To enable DataDog APM monitoring:
 
 1. Set the `OPAL_ENABLE_DATADOG_APM=true` environment variable for both OPAL server and client
-2. (Optional) To disable APM when needed, set `DD_TRACE_ENABLED=false`
+2. (Optional) To disable APM when needed, set `DD_TRACE_ENABLED=false`: opal-server then logs `Datadog APM is off` and sends no traces
+
+To load no tracer at all, leave `OPAL_ENABLE_DATADOG_APM` unset: the images then don't start OPAL under `ddtrace-run`.
 
 ### Breaking Changes in ddtrace v3.0.0
 
