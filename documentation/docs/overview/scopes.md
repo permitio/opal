@@ -278,10 +278,11 @@ differences between commits from then on, also when it connected again.
 - `DELETE /scopes/<scope_id>` stores the time too, as the scope may be created
   again with other files.
 - A server that starts with another `OPAL_POLICY_REPO_MANIFEST_PATH` changes the
-  `manifest` of the scope `default`, and stores the time as well. The scope's
-  clients get the whole policy when they connect again, which those of a
-  restarted server do. While servers with the old and the new value start in turn,
-  the one that started last decides.
+  `manifest` of the scope `default`, and stores the time as well: a request for
+  `/scopes/default/policy` with an older `base_hash` gets the whole policy.
+  `opal-client` doesn't send that request: it reads the scope `default` whole, or
+  asks `/policy`. While servers with the old and the new value start in turn, the
+  one that started last decides.
 - The times are in one Redis hash, `permit.io/ScopeFilterChanges`, by scope id. A
   `PUT` that can't store the time fails, and changes nothing. When a policy
   request can't read it, the client gets the whole policy, and the server logs

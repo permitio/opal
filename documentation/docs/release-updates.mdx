@@ -168,10 +168,10 @@ Clients that were not told of a policy change:
   change of `directories`, `extensions`, `manifest` or `bundle_ignore` comes with no commit, so the
   clients were told nothing, and kept files that the change left out. They now get the whole policy,
   also at each reconnect until the branch has a commit dated more than a day after the change. For a
-  change made before the upgrade, delete the scope and create it again. The same holds for the
-  scope `default` when a server starts with another `OPAL_POLICY_REPO_MANIFEST_PATH`: its clients get
-  the whole policy when they connect again, and no longer keep the old files until the next commit.
-  See [Changing which files a scope serves](/overview/scopes#scope-filters).
+  change made before the upgrade, delete the scope and create it again. When a server starts with
+  another `OPAL_POLICY_REPO_MANIFEST_PATH`, `GET /scopes/default/policy` with a `base_hash` answers
+  with the whole policy too; `opal-client` doesn't use that request. See
+  [Changing which files a scope serves](/overview/scopes#scope-filters).
 - **A client that was refused its policy is told once the server has it.** It asks for some seconds
   and then waits for a notice, which did not always come before the branch's next commit. A leader
   that stops forgets which scopes were refused.
