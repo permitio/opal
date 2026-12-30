@@ -2051,8 +2051,12 @@ async def test_only_a_repoint_to_a_head_with_no_policy_notifies(
     sent: list[PolicyUpdateMessageNotification] = []
 
     async def trigger(
-        _self: NewCommitsCallbacks, notification: PolicyUpdateMessageNotification
+        _self: NewCommitsCallbacks,
+        notification: PolicyUpdateMessageNotification,
+        *,
+        reused: bool = False,
     ) -> None:
+        assert not reused
         sent.append(notification)
 
     monkeypatch.setattr(NewCommitsCallbacks, "trigger_notification", trigger)

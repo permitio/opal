@@ -20,6 +20,7 @@ import subprocess
 import threading
 import time
 import weakref
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import thread as cf_thread
 from contextlib import asynccontextmanager, contextmanager, suppress
@@ -3920,6 +3921,8 @@ class _SyncPass:
     # because a git op of this process was still running on it: logged in one
     # WARNING as the pass ends (_log_in_flight_skips).
     in_flight_skips: dict[str, int] = field(default_factory=dict)
+    # The new head of each notice the pass sent -> how many scopes it told.
+    told: Counter[str] = field(default_factory=Counter)
     # Set when sync_pass() exits. A task the pass started can outlive it with
     # the pass still in its context; an ended pass counts as none.
     ended: bool = False
@@ -4932,6 +4935,9 @@ class GitPolicyFetcher(PolicyFetcher):
     # goes to a head of another history. Per process: a scope's first sync in
     # it reports no rewrite.
     scope_branches: ClassVar[dict[str, dict[str, str]]] = {}
+    # (source id, branch) -> its head, and the earlier heads that were checked
+    # for a rewritten history against it (_report_rewritten_history).
+    history_checked: ClassVar[dict[tuple[str, str], tuple[str, set[str]]]] = {}
 
     def __init__(
         self,
@@ -5510,6 +5516,8 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher.pending_branches.pop(source_id, None)
         GitPolicyFetcher.branch_attempts.pop(source_id, None)
         GitPolicyFetcher.scope_branches.pop(source_id, None)
+        for checked in [c for c in GitPolicyFetcher.history_checked if c[0] == source_id]:
+            del GitPolicyFetcher.history_checked[checked]
 
     async def fetch_and_notify_on_changes(
         self,
@@ -6447,7 +6455,7 @@ class GitPolicyFetcher(PolicyFetcher):
     @contextmanager
     def sync_pass(
         tracked_branches: Mapping[str, AbstractSet[str]] | None = None,
-    ) -> Generator[None]:
+    ) -> Generator[_SyncPass]:
         """Count a sync pass's phases as in flight and record the pass's start.
 
         Count a sync pass's phases as in flight (_sync_passes_in_flight),
@@ -6462,7 +6470,11 @@ class GitPolicyFetcher(PolicyFetcher):
                 track on that clone, for its git command-line fetches to
                 ask for. Given, it lists every stored scope's branch, and
                 what was logged of a missing branch no scope is on any more
-                (missing_branches) is forgotten.
+                (missing_branches) is forgotten, as is what was reported of
+                its history (history_checked).
+
+        Yields:
+            The pass, which counts the scopes it told (``told``).
         """
         global _sync_passes_in_flight  # noqa: PLW0603  # module state the tests use by name
         tracked = {
@@ -6471,11 +6483,14 @@ class GitPolicyFetcher(PolicyFetcher):
         }
         if tracked_branches is not None:
             GitPolicyFetcher._forget_untracked_missing_branches(tracked)
+            for source_id, branch in list(GitPolicyFetcher.history_checked):
+                if branch not in tracked.get(source_id, ()):
+                    del GitPolicyFetcher.history_checked[source_id, branch]
         _sync_passes_in_flight += 1
         sync_pass = _SyncPass(started=dt.datetime.now(dt.UTC), tracked_branches=tracked)
         token = _current_sync_pass.set(sync_pass)
         try:
-            yield
+            yield sync_pass
         finally:
             # Before the reset, which raises ValueError when the pass's
             # coroutine is closed outside its task's context (the garbage
@@ -6485,6 +6500,13 @@ class GitPolicyFetcher(PolicyFetcher):
             sync_pass.ended = True
             _log_in_flight_skips(sync_pass)
             _current_sync_pass.reset(token)
+
+    @staticmethod
+    def note_told(head: str) -> None:
+        """Count one scope whose clients the calling task's sync pass, if any, told of ``head``."""
+        sync_pass = _running_sync_pass()
+        if sync_pass is not None:
+            sync_pass.told[head] += 1
 
     @staticmethod
     def current_pass_started() -> dt.datetime | None:
@@ -7813,7 +7835,7 @@ class GitPolicyFetcher(PolicyFetcher):
     def _report_rewritten_history(
         self, repo: Repository, old_revision: str, new_revision: str
     ) -> None:
-        """Log at WARNING and count a rewritten history of the scope's branch.
+        """Log at WARNING and count a rewritten history of the scope's branch, once per branch.
 
         Log at WARNING and count a new head of the scope's branch that does
         not follow the head the scope had: the branch's history was rewritten
@@ -7822,37 +7844,45 @@ class GitPolicyFetcher(PolicyFetcher):
 
         Only when this process last moved the scope along the same branch
         (scope_branches). The walk from the new head back to the old one
-        reads the commits the push brought.
+        reads the commits the push brought, and is made for the first of the
+        clone's scopes that moves between the two (history_checked).
         """
         known = GitPolicyFetcher.scope_branches.get(self._source_id, {})
         if known.get(self._scope_id) != self._source.branch:
             return
+        branch = (self._source_id, self._source.branch)
+        head, checked = GitPolicyFetcher.history_checked.get(branch, ("", set()))
+        if head != new_revision:
+            checked = set()
+            GitPolicyFetcher.history_checked[branch] = (new_revision, checked)
+        if old_revision in checked:
+            return
+        checked.add(old_revision)
         try:
             follows = repo.descendant_of(new_revision, old_revision)
         except pygit2.GitError as e:
             logger.warning(
-                "Scope {scope}: could not tell whether the new head {new} of "
-                "branch '{branch}' ({url}) follows {old}, the head the scope "
-                "had: {err}",
-                scope=self._scope_id,
+                "Could not tell whether the new head {new} of branch '{branch}' ({url}) "
+                "follows {old}, the head scope {scope} had: {err}",
                 new=new_revision,
                 branch=self._source.branch,
                 url=redact_url(self._source.url),
                 old=old_revision,
+                scope=self._scope_id,
                 err=e,
             )
             return
         if follows:
             return
         logger.warning(
-            "Scope {scope}: the history of branch '{branch}' ({url}) was "
-            "rewritten (a force push): its head {new} does not follow {old}, "
-            "the head the scope had; the scope now follows the new history",
-            scope=self._scope_id,
+            "The history of branch '{branch}' ({url}) was rewritten (a force push): "
+            "its head {new} does not follow {old}, the head scope {scope} had; the "
+            "scopes on the branch now follow the new history",
             branch=self._source.branch,
             url=redact_url(self._source.url),
             new=new_revision,
             old=old_revision,
+            scope=self._scope_id,
         )
         metrics.increment("opal_server.policy_repo.history_rewritten", tags={"repo": "scope"})
 
@@ -8345,6 +8375,7 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher.repo_locks.clear()
         GitPolicyFetcher.failures_logged.clear()
         GitPolicyFetcher.missing_branches.clear()
+        GitPolicyFetcher.history_checked.clear()
 
 
 # --- the server user's known_hosts, for the log of a refused host key ----------

@@ -2,12 +2,14 @@ import asyncio
 import itertools
 import math
 import os
+import time
 import weakref
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, override
+from typing import TYPE_CHECKING, NamedTuple, cast, override
 
 import git
 from ddtrace.trace import tracer
@@ -231,6 +233,53 @@ class NoticeNotSentError(Exception):
         self.reason = reason
 
 
+class _Change(NamedTuple):
+    """What a scope's notice is built from: scopes with the same change get the same notice.
+
+    Whatever else the build comes to read of a scope's source (its directories, manifest or
+    bundle_ignore) belongs here too: without it one scope's clients would be told of another's
+    directories.
+    """
+
+    clone: Path
+    # None for a notice of every directory of the new head.
+    old_head: str | None
+    head: str
+    notify_all: bool
+    extensions: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Built:
+    """A notice that was built; None when no tracked file changed, so there is nothing to tell."""
+
+    notification: PolicyUpdateMessageNotification | None
+
+
+class _RecentNotifications:
+    """The notices built last, so that a push is compared once for all the scopes on its branch.
+
+    A build that failed or was cancelled is not kept: the next scope's sync builds again. No lock:
+    a clone's scopes are told one at a time, under its lock_source.
+    """
+
+    _KEPT = 64
+
+    def __init__(self) -> None:
+        self._built: OrderedDict[_Change, _Built] = OrderedDict()
+
+    def get(self, change: _Change) -> _Built | None:
+        built = self._built.get(change)
+        if built is not None:
+            self._built.move_to_end(change)
+        return built
+
+    def keep(self, change: _Change, built: _Built) -> None:
+        self._built[change] = built
+        if len(self._built) > self._KEPT:
+            self._built.popitem(last=False)
+
+
 class NewCommitsCallbacks(PolicyFetcherCallbacks):
     """A scope sync's callbacks: tell the scope's clients of the changes its sync finds."""
 
@@ -242,7 +291,9 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         pubsub_endpoint: PubSubEndpoint,
         *,
         notify_all: bool = False,
+        recent: _RecentNotifications | None = None,
     ) -> None:
+        self._recent = _RecentNotifications() if recent is None else recent
         self._scope_repo_dir = GitPolicyFetcher.repo_clone_path(base_dir, source)
         self._scope_id = scope_id
         self._source = source
@@ -282,6 +333,24 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
             old_head,
             head,
         )
+        change = _Change(
+            clone=self._scope_repo_dir,
+            old_head=None if self._notify_all else old_head,
+            head=head,
+            notify_all=self._notify_all,
+            extensions=tuple(self._source.extensions or ()),
+        )
+        built = self._recent.get(change)
+        reused = built is not None
+        if built is None:
+            built = _Built(await self._build_on_a_thread(change))
+            self._recent.keep(change, built)
+        if built.notification is not None:
+            await self.trigger_notification(built.notification, reused=reused)
+        self.told = True
+
+    async def _build_on_a_thread(self, change: _Change) -> PolicyUpdateMessageNotification | None:
+        """Build the notification of ``change``, as _build_notification does, off the event loop."""
         # Built on a thread: building it reads the clone through git processes
         # (a diff of the two heads, or a walk of the head's whole tree) for as
         # long as the diff or the tree is large, and on the loop that would
@@ -294,11 +363,11 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
             build = asyncio.get_running_loop().run_in_executor(
                 builds.pool,
                 self._build_notification,
-                old_head,
-                head,
+                change.old_head,
+                change.head,
             )
             try:
-                notification = await asyncio.shield(build)
+                return await asyncio.shield(build)
             except asyncio.CancelledError:
                 failed = await _wait_out(build)
                 if failed is not None:
@@ -314,9 +383,6 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
             except Exception as e:
                 reason = "build_failed"
                 raise NoticeNotSentError(reason, describe_error(e)) from e
-        if notification is not None:
-            await self.trigger_notification(notification)
-        self.told = True
 
     def _build_notification(
         self, previous_head: str | None, head: str
@@ -357,9 +423,11 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
             else:
                 # "Found new commits" is DEBUG; this binds the scope to the
                 # "no tracked files were affected" WARN, whose text has only the
-                # hashes. The scope lands in record["extra"], so it shows only in
-                # serialized output (OPAL_LOG_SERIALIZE or a serialized file
-                # sink), not in the default plaintext format.
+                # hashes: the first of the scopes with this change, as the
+                # build is made once for all of them. The scope lands in
+                # record["extra"], so it shows only in serialized output
+                # (OPAL_LOG_SERIALIZE or a serialized file sink), not in the
+                # default plaintext format.
                 with logger.contextualize(scope_id=self._scope_id):
                     notification = create_policy_update(
                         repo.commit(previous_head),
@@ -369,25 +437,33 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
                     )
         return notification
 
-    async def trigger_notification(self, notification: PolicyUpdateMessageNotification) -> None:
+    async def trigger_notification(
+        self, notification: PolicyUpdateMessageNotification, *, reused: bool = False
+    ) -> None:
         """Publish ``notification`` to the scope's clients and wait until it went out.
 
         Args:
             notification: The change to tell the scope's clients of.
+            reused: It was built, and logged, for another scope before: its lines are DEBUG, so
+                that a push logs one line and not one for each scope on its branch.
 
         Raises:
             NoticeNotSentError: A publication of it did not go out. The others did.
         """
-        logger.info(
+        logger.opt(lazy=True).log(
+            "DEBUG" if reused else "INFO",
             "Triggering policy update for scope {}: {}",
-            self._scope_id,
-            notification.model_dump(),
+            lambda: self._scope_id,
+            notification.model_dump,
+        )
+        publications = publications_of(
+            notification, f"{self._scope_id}:", level="DEBUG" if reused else "WARNING"
         )
         publisher = ScopedServerSideTopicPublisher(self._pubsub_endpoint, self._scope_id)
         results = await asyncio.gather(
             *(
                 publisher.publish_and_wait(publication.topics, publication.update)
-                for publication in publications_of(notification, f"{self._scope_id}:")
+                for publication in publications
             ),
             return_exceptions=True,
         )
@@ -395,6 +471,7 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
             if failure is not None:
                 reason = "frozen" if isinstance(failure, PublishFrozenError) else "publish_failed"
                 raise NoticeNotSentError(reason, describe_error(failure)) from failure
+        GitPolicyFetcher.note_told(notification.update.new_policy_hash)
 
 
 # Whether the start's count of the scopes on private addresses was made
@@ -543,6 +620,8 @@ class ScopesService:
         # scope's clients were told (_Told; see sync_scope).
         self._told: dict[str, _Told] = {}
         self._told_numbers = itertools.count(1)
+        # The notices built last, which a clone's scopes share.
+        self._recent = _RecentNotifications()
         # The scopes whose clients were not told of a change, which
         # tell_owed_scopes tries again.
         self.owed = OwedScopes()
@@ -669,6 +748,7 @@ class ScopesService:
                     source=source,
                     pubsub_endpoint=self._pubsub_endpoint,  # ty: ignore[invalid-argument-type]  # None only in the preload's service, which never notifies
                     notify_all=notify_all,
+                    recent=self._recent,
                 )
 
             fetcher = GitPolicyFetcher(
@@ -1202,7 +1282,8 @@ class ScopesService:
             # In flight until both phases are done, so that no repack starts
             # meanwhile (see GitPolicyFetcher.sync_pass), this pass's own
             # included.
-            with GitPolicyFetcher.sync_pass(tracked_branches):
+            started = time.monotonic()
+            with GitPolicyFetcher.sync_pass(tracked_branches) as sync_pass:
                 # Phase 1 clones/fetches every distinct repo; phase 2 then checks the
                 # duplicates against those now-present repos.
                 #
@@ -1262,6 +1343,17 @@ class ScopesService:
                     force_fetch=False,
                     notify_on_changes=notify_on_changes,
                     honor_backoff=honor_backoff,
+                )
+
+            # Only a push that more than one scope was told of: a single one's
+            # line ("Triggering policy update") says it all.
+            told, commits = sync_pass.told.total(), len(sync_pass.told)
+            if told > commits:
+                logger.info(
+                    "Told {count} scopes of {commits} new commits in {seconds:.1f}s",
+                    count=told,
+                    commits=commits,
+                    seconds=time.monotonic() - started,
                 )
 
             # Last, after both phases' notifications: a repack holds its

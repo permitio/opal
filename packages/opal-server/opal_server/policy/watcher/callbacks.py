@@ -159,7 +159,10 @@ def _broadcast_bytes(topic: str, update: PolicyUpdateMessage) -> int:
 
 
 def publications_of(
-    notification: PolicyUpdateMessageNotification, topic_prefix: str = ""
+    notification: PolicyUpdateMessageNotification,
+    topic_prefix: str = "",
+    *,
+    level: str = "WARNING",
 ) -> list[PolicyUpdateMessageNotification]:
     """Return what to publish for ``notification``.
 
@@ -180,6 +183,7 @@ def publications_of(
     Args:
         notification: The policy update to publish.
         topic_prefix: What the publisher puts before each topic.
+        level: The level of the line logged for a notification that is split.
 
     Returns:
         The notifications to publish.
@@ -191,7 +195,8 @@ def publications_of(
     size = _broadcast_bytes(topic_prefix + longest_topic, update)
     if size < POSTGRES_NOTIFY_MAX_BYTES:
         return [notification]
-    logger.warning(
+    logger.log(
+        level,
         "A policy update of {count} directories would broadcast {size} bytes on a "
         "topic, too big for Postgres's NOTIFY (it takes less than {limit}): each "
         "policy topic is published with its own directory only. An opal-client "

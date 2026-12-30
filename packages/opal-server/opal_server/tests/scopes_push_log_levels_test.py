@@ -1,8 +1,10 @@
 """Scopes mode logs one INFO line per incremental policy push.
 
 The kept line is ``NewCommitsCallbacks.trigger_notification``'s "Triggering
-policy update for scope", logged once per publish by each pod leader. The other
-lines of the push chain are DEBUG; their WARN/ERROR siblings keep their level.
+policy update for scope", logged once per change by each pod leader: for the
+first scope it tells, and at DEBUG for the others on the branch, which get the
+same message (scope_shared_notification_test). The other lines of the push
+chain are DEBUG; their WARN/ERROR siblings keep their level.
 
 The exactly-one-INFO tests cover a ``sync_scope`` force-fetch (a refresh
 without a hint, through ``on_update``) and ``sync_scopes`` (refresh-all, the

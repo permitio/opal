@@ -297,10 +297,12 @@ opal_server.git_fetcher:GitPolicyFetcher.forget_repack_due staticmethod function
 opal_server.git_fetcher:GitPolicyFetcher.forget_repo staticmethod function (path)
 opal_server.git_fetcher:GitPolicyFetcher.forget_source_backoff staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.has_branch_ref function ()
+opal_server.git_fetcher:GitPolicyFetcher.history_checked attribute
 opal_server.git_fetcher:GitPolicyFetcher.local_branch_name attribute
 opal_server.git_fetcher:GitPolicyFetcher.lock_source async staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.make_bundle function (base_hash=..., *, head=...)
 opal_server.git_fetcher:GitPolicyFetcher.missing_branches attribute
+opal_server.git_fetcher:GitPolicyFetcher.note_told staticmethod function (head)
 opal_server.git_fetcher:GitPolicyFetcher.pending_branches attribute
 opal_server.git_fetcher:GitPolicyFetcher.private_sources attribute
 opal_server.git_fetcher:GitPolicyFetcher.repeats_logged_failure function (error)
@@ -450,7 +452,7 @@ opal_server.policy.watcher module
 opal_server.policy.watcher.callbacks module
 opal_server.policy.watcher.callbacks:create_policy_update function (old_commit, new_commit, file_extensions=..., bundle_ignore=..., predicate=...)
 opal_server.policy.watcher.callbacks:create_update_all_directories_in_repo function (old_commit, new_commit, file_extensions=..., bundle_ignore=..., predicate=...)
-opal_server.policy.watcher.callbacks:publications_of function (notification, topic_prefix=...)
+opal_server.policy.watcher.callbacks:publications_of function (notification, topic_prefix=..., *, level=...)
 opal_server.policy.watcher.callbacks:publish_changed_directories async function (old_commit, new_commit, publisher, file_extensions=..., bundle_ignore=...)
 opal_server.policy.watcher.factory module
 opal_server.policy.watcher.factory:setup_watcher_task function (publisher, pubsub_endpoint, *, source_type=..., remote_source_url=..., clone_path_finder=..., branch_name=..., ssh_key=..., polling_interval=..., request_timeout=..., policy_bundle_token=..., policy_bundle_token_id=..., policy_bundle_server_type=..., policy_bundle_aws_region=..., extensions=..., bundle_ignore=...)
@@ -697,10 +699,10 @@ opal_server.scopes.scope_repository:ScopeRepository.sealing_key_id attribute
 opal_server.scopes.scope_repository:reseal_at_start async function (repository, *, refuse)
 opal_server.scopes.service module
 opal_server.scopes.service:NewCommitsCallbacks class (opal_server.git_fetcher.PolicyFetcherCallbacks)
-opal_server.scopes.service:NewCommitsCallbacks.__init__ function (base_dir, scope_id, source, pubsub_endpoint, *, notify_all=...)
+opal_server.scopes.service:NewCommitsCallbacks.__init__ function (base_dir, scope_id, source, pubsub_endpoint, *, notify_all=..., recent=...)
 opal_server.scopes.service:NewCommitsCallbacks.on_update async function (old_head, head)
 opal_server.scopes.service:NewCommitsCallbacks.told attribute
-opal_server.scopes.service:NewCommitsCallbacks.trigger_notification async function (notification)
+opal_server.scopes.service:NewCommitsCallbacks.trigger_notification async function (notification, *, reused=...)
 opal_server.scopes.service:NoticeNotSentError class (Exception)
 opal_server.scopes.service:NoticeNotSentError.__init__ function (reason, cause)
 opal_server.scopes.service:NoticeNotSentError.reason attribute

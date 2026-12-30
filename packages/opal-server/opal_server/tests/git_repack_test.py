@@ -3517,7 +3517,10 @@ async def test_new_commits_callback_closes_its_repo(
     )
     published: list[PolicyUpdateMessageNotification] = []
 
-    async def _publish(notification: PolicyUpdateMessageNotification) -> None:
+    async def _publish(
+        notification: PolicyUpdateMessageNotification, *, reused: bool = False
+    ) -> None:
+        assert not reused
         published.append(notification)
 
     callbacks.trigger_notification = _publish
