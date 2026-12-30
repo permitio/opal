@@ -620,8 +620,6 @@ opal_common.git_utils.diff_viewer:DiffViewer.modified_files function (filter=...
 opal_common.git_utils.diff_viewer:DiffViewer.renamed function (filter=...)
 opal_common.git_utils.diff_viewer:PathFilter attribute
 opal_common.git_utils.diff_viewer:apply_filter function (generator, filter=...)
-opal_common.git_utils.diff_viewer:diffed_file_has_extension function (diff, extensions=...)
-opal_common.git_utils.diff_viewer:diffed_file_is_under_directories function (diff, directories)
 opal_common.git_utils.env module
 opal_common.git_utils.env:GIT_SSH_USER_PREFIX attribute
 opal_common.git_utils.env:SSH_PREFIX attribute

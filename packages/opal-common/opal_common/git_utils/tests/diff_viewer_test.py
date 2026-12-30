@@ -1,15 +1,11 @@
 import os
-from functools import partial
 from pathlib import Path
 
 import pytest
 from git import Actor, Diff, Repo
 from git.objects import Commit
 from opal_common.git_utils.commit_viewer import VersionedFile
-from opal_common.git_utils.diff_viewer import (
-    DiffViewer,
-    diffed_file_is_under_directories,
-)
+from opal_common.git_utils.diff_viewer import DiffViewer
 
 
 def diff_paths(diffs: list[Diff]) -> list[Path]:
@@ -19,6 +15,12 @@ def diff_paths(diffs: list[Diff]) -> list[Path]:
             if path is not None:
                 paths.add(Path(path))
     return list(paths)
+
+
+def _is_under_other(diff: Diff) -> bool:
+    return any(
+        path is not None and path.startswith("other/") for path in (diff.a_path, diff.b_path)
+    )
 
 
 def file_paths(files: list[VersionedFile]) -> list[Path]:
@@ -43,9 +45,7 @@ def test_diff_viewer_filter_changes(repo_with_diffs: tuple[Repo, Commit, Commit]
         assert Path("ignored2.json") in paths
 
         # now lets apply a filter
-        diffs = list(
-            viewer.changes(partial(diffed_file_is_under_directories, directories={Path("other")}))
-        )
+        diffs = list(viewer.changes(_is_under_other))
         # only diffs under 'other' directory is returned
         # matching diffs:
         # (A) other/gbac.rego

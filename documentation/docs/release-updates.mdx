@@ -253,6 +253,8 @@ opal-client, tracing and statistics:
   size.
 - `RepoInterface.create_local_branch_ref` (`opal_server.git_fetcher`) is gone. The local branch
   `scopes/<scope_id>` in a clone now moves only after the scope's clients were told.
+- `diffed_file_has_extension` and `diffed_file_is_under_directories`
+  (`opal_common.git_utils.diff_viewer`) are gone. OPAL no longer used them.
 - `PolicyFetcherCallbacks` (`opal_server.git_fetcher`) has a new method, `on_fetched`, which does
   nothing by default.
 - The other functions that changed only took new optional arguments. The new names are in

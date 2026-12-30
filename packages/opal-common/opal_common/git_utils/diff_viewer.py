@@ -10,7 +10,6 @@ from git.objects import (  # noqa: TC002  # inspect.signature evaluates annotati
 )
 from git.objects.commit import Commit  # noqa: TC002  # inspect.signature evaluates annotations
 from opal_common.git_utils.commit_viewer import VersionedFile
-from opal_common.paths import PathUtils
 
 DiffFilter = Callable[[Diff], bool]
 PathFilter = Callable[[Path], bool]
@@ -86,33 +85,6 @@ def apply_filter(
         for diff in generator:
             if filter(diff):
                 yield diff
-
-
-def diffed_file_has_extension(diff: Diff, extensions: list[str] | None = None) -> bool:
-    """Filter on git diffs, filters only diffs on files that has a certain extension/type.
-
-    if the file is renamed/added/removed, its enough that only one of
-    its versions has the required extension.
-    """
-    if extensions is None:
-        return True  # no filter
-
-    for path in [diff.a_path, diff.b_path]:
-        if path is not None and Path(path).suffix in extensions:
-            return True
-    return False
-
-
-def diffed_file_is_under_directories(diff: Diff, directories: set[Path]) -> bool:
-    """Filter on git diffs, filters only diffs on files that are located in certain directories.
-
-    if a file is renamed/added/removed, its enough that only one of its
-    versions was located in one of the required directories.
-    """
-    for path in [diff.a_path, diff.b_path]:
-        if path is not None and PathUtils.is_child_of_directories(Path(path), directories):
-            return True
-    return False
 
 
 class DiffViewer:
