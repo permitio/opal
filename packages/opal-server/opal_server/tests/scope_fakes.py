@@ -8,8 +8,8 @@ fails, one that counts its reads) defines it next to its tests.
 """
 
 import asyncio
-from collections.abc import Iterable
-from typing import Any
+from collections.abc import Callable, Iterable
+from typing import Any, Protocol
 from unittest.mock import NonCallableMock
 
 from fastapi_websocket_pubsub import EventBroadcaster
@@ -77,6 +77,20 @@ class TopicListPubSub:
 
 
 # --- scope repositories -------------------------------------------------------
+
+
+class _ReadsEveryScope(Protocol):
+    async def all(self) -> list[Scope]: ...
+
+
+class FirstOnAll:
+    """``ScopeRepository.first`` for a fake with an ``all``, which it reads.
+
+    For the fakes a purge reads: the check for another scope on the same clone uses ``first``.
+    """
+
+    async def first(self: _ReadsEveryScope, matches: Callable[[Scope], bool]) -> Scope | None:
+        return next((scope for scope in await self.all() if matches(scope)), None)
 
 
 class ScopeStore:

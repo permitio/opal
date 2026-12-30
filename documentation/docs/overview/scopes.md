@@ -674,7 +674,8 @@ form the settings ask for.
   scope's policy and data routes answer 500: the scope is not missing, so
   the `default` scope is not served in its place. A `PUT /scopes` of the
   scope overwrites the record. The orphan sweep removes no clone while a
-  record does not open.
+  record does not open, and a scope's delete keeps the scope's clone, with a
+  WARNING that names the record: it may be of another scope on that clone.
 
 ### SSH host keys
 
@@ -710,8 +711,8 @@ accepted, and nothing is recorded.
 ### Clones no scope uses
 
 A clone stops being used when its scopes are deleted while the purge
-broadcast is lost, when a scope's source moves to another URL or
-credentials (a changed token, password or key makes a new clone), and at the
+broadcast is lost or the scope store cannot be read, when a scope's source
+moves to another URL or credentials (a changed token, password or key makes a new clone), and at the
 upgrade to OPAL 0.10.0, whose clones of sources with credentials are named
 anew and which keeps one clone per repository (see
 [Upgrading from 0.9.x or a 0.10.0 release candidate](#upgrading-from-0100)). Every

@@ -56,7 +56,7 @@ StoredValue = bytes | str
 
 
 class ScopeRecordError(Exception):
-    """A stored scope record this server cannot open.
+    """A stored scope record this server cannot open, or that is not a scope.
 
     Its message names the scope and the key id, never what the record
     holds.

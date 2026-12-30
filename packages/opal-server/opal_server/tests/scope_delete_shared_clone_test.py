@@ -22,11 +22,12 @@ from opal_server.scopes.purge import LeaderScopePurger, handle_purge_message
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.scope_fakes import FirstOnAll
 
 _URL = "https://git.example.test/org/policies.git"
 
 
-class _Store:
+class _Store(FirstOnAll):
     def __init__(self, scopes: list[Scope]) -> None:
         self.stored: dict[str, Scope] = {s.scope_id: s for s in scopes}
 

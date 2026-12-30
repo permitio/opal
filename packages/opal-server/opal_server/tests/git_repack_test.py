@@ -88,6 +88,7 @@ from opal_server.tests.git_clone import (
     out_of_reach,
     unpack_refs,
 )
+from opal_server.tests.scope_fakes import FirstOnAll
 
 if TYPE_CHECKING:
     from loguru import Record
@@ -2714,7 +2715,7 @@ async def test_tip_dropped_by_a_force_push_is_still_readable_after_the_repack(
 # service, against an in-memory scope store.
 
 
-class _FakeScopes:
+class _FakeScopes(FirstOnAll):
     """The scope store the service reads, in memory."""
 
     def __init__(self, *scopes: Scope) -> None:

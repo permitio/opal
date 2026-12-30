@@ -1,3 +1,4 @@
+from contextlib import aclosing
 from typing import TYPE_CHECKING, cast
 
 import redis.asyncio as redis
@@ -8,12 +9,12 @@ from redis.backoff import NoBackoff
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 
     from pydantic import BaseModel
 
-# SCAN's COUNT for scan(): how many keys Redis looks at per call, and so about
-# how many GETs one pipeline sends. With 1,000, thousands of keys take a few
+# SCAN's COUNT for scan_pages(): how many keys Redis looks at per call, and so
+# about how many GETs one pipeline sends. With 1,000, thousands of keys take a few
 # round trips rather than one per key, and each reply stays small.
 _SCAN_COUNT = 1000
 
@@ -169,10 +170,26 @@ class RedisDB:
         return values
 
     async def scan(self, pattern: str) -> AsyncIterator[tuple[bytes, bytes | None]]:
-        """Yield every key that matches ``pattern``, with its value.
+        """Yield every key that matches ``pattern``, with its value, read as scan_pages() does.
+
+        Args:
+            pattern: The SCAN MATCH pattern.
+
+        Yields:
+            Each key and its value, None for a key deleted since the SCAN.
+        """
+        async with aclosing(self.scan_pages(pattern)) as pages:
+            async for page in pages:
+                for key, value in page:
+                    yield key, value
+
+    async def scan_pages(self, pattern: str) -> AsyncGenerator[list[tuple[bytes, bytes | None]]]:
+        """Yield the keys that match ``pattern``, with their values, a page at a time.
 
         SCAN reads a page of up to _SCAN_COUNT keys at a time, and each page's
-        values are read with one pipeline of GETs (one round trip).
+        values are read with one pipeline of GETs (one round trip). A page is
+        read only when it is asked for: a caller that stops early closes the
+        generator (contextlib.aclosing), and nothing more is read.
 
         Single-key commands only: an MGET of a page would span hash slots,
         which a Redis in cluster mode refuses (CROSSSLOT), even one whose
@@ -184,7 +201,8 @@ class RedisDB:
             pattern: The SCAN MATCH pattern.
 
         Yields:
-            Each key and its value, None for a key deleted since the SCAN.
+            Each page's keys and their values, None for a key deleted since
+            the SCAN. A page on which no key matches is left out.
         """
         cursor = 0
         while True:
@@ -194,8 +212,10 @@ class RedisDB:
                     for key in keys:
                         pipe.get(key)
                     values = await pipe.execute()
-                for key, value in zip(keys, values, strict=True):
-                    yield cast("bytes", key), cast("bytes | None", value)
+                yield [
+                    (cast("bytes", key), cast("bytes | None", value))
+                    for key, value in zip(keys, values, strict=True)
+                ]
             if not cursor:
                 return
 

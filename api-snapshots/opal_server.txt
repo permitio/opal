@@ -536,6 +536,7 @@ opal_server.redis_utils:RedisDB.redis_connection attribute
 opal_server.redis_utils:RedisDB.replace_many async function (replacements)
 opal_server.redis_utils:RedisDB.scan async function (pattern)
 opal_server.redis_utils:RedisDB.scan_keys async function (pattern, count)
+opal_server.redis_utils:RedisDB.scan_pages async function (pattern)
 opal_server.redis_utils:RedisDB.set async function (key, value)
 opal_server.redis_utils:RedisDB.set_text async function (key, value)
 opal_server.redis_utils:Replacement attribute
@@ -644,6 +645,7 @@ opal_server.scopes.scope_repository:ScopeRepository.all async function ()
 opal_server.scopes.scope_repository:ScopeRepository.apply_reseal async function (plan)
 opal_server.scopes.scope_repository:ScopeRepository.db attribute
 opal_server.scopes.scope_repository:ScopeRepository.delete async function (scope_id)
+opal_server.scopes.scope_repository:ScopeRepository.first async function (matches)
 opal_server.scopes.scope_repository:ScopeRepository.get async function (scope_id)
 opal_server.scopes.scope_repository:ScopeRepository.get_many async function (scope_ids)
 opal_server.scopes.scope_repository:ScopeRepository.ids async function ()

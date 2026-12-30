@@ -2052,17 +2052,13 @@ class OpalServerConfig(Confi):
         "own timeouts bound only each connect and each reply, of which a read of "
         "every scope makes many, so without this a slow store would hold that "
         "lock, and every later sync, purge and delete for the source, for as long "
-        "as the read goes on. On expiry "
-        "the sibling check fails open, and what that decides is the fleet-wide "
-        "MEMORY purge only — the leader no longer touches the clone tree: a "
-        "DELETE confirms it defensively (its record is already gone, so "
-        "withholding would strand the fleet's cache entries, while over-purging "
-        "self-heals on the surviving sibling's next sync), a REPOINT withholds "
-        "it (the old source's record is still live, just moved). The clone dir "
-        "is unaffected either way: on a store fault the delete floor KEEPS this "
-        "worker's clone rather than risk deleting one a live sibling shares, "
-        "leaving an orphan clone dir for SCOPES_ORPHAN_SWEEP_INTERVAL's sweep "
-        "(0 or negative means no timeout).",
+        "as the read goes on. On expiry, "
+        "as on any other failure of the read, the sibling check has no answer, "
+        "and nothing is purged, after a DELETE as after a repoint: each worker "
+        "keeps its few cache entries for the source, and the worker that served "
+        "the DELETE keeps its clone, as another scope may use them. A clone dir "
+        "left that way is removed by SCOPES_ORPHAN_SWEEP_INTERVAL's sweep. A "
+        "timeout of 0 or less means no timeout.",
     )
 
     _deprecated_names = (("SERVER_BIND_PORT", "SERVER_PORT"),)

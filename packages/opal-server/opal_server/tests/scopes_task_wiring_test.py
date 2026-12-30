@@ -29,6 +29,7 @@ from opal_server.scopes.purge import LeaderScopePurger, subscribe_worker_purge_h
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
+from opal_server.tests.scope_fakes import FirstOnAll
 from opal_server.tests.shared_backbone import CHANNEL, SharedBackbone
 
 type _Callback = Callable[[Subscription, object], Awaitable[object]]
@@ -203,7 +204,7 @@ def _purge_cmd(sid: str, *, confirmed: bool) -> dict[str, str | bool]:
     }
 
 
-class _EmptyStore:
+class _EmptyStore(FirstOnAll):
     async def all(self) -> list[Scope]:
         return []
 

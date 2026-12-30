@@ -37,11 +37,12 @@ from opal_server.scopes.purge import confined_clone_path
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.server import OpalServer
+from opal_server.tests.scope_fakes import FirstOnAll
 from opal_server.tests.scope_fakes import TopicListPubSub as FakePubSubEndpoint
 from opal_server.tests.scope_policy_clone_wait_test import until
 
 
-class FakeScopeRepository:
+class FakeScopeRepository(FirstOnAll):
     def __init__(self, scopes: Iterable[Scope]) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
 
@@ -501,10 +502,9 @@ async def test_local_floor_keeps_the_clone_of_a_re_created_scope(tmp_path: Path)
 async def test_local_floor_keeps_the_clone_when_the_sibling_check_raises(tmp_path: Path) -> None:
     """A store blip must not take a live tenant's policy offline.
 
-    Master purged defensively on any scan failure. Here that would rmtree a
-    clone a sibling scope may still share, 503ing that tenant until the
-    re-clone finishes — triggered by a transient Redis error, which is far more
-    common than the ambiguous-delete case master was protecting against. The
+    A purge on a failed read would rmtree a clone a sibling scope may still
+    share, 503ing that tenant until the re-clone finishes — triggered by a
+    transient Redis error. The leader's purge keeps to the same rule. The
     cost of keeping is an orphan dir, the orphan sweep's to reclaim. The
     warning gives the error's message, which a Redis error's repr leaves out
     from redis-py 7.2 on.

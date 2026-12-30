@@ -1,9 +1,11 @@
 from collections import defaultdict
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, override
 
 from opal_common.async_utils import run_sync
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_validation_error
 from opal_common.schemas.scopes import STORED_SCOPE_CONTEXT, Scope
 from opal_common.start_refusal import refuse_to_start
 from opal_server.git_fetcher import compute_clone_ids
@@ -14,9 +16,10 @@ from opal_server.scopes.record_encryption import (
     ScopeRecordError,
     UnknownRecordKeyError,
 )
+from pydantic import ValidationError
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from opal_server.redis_utils import RedisDB, Replacement
 
@@ -77,6 +80,26 @@ def _parse_scopes(
         except ScopeRecordError as e:
             unopened.append(e)
     return scopes, unopened
+
+
+def _parse_readable(
+    keys: RecordKeys, records: Sequence[tuple[str, bytes]]
+) -> tuple[list[Scope], list[ScopeRecordError]]:
+    """The scopes in ``records``, and an error for each record that does not open or parse.
+
+    The error names the scope, and says nothing of what the record holds.
+    """
+    scopes = []
+    unread = []
+    for scope_id, value in records:
+        try:
+            scopes.append(_parse_scope(keys, scope_id, value))
+        except ScopeRecordError as e:
+            unread.append(e)
+        except ValidationError as e:
+            reason = f"is not a scope: {describe_validation_error(e)}"
+            unread.append(ScopeRecordError(scope_id, None, reason))
+    return scopes, unread
 
 
 def _parse_found(keys: RecordKeys, records: Sequence[tuple[str, bytes]]) -> dict[str, Scope]:
@@ -228,10 +251,8 @@ class ScopeRepository:
                 # deleted in between comes back as None. Passing that to
                 # model_validate_json raises ValidationError and kills the WHOLE scan —
                 # one concurrently-deleted scope would abort an entire
-                # sync_scopes pass, and poison the sibling check a delete's
-                # purge depends on (observed under the bed's churn: two
-                # deletes' clone dirs stranded because their own delete raced
-                # the scan). A key that no longer exists is simply not a scope.
+                # sync_scopes pass. A key that no longer exists is simply not a
+                # scope.
                 #
                 # Deliberately narrow: a record that IS present but does not
                 # parse still raises, because that is corruption and should not
@@ -251,6 +272,45 @@ class ScopeRepository:
         # purge, the preload): their slow part is computed here, off the loop.
         await compute_clone_ids(scope.policy for scope in scopes)
         return scopes
+
+    async def first(self, matches: Callable[[Scope], bool]) -> Scope | None:
+        """A stored scope that ``matches`` accepts: the first one read, in no order of ids.
+
+        The records are read a page of up to 1,000 at a time, and no page
+        after the one that holds a match. None says that no stored scope
+        matches, so it is returned only once every record was read, opened
+        and parsed. A page that fails to be read raises, as in all().
+
+        Args:
+            matches: Called on the event loop with each scope read, its
+                clone id computed.
+
+        Returns:
+            The scope, or None when no stored scope matches.
+
+        Raises:
+            ScopeRecordError: no scope that could be read matches, and this
+                record could not be: it does not open, or is not a scope.
+        """
+        prefix = f"{self._prefix}:"
+        unread: list[ScopeRecordError] = []
+        async with aclosing(self._redis_db.scan_pages(f"{prefix}*")) as pages:
+            async for page in pages:
+                # No value: the scope was deleted since the SCAN named it (see all()).
+                records = [
+                    (_key_name(key)[len(prefix) :], value)
+                    for key, value in page
+                    if value is not None and value != b""
+                ]
+                scopes, page_unread = await run_sync(_parse_readable, self._keys, records)
+                await compute_clone_ids(scope.policy for scope in scopes)
+                for scope in scopes:
+                    if matches(scope):
+                        return scope
+                unread += page_unread
+        if unread:
+            raise unread[0]
+        return None
 
     async def ids(self) -> list[str]:
         """The id of every stored scope, sorted, from the names of the keys alone.
