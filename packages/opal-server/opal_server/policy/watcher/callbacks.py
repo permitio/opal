@@ -1,4 +1,5 @@
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from git import Repo
@@ -27,10 +28,17 @@ from opal_server.config import opal_server_config
 
 if TYPE_CHECKING:
     import os
-    from pathlib import Path
 
     from git.objects import Commit
     from opal_common.topics.publisher import TopicPublisher
+
+
+def _as_text(path: Path) -> Path:
+    """``path`` of a commit's tree as a diff names it, with U+FFFD for each byte not UTF-8.
+
+    The tree has a lone surrogate for each, which JSON, and so a notification, cannot hold.
+    """
+    return Path(str(path).encode(errors="surrogateescape").decode(errors="replace"))
 
 
 def create_update_all_directories_in_repo(
@@ -68,7 +76,7 @@ def create_update_all_directories_in_repo(
 
         else:
             file_filter = predicate
-        all_paths = [p.path for p in list(viewer.files(file_filter))]
+        all_paths = [_as_text(file.path) for file in viewer.files(file_filter)]
         directories = PathUtils.intermediate_directories(all_paths)
         logger.info(
             "Publishing policy update, directories: {directories}",
