@@ -541,10 +541,11 @@ class OpalStatistics:
 
         A random pause of up to ``_RESEND_INTERVAL_SECONDS`` comes between two.
         Each goes as this worker holds it then: the record of a channel that left
-        meanwhile is skipped, and so is the removal of one that has a record
-        again, as when its client only unsubscribed from a topic and then
-        reported again. A record is what the channel's connection published, so
-        workers of every release take it as such.
+        meanwhile is skipped, and so is the removal of one that reported again,
+        as when its client only unsubscribed from a topic: this worker has a
+        record of it, or had no place for one, which the others may have had. A
+        record is what the channel's connection published, so workers of every
+        release take it as such.
 
         Returns:
             Whether all of them went out. False when a gap of the broadcaster began.
@@ -565,7 +566,7 @@ class OpalStatistics:
                 return False
             record = self._record(rpc_id)
             if index < len(left):
-                if record is None:
+                if record is None and rpc_id not in self._not_kept:
                     self._publish(opal_common_config.STATISTICS_REMOVE_CLIENT_CHANNEL, rpc_id)
             elif record is not None:
                 self._publish(opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL, record.model_dump())

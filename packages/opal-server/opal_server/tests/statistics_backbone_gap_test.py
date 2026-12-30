@@ -300,14 +300,20 @@ async def test_a_worker_sends_no_removal_of_another_workers_channel_again() -> N
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_statistics")
-async def test_a_channel_that_reported_again_is_not_removed_again() -> None:
+@pytest.mark.parametrize("has_place", [True, False], ids=["kept", "no-place-in-the-table"])
+async def test_a_channel_that_reported_again_is_not_removed_again(
+    monkeypatch: pytest.MonkeyPatch, *, has_place: bool
+) -> None:
     """As when its client unsubscribed from a topic, which removes the record, and reported again.
 
     Mutation: sending each removal again, the others lost the client's record
-    until its new one came.
+    until its new one came; or for good, when this worker's own table had no
+    place for the new one.
     """
     stats, endpoint, [record] = await _with_clients(1)
     await stats.remove_client(record.rpc_id, [])
+    if not has_place:
+        monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", 0)
     await stats._add_client(ADDED, record.model_dump())
     await loop_turns()
     endpoint.published.clear()
@@ -315,7 +321,8 @@ async def test_a_channel_that_reported_again_is_not_removed_again() -> None:
     await _asked_by(stats, "new")
     await _records_sent_again(stats)
 
-    assert endpoint.published == [([ADD_CLIENT], record.model_dump())]
+    sent = [([ADD_CLIENT], record.model_dump())] if has_place else []
+    assert endpoint.published == sent
 
 
 @pytest.mark.asyncio
