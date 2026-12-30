@@ -1407,6 +1407,54 @@ on, a start keeps a landed clone of a required repository that a hung git op
 marked, where it deletes any other marked clone, so a restart does not wait
 for a fresh clone.
 
+### A restart while the git host is down {#start-from-disk}
+
+By default a server that restarts fetches every scope clone before it starts
+its workers. While the git host does not answer, each of those fetches runs
+into its timeout, and the server is not Ready until they all have, although the
+policies it served before are still on its disk. To have it serve those at
+once, set
+[`OPAL_SCOPES_KEEP_LAST_POLICY`](/getting-started/configuration#opal_scopes_keep_last_policy):
+
+```
+OPAL_SCOPES_KEEP_LAST_POLICY=disk
+```
+
+A server that finds at least one usable clone of a stored scope in `BASE_DIR`
+then fetches nothing before its workers start:
+
+- It serves what each clone holds. That is the policy as of the clone's last
+  fetch, so it can be older than the repository. The server logs `Starting from
+  the scope clones on the disk`, with how long ago the clone that was fetched
+  longest ago was fetched (a fetch of any of its branches counts), and a WARNING
+  that names clones of which it cannot tell.
+- It clones what is missing or damaged first. With
+  `OPAL_SCOPES_READY_REQUIRED_REPOS` set it does so only for the repositories
+  listed there, and the scopes leader clones the others once the workers run.
+  Without a list, a missing clone on a host that does not answer holds the
+  start for up to `OPAL_SCOPES_GIT_CLONE_TIMEOUT`.
+- The leader's first sync pass fetches every clone and tells the clients what
+  changed. A clone whose host does not answer is tried again until that works,
+  as after every sync pass of every scope.
+- A client that got a newer commit than the clone's from another server keeps
+  it: its policy bundle request gets a 503 until the clone was fetched, and not
+  the older policy (unless `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS` is 0).
+- A scope that the clone has no record of telling a commit, such as one stored
+  while the server was down, is told of none until a fetch of its branch works.
+- `OPAL_SCOPES_GIT_RECLONE_HUNG_ON_START` deletes nothing at such a start, and
+  a WARNING says so.
+
+Keep `BASE_DIR` on storage that outlives the restart, and that no other running
+server uses. A container that restarts in place keeps its disk; one that is
+replaced starts with an empty one, unless a volume of its own is mounted there.
+
+This does not help a server that has no clone yet. A new server, or one replaced
+with an empty disk, clones everything before its workers start, with this
+setting as without it. While the git host is down it has no policy to serve, so
+don't replace all servers at once during an outage. The value `redis`, which is
+to keep a copy of the policies in Redis for that case, is not available yet: a
+server in scopes mode does not start with it.
+
 ### Upgrading from 0.9.x or a 0.10.0 release candidate {#upgrading-from-0100}
 
 For what to upgrade first, and how to go back, see

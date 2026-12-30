@@ -36,6 +36,12 @@ from opal_server.git_fetcher import (
 from opal_server.metrics_setup import configure_server_metrics
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
 from opal_server.redis_utils import RedisDB
+from opal_server.scopes.last_policy import (
+    ClonesOnDisk,
+    look_at_clones,
+    note_start_from_disk,
+    starts_from_disk,
+)
 from opal_server.scopes.orphans import OrphanCloneSweeper, orphan_sweep_interval
 from opal_server.scopes.purge import LeaderScopePurger
 from opal_server.scopes.readiness import required_clones, required_source_ids
@@ -615,8 +621,29 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             )
 
 
+async def _clones_to_start_from(scopes: ScopeRepository) -> ClonesOnDisk | None:
+    """What this server has on its disk to start from; None when it starts as a new one.
+
+    A new server, or one with no clone it can serve, has nothing to start from: it clones
+    everything before its workers start, whatever SCOPES_KEEP_LAST_POLICY says.
+    """
+    note_start_from_disk()
+    base_dir = Path(opal_server_config.BASE_DIR)
+    if not starts_from_disk() or not GitPolicyFetcher.base_dir(base_dir).is_dir():
+        return None
+    stored = [(scope, GitPolicyFetcher.source_id(scope.policy)) for scope in await scopes.all()]
+    on_disk = await run_sync(look_at_clones, base_dir, stored)
+    if not on_disk.usable:
+        return None
+    on_disk.log()
+    return on_disk
+
+
 async def _preload(scopes: ScopeRepository, service: ScopesService) -> float:
     """The pre-fork preload's work in its event loop: reseal, clean up, then sync every scope.
+
+    A restart that serves the clones on its disk (SCOPES_KEEP_LAST_POLICY) syncs no scope, and
+    makes only the clones it lacks: the leader's first pass, after the fork, syncs them all.
 
     Returns:
         How long the scopes' sync took, in seconds.
@@ -627,26 +654,35 @@ async def _preload(scopes: ScopeRepository, service: ScopesService) -> float:
     # the form the key settings ask for (their leader does not
     # rewrite them again).
     await reseal_at_start(scopes, refuse=True)
-    # Before the sync, while nothing else in this container uses
-    # the clones: delete the ones whose git op was still hung when
-    # its process ended, so the sync clones them fresh, as on a new
-    # pod (see SCOPES_GIT_RECLONE_HUNG_ON_START). With the setting
-    # off it only removes leftover hung-op markers, and needs no
-    # scope list. In the same event loop as the sync, which reads
-    # the scopes again: the Redis client binds its connections to
-    # the loop that first uses them, so it cannot be reused across
-    # asyncio.run calls.
-    stored = (
-        [(scope, GitPolicyFetcher.source_id(scope.policy)) for scope in await scopes.all()]
-        if reclone_hung_enabled()
-        else None
-    )
-    live_source_ids = None if stored is None else {source_id for _, source_id in stored}
-    # The clones readiness waits for are kept when they landed.
-    required = {
-        source_id for ids in required_source_ids(stored or ()).values() for source_id in ids
-    }
-    reclone_hung_scope_clones(Path(opal_server_config.BASE_DIR), live_source_ids, required)
+    on_disk = await _clones_to_start_from(scopes)
+    if on_disk is not None and reclone_hung_enabled():
+        logger.warning(
+            "Starting from the scope clones on the disk, as "
+            "OPAL_SCOPES_KEEP_LAST_POLICY={value} asks for: OPAL_SCOPES_GIT_RECLONE_HUNG_ON_START "
+            "is ignored, and a clone on which a git op hung is kept",
+            value=opal_server_config.SCOPES_KEEP_LAST_POLICY,
+        )
+    else:
+        # Before the sync, while nothing else in this container uses
+        # the clones: delete the ones whose git op was still hung when
+        # its process ended, so the sync clones them fresh, as on a new
+        # pod (see SCOPES_GIT_RECLONE_HUNG_ON_START). With the setting
+        # off it only removes leftover hung-op markers, and needs no
+        # scope list. In the same event loop as the sync, which reads
+        # the scopes again: the Redis client binds its connections to
+        # the loop that first uses them, so it cannot be reused across
+        # asyncio.run calls.
+        stored = (
+            [(scope, GitPolicyFetcher.source_id(scope.policy)) for scope in await scopes.all()]
+            if reclone_hung_enabled()
+            else None
+        )
+        live_source_ids = None if stored is None else {source_id for _, source_id in stored}
+        # The clones readiness waits for are kept when they landed.
+        required = {
+            source_id for ids in required_source_ids(stored or ()).values() for source_id in ids
+        }
+        reclone_hung_scope_clones(Path(opal_server_config.BASE_DIR), live_source_ids, required)
     # No git runs yet in this container: what git ops of earlier
     # processes left in the clones (locks, partial packs, clones
     # half made, SSH key files) goes, whichever fetcher made them.
@@ -661,7 +697,10 @@ async def _preload(scopes: ScopeRepository, service: ScopesService) -> float:
     # marks are inherited across fork, and the leader's first pass
     # repacks.
     sync_started = time.monotonic()
-    await service.sync_scopes(notify_on_changes=False, run_due_repacks=False)
+    if on_disk is None:
+        await service.sync_scopes(notify_on_changes=False, run_due_repacks=False)
+    else:
+        await service.clone_for_start(on_disk.to_clone_before_ready(), on_disk.stored)
     sync_seconds = time.monotonic() - sync_started
     # git command-line ops still being stopped finish on tasks of
     # this loop; the ones that do not by the end of the loop get

@@ -4602,11 +4602,17 @@ def _told_head(repo: Repository, scope_id: str) -> str | None:
 
 
 class ComparedBranch(NamedTuple):
-    """A branch of a clone, and the scopes on it whose clients were not told of its head."""
+    """A branch of a clone, and the scopes on it whose clients were not told of its head.
+
+    Not ``complete`` when it leaves out scopes that wait for the branch to be read from the remote
+    (GitPolicyFetcher.read_since_start): it is to be compared again after the next fetch, also
+    when that fetch does not move it.
+    """
 
     branch: str
     head: str
     behind: list[str]
+    complete: bool = True
 
 
 class BranchState(NamedTuple):
@@ -5025,6 +5031,12 @@ class GitPolicyFetcher(PolicyFetcher):
     # (source id, branch) -> its head, and the earlier heads that were checked
     # for a rewritten history against it (_report_rewritten_history).
     history_checked: ClassVar[dict[tuple[str, str], tuple[str, set[str]]]] = {}
+    # When this server started, if it may serve clones from its disk that were
+    # not fetched since (SCOPES_KEEP_LAST_POLICY; see read_since_start); else
+    # None. Set before any git runs (note_start_from_disk): in gunicorn's
+    # master where it preloads the scopes, and kept across the fork
+    # (reset_caches), else in each worker as it starts.
+    started_from_disk_at: ClassVar[dt.datetime | None] = None
 
     def __init__(
         self,
@@ -8068,7 +8080,9 @@ class GitPolicyFetcher(PolicyFetcher):
 
         Returns:
             The compared branches, those with the fewest scopes first. A branch the clone does not
-            have is left out, and so is every branch of a clone that is not there.
+            have is left out, and so is every branch of a clone that is not there. A scope without
+            a local branch is left out while the branch was not read since the start
+            (read_since_start), as its sync would tell it nothing.
         """
         source_id = clone.name
         compared = GitPolicyFetcher.compared_heads.get(source_id, {})
@@ -8085,18 +8099,51 @@ class GitPolicyFetcher(PolicyFetcher):
                     seen = only_moved and branch not in unless and compared.get(branch) == head
                     if head is None or seen:
                         continue
+                    ids = tuple(scope_ids)
+                    known = ids
+                    if not GitPolicyFetcher.read_since_start(clone, branch):
+                        known = tuple(
+                            s for s in ids if s in told or _told_head(repo, s) is not None
+                        )
                     behind = [
                         scope_id
-                        for scope_id in tuple(scope_ids)
+                        for scope_id in known
                         if owes(scope_id)
                         or (told.get(scope_id) or _told_head(repo, scope_id)) != head
                     ]
-                    found.append(ComparedBranch(branch, head, behind))
+                    found.append(
+                        ComparedBranch(branch, head, behind, complete=len(known) == len(ids))
+                    )
                 return found
             finally:
                 repo.free()
 
         return await run_sync(_compare)
+
+    @staticmethod
+    def read_since_start(clone: Path, branch: str) -> bool:
+        """Return whether a fetch or clone brought ``branch`` since this server started; blocking.
+
+        Always True unless the server may have started from the clones on its disk
+        (started_from_disk_at). The head such a clone holds can be older than what the clients
+        have from another server, so it is no news for a scope of which the clone does not say
+        what its clients were told.
+
+        Args:
+            clone: The clone's directory, named by its source id.
+            branch: The branch.
+        """
+        start = GitPolicyFetcher.started_from_disk_at
+        if start is None:
+            return True
+        whole = GitPolicyFetcher.repos_last_fetched.get(clone.name)
+        if whole is not None and whole > start:
+            return True
+        attempt = GitPolicyFetcher.branch_attempts.get(clone.name, {}).get(branch)
+        if attempt is not None and attempt[1] and attempt[0] > start:
+            return True
+        # What the preload or an earlier leader fetched, this process knows only from the marks.
+        return fetch_mark_after(clone, branch, start.timestamp()) is True
 
     async def _notify_on_changes(self, repo: Repository, *, remote_read: bool = True) -> None:
         """Tell the scope's callbacks of a new head of its branch in ``repo``.
@@ -8104,7 +8151,9 @@ class GitPolicyFetcher(PolicyFetcher):
         The scope's own branch (local_branch_name) says what its clients were
         told: it is made, or moved, only once on_update returned, and to the
         very commit on_update got. An on_update that raises leaves it, so the
-        scope's next sync tells the change again.
+        scope's next sync tells the change again. A scope without one is told
+        nothing, and gets none, before its branch was read from the remote
+        since the server started from its disk (read_since_start).
 
         Args:
             repo: The scope's clone.
@@ -8122,6 +8171,18 @@ class GitPolicyFetcher(PolicyFetcher):
 
         # Get the previous commit hash of the target branch
         local_branch = RepoInterface.get_local_branch(repo, self.local_branch_name)
+        if (
+            local_branch is None
+            and GitPolicyFetcher.started_from_disk_at is not None
+            and not await run_sync(self.read_since_start, self._repo_path, self._source.branch)
+        ):
+            logger.debug(
+                "Not telling scope {scope} of head {head}: its branch was not fetched since the "
+                "server started from its disk",
+                scope=self._scope_id,
+                head=new_revision,
+            )
+            return
         # None at the scope's first sync in this clone.
         old_revision = None if local_branch is None else str(local_branch.target)
 

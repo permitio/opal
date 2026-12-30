@@ -55,6 +55,7 @@ from opal_server.publisher import setup_broadcaster_keepalive_task
 from opal_server.pubsub import PubSub
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.last_policy import note_start_from_disk
 from opal_server.scopes.loader import load_scopes
 from opal_server.scopes.missing_scope import MissingScopeMode, missing_scope_mode
 from opal_server.scopes.purge import subscribe_worker_purge_handler
@@ -254,9 +255,7 @@ class OpalServer:
         check_scopes_settings()
         refuse_to_start_on_policy_repo_ssh(init_policy_watcher=self._init_policy_watcher)
         if opal_server_config.SCOPES:
-            # SSH key files of a worker that died (SIGKILL, an OOM kill) before
-            # it could remove them; the pre-fork preload sweeps them too.
-            remove_dead_key_dirs()
+            self._prepare_for_git()
         metrics.increment("startup")
 
         self.data_sources_config: ServerDataSourceConfig = (
@@ -359,6 +358,16 @@ class OpalServer:
 
         # init fastapi app
         self.app: FastAPI = self._init_fast_api_app()
+
+    @staticmethod
+    def _prepare_for_git() -> None:
+        """Do what comes before any git of a scopes worker."""
+        # SSH key files of a worker that died (SIGKILL, an OOM kill) before
+        # it could remove them; the pre-fork preload sweeps them too.
+        remove_dead_key_dirs()
+        # Changes nothing where the pre-fork preload noted it. Not left to the
+        # watcher's start: that listens for requests to sync a scope first.
+        note_start_from_disk()
 
     @staticmethod
     def _signer_from_settings() -> JWTSigner:

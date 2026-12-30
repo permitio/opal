@@ -810,7 +810,9 @@ class OpalServerConfig(Confi):
         "of a repository in SCOPES_READY_REQUIRED_REPOS that had landed is "
         "kept, with a WARNING, and increments "
         "opal_server.scopes.hung_clone_kept: deleting it would keep the "
-        "server from Ready until the clone lands again.",
+        "server from Ready until the clone lands again. With "
+        "SCOPES_KEEP_LAST_POLICY at disk, a start that finds a clone it can "
+        "serve deletes none, and logs a WARNING that says so.",
     )
     SCOPES_GIT_MAX_ZOMBIES = confi.int(
         "SCOPES_GIT_MAX_ZOMBIES",
@@ -2093,6 +2095,35 @@ class OpalServerConfig(Confi):
         "not start when an entry is blank, or starts with [ or ends with ]. A "
         "URL can carry a credential, so the value is never logged.",
         sensitive=True,
+    )
+    SCOPES_KEEP_LAST_POLICY = confi.choice(
+        "SCOPES_KEEP_LAST_POLICY",
+        ("off", "disk", "redis"),
+        "off",
+        description="In scopes mode, what a server that restarts serves while its git "
+        "hosts cannot be reached. off: a restart fetches every scope clone before the "
+        "workers start, and waits up to the timeout for each one whose host does not "
+        "answer. disk: a server that restarts with at least one usable clone of a "
+        "stored scope in BASE_DIR does not fetch before its workers start. It serves "
+        "what the clones hold, which can be older than the repository, and logs how "
+        "long ago the oldest was fetched. Only what is missing or damaged is cloned "
+        "first: every such clone, or, with SCOPES_READY_REQUIRED_REPOS set, only "
+        "those of the repositories it lists. The scopes leader then fetches and "
+        "clones the rest in its first sync pass and tells the clients what changed, "
+        "and tries again until it works what a host that does not answer kept it "
+        "from. A scope that this disk has no record of telling a commit is told none "
+        "until its branch was fetched after the start. Such a start deletes no clone "
+        "for SCOPES_GIT_RECLONE_HUNG_ON_START, and logs a WARNING when that is on. "
+        "This needs a BASE_DIR that outlives the restart. A server with no usable "
+        "clone (a new one, or one replaced with an empty disk) clones everything "
+        "before its workers start, as with off, so it has no policy to serve while "
+        "the git host is down. The workers of opal-server run, which has no pre-fork "
+        "scope preload, never wait for a fetch or clone, whatever this says. redis: "
+        "disk, and a copy of each policy in Redis. This release does not have it yet, "
+        "so a server in scopes mode does not start with it. Each is taken in any "
+        "case, and an empty value gives the default. Any other value stops the server "
+        "at startup, in scopes mode or not, with an error that names the setting, the "
+        "value and the three choices.",
     )
 
     REDIS_URL = confi.str(

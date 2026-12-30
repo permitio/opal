@@ -70,6 +70,7 @@ if TYPE_CHECKING:
         Generator,
         Iterable,
         Mapping,
+        Sequence,
     )
     from contextlib import AbstractAsyncContextManager
 
@@ -1276,12 +1277,13 @@ class ScopesService:
             branches = sum(more > 0 for more in found)
             logger.info(line, count=count, branches=branches, url=redact_url(url))
             metrics.increment("opal_server.scopes.siblings_told", value=count)
-        for branch, head, scope_ids in compared:
+        for branch, head, scope_ids, complete in compared:
             for lot in itertools.batched(scope_ids, _OWED_AT_ONCE, strict=False):
                 for scope_id in lot:
                     self.owed.owe(scope_id, source_id, rank=self.branches.rank(scope_id))
                 await asyncio.sleep(0)
-            compared_heads[branch] = head
+            if complete:
+                compared_heads[branch] = head
 
     def _owes_every_directory(self, scope_id: str) -> bool:
         """Whether a scope's clients are owed a repoint's notice of every directory (_told)."""
@@ -1887,6 +1889,37 @@ class ScopesService:
             # fetching sync in phase 1 it held up every phase-2 scope.
             if run_due_repacks:
                 await GitPolicyFetcher.run_due_repacks(live_source_ids)
+
+    async def clone_for_start(
+        self, to_clone: Sequence[Scope], stored: Sequence[tuple[Scope, str]]
+    ) -> None:
+        """Make the clones a server that starts from its disk waits for, and tell nobody.
+
+        Stands in for the pre-fork preload's sync pass then. It looks at no other scope: the
+        leader's first pass does.
+
+        Args:
+            to_clone: One scope for each clone to make.
+            stored: Every stored scope, each with its source id.
+        """
+        warn_unmatched_required_repos([scope for scope, _ in stored])
+        required_clones.note_stored_sources(stored)
+        tracked_branches: dict[str, set[str]] = defaultdict(set)
+        for scope, source_id in stored:
+            tracked_branches[source_id].add(scope.policy.branch)
+        hosts = {host for scope in to_clone for host in _scope_hosts(scope)}
+        slots = HostReserveSemaphore(
+            opal_server_config.SCOPES_GIT_MAX_WORKERS, several_hosts=len(hosts) > 1
+        )
+        with GitPolicyFetcher.sync_pass(tracked_branches):
+            await self._sync_scopes_concurrently(
+                [[scope] for scope in to_clone],
+                slots,
+                hosts_of=_scope_hosts,
+                force_fetch=True,
+                notify_on_changes=False,
+                honor_backoff=True,
+            )
 
     @contextmanager
     def _full_pass(self, *, every_scope: bool) -> Generator[None]:

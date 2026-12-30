@@ -21,8 +21,9 @@ preload goes on as before.
 
 ``opal-server run`` refuses before it starts an engine on the scope settings
 a worker refuses (its git settings, ``OPAL_SCOPES_GIT_ALLOWED_HOSTS``,
-``OPAL_SCOPES_READY_REQUIRED_REPOS``, the missing-scope settings and the scope
-record keys), as the preload does. It prints the check's message on stderr and exits 1. What the
+``OPAL_SCOPES_READY_REQUIRED_REPOS``, the missing-scope settings,
+``OPAL_SCOPES_KEEP_LAST_POLICY`` and the scope record keys), as the preload does. It
+prints the check's message on stderr and exits 1. What the
 checks log goes out with OPAL's log settings, each line once per process:
 with one uvicorn worker, the worker checks again in the command's process.
 Without ``OPAL_SCOPES`` it runs none of them. The app started with
@@ -62,6 +63,7 @@ from opal_server import cli, git_cli, git_fetcher, startup_checks
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.git_cli import validate_git_cli_settings
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.scopes.last_policy import validate_keep_last_policy_settings
 from opal_server.scopes.missing_scope import validate_missing_scope_settings
 from opal_server.scopes.readiness import validate_required_repos
 from opal_server.scopes.record_encryption import validate_record_key_settings
@@ -471,6 +473,12 @@ _REFUSED_SCOPE_SETTINGS = [
         "SCOPES_MISSING_SCOPE_WEBHOOK_URL",
         _REFUSED_WEBHOOK_URL,
         id="missing scope",
+    ),
+    pytest.param(
+        validate_keep_last_policy_settings,
+        "SCOPES_KEEP_LAST_POLICY",
+        "redis",
+        id="keep last policy",
     ),
     pytest.param(
         validate_record_key_settings,
