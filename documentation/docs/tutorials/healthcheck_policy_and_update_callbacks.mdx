@@ -80,6 +80,7 @@ The healthcheck policy defines two main OPA rules:
   - **and** all the initial data sources (defined by `OPAL_DATA_CONFIG_SOURCES`) were synced correctly as well.
     - **or** a following data-update was processed successfully (this part of the behavior is subject to change in upcoming versions)
   - **or**, in offline mode, the backup was loaded
+  - what `OPAL_POLICY_UPDATER_ENABLED=false` or `OPAL_DATA_UPDATER_ENABLED=false` turns off is not waited for
   - after the inline OPA restarts, which leaves it empty, all of this counts from that restart on
 - `healthy`, checks that:
   - policy and data were each synced correctly at least once, also when that was before the inline OPA restarted (a loaded backup does not count)

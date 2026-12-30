@@ -121,7 +121,7 @@ class AbstractPolicyStore:
         raise NotImplementedError
 
     async def is_policy_ready(self) -> bool:
-        """Whether a policy update has been saved, whatever the data's state.
+        """Whether a policy update has been saved, or none is waited for, whatever the data's state.
 
         With OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES on, /ready asks the
         store this and the data updater about the data. By default it is

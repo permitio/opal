@@ -14,7 +14,8 @@ not for those of the load before. Once ready, the client stays ready
 through the reloads of a reconnect. An empty configuration is ready with
 the policy, with OPA and with Cedar, and Cedar waits for every entry as
 OPA does. A loaded backup answers 200, and without a data updater /ready
-answers as it does with the setting off. An inline engine that restarts is
+answers as it does with the setting off. With policy updates off, no policy
+comes, and /ready waits for the data only. An inline engine that restarts is
 empty: with either value, /ready then waits for the policy and the data
 again, and /healthy, which a liveness probe asks, answers as before.
 """
@@ -669,6 +670,77 @@ async def test_after_an_engine_restart_ready_waits_for_policy_and_data_again(
     await client.updater.get_base_policy_data()
     await client.update_done()
     assert (await client.ready(), await client.healthy()) == (200, 200)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waits_for_all", [False, True], ids=["off", "on"])
+@pytest.mark.parametrize(
+    ("make_store", "make_sources"),
+    [(OpaClient, DataSources), (CedarClient, CedarDataSources)],
+    ids=["opa", "cedar"],
+)
+async def test_with_policy_updates_off_ready_waits_for_the_data_only(
+    make_client: Callable[..., Client],
+    monkeypatch: pytest.MonkeyPatch,
+    engine: EngineStandIn,
+    make_store: Callable[..., BasePolicyStoreClient],
+    make_sources: Callable[[], DataSources],
+    *,
+    waits_for_all: bool,
+) -> None:
+    """No policy is ever saved here: a /ready that waited for one would answer 503 for good."""
+    _waits_for_all(monkeypatch, value=waits_for_all)
+    sources = make_sources()
+    release_b = sources.hold(B)
+    client = make_client(
+        sources,
+        [_entry(A, dst_path=""), _entry(B, dst_path="")],
+        make_store(engine.url(), policy_updater_enabled=False),
+    )
+    assert await client.ready() == 503
+
+    await client.updater.get_base_policy_data()
+    # The update saves its entries in turn: A is saved once B is asked for.
+    await sources.asked[B].wait()
+    assert await client.ready() == (503 if waits_for_all else 200)
+
+    release_b.set()
+    await client.update_done()
+    assert (await client.ready(), await client.healthy()) == (200, 200)
+
+    client.opal_client._on_engine_restart()
+    assert await client.ready() == 503
+
+    await client.updater.get_base_policy_data()
+    await client.update_done()
+    assert await client.ready() == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waits_for_all", [False, True], ids=["off", "on"])
+@pytest.mark.parametrize("make_store", [OpaClient, CedarClient], ids=["opa", "cedar"])
+async def test_with_both_updaters_off_ready_waits_for_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    make_store: Callable[..., BasePolicyStoreClient],
+    *,
+    waits_for_all: bool,
+) -> None:
+    _waits_for_all(monkeypatch, value=waits_for_all)
+    monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", None)
+    monkeypatch.setattr(opal_client_config, "DATA_UPDATER_ENABLED", False)
+    monkeypatch.setattr(opal_client_config, "POLICY_UPDATER_ENABLED", False)
+    opal_client = OpalClient(
+        policy_store=make_store(
+            "http://127.0.0.1:1", data_updater_enabled=False, policy_updater_enabled=False
+        ),
+        inline_opa_enabled=False,
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=opal_client.app),
+        base_url="http://opal-client",
+    ) as api:
+        assert (await api.get("/ready")).status_code == 200
 
 
 @pytest.mark.asyncio

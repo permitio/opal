@@ -398,8 +398,11 @@ class OpaTransactionLogState:
 
     @property
     def policy_ready(self) -> bool:
-        """Whether the engine got a policy since it started, by a transaction or a backup."""
-        return self._engine_has_policy
+        """Whether the engine got a policy since it started, or policy updates are off.
+
+        It gets one by a transaction or a backup.
+        """
+        return self._policy_updater_disabled or self._engine_has_policy
 
     @property
     def has_data_files(self) -> bool:
@@ -428,7 +431,7 @@ class OpaTransactionLogState:
 
     @property
     def ready(self) -> bool:
-        """Whether the engine got a policy, and data unless data updates are off."""
+        """Whether the engine got a policy and data, each unless its updates are off."""
         is_ready: bool = self.policy_ready and (
             self._data_updater_disabled or self._engine_has_data
         )

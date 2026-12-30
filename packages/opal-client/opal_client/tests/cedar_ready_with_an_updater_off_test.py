@@ -1,10 +1,10 @@
 """/ready and /healthy of a Cedar policy store with an updater turned off.
 
-As with OPA, a Cedar store is ready once a policy transaction succeeded and,
-unless OPAL_DATA_UPDATER_ENABLED is off, a data transaction too; it is
-healthy when the latest transaction of each updater that is on succeeded
-(and cedar-agent answers). With the data updater off no data transaction
-ever comes, so it must not be waited for.
+As with OPA, a Cedar store is ready once a transaction of each updater that
+is on succeeded; it is healthy when the latest one of each succeeded (and
+cedar-agent answers). With OPAL_DATA_UPDATER_ENABLED off no data transaction
+ever comes, and with OPAL_POLICY_UPDATER_ENABLED off no policy transaction, so
+neither must be waited for then.
 """
 
 import pytest
@@ -43,11 +43,15 @@ async def test_with_the_data_updater_off_a_policy_transaction_makes_it_ready() -
 
 
 @pytest.mark.asyncio
-async def test_with_the_policy_updater_off_a_data_transaction_makes_it_healthy() -> None:
+async def test_with_the_policy_updater_off_a_data_transaction_makes_it_ready() -> None:
     store = _cedar(data_updater_enabled=True, policy_updater_enabled=False)
+    assert await store.is_policy_ready()
+    assert not await store.is_ready()
+    assert not await store.is_healthy()
 
     await store.log_transaction(_transaction(TransactionType.data))
 
+    assert await store.is_ready()
     assert await store.is_healthy()
 
 
