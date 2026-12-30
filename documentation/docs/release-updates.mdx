@@ -189,7 +189,8 @@ A client's first policy:
 - **`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0` still answers a new client at once, and now
   fetches in the background.** A client that holds a newer commit than the server waits up to 10
   seconds and then gets a 503. Before, it was sent the older policy.
-- A policy request whose scope can't be read from Redis is a 503 with `Retry-After: 5`. It was a 500.
+- A policy request whose scope, or the scope `default` in its place, can't be read from Redis is
+  a 503 with `Retry-After: 5`. It was a 500.
 
 Fetches and git:
 
@@ -198,6 +199,9 @@ Fetches and git:
   source's failure backoff sets the pace. A refused key, or a repository that is gone, is not tried
   again by itself. A fetch that worked without bringing the commit of `hinted_hash` is repeated every
   30 seconds for up to 10 minutes.
+- **Refreshes with a `hinted_hash` share one fetch after a failed one**, as other refreshes do. While
+  the git host was down, each of them fetched for itself, one after the other, and each failure made
+  the source's failure backoff longer.
 - **A server that missed a refresh catches up.** A server whose fetch brings new commits tells the
   other servers, and one that lacks them fetches.
 - **Repositories with `poll_updates` are polled while a long sync pass runs**, and each poll reads
