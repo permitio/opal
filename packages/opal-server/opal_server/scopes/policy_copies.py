@@ -627,7 +627,8 @@ class PolicyCopies:
     async def _work(self) -> float:
         """Act on the new lists, or look after one copy; the seconds to do nothing then.
 
-        What fails because of Redis is dropped: the next check of each repository starts it again.
+        What fails because of Redis is dropped, but for the end of the copies: the next check of
+        each repository starts it again.
         """
         try:
             if self._lists:
@@ -640,13 +641,26 @@ class PolicyCopies:
                 pause = await self._look_after(copy)
                 await self._take_off_wanted(copy)
         except Exception as e:  # noqa: BLE001  # the store's: logged, and tried again
-            self._due.clear()
             self._log_store_failure(e)
+            await self._keep_due()
             return 0.0
         if self._store_fails and not self._not_stored:
             self._store_fails = False
             logger.info("Looking after the copies of lost branches' policies in Redis again")
         return pause
+
+    async def _keep_due(self) -> None:
+        """Have the copies that are due end later, and do nothing else about them.
+
+        A Redis that is full does that, although it stores nothing. The index then says an earlier
+        end than they have, until it is written again.
+        """
+        due, self._due = self._due, {}
+        try:
+            for name in (_INDEX_KEY, *(_COPY_PREFIX + key for key in due)):
+                await self._db.expire(name, _KEPT_SECONDS)
+        except Exception as e:  # noqa: BLE001  # the store's: logged, and tried again
+            self._log_store_failure(e)
 
     def _log_store_failure(self, error: Exception) -> None:
         if not self._store_fails:
@@ -686,11 +700,6 @@ class PolicyCopies:
             )
             await self._remove_back(held, back)
             await self._wanted.take_off(back & self._asked.keys())
-        missing = _branch_ids((seen.source_id, seen.missing) for seen in lists)
-        await self._storing(
-            {seen.source_id: seen.source_id for seen in lists if seen.missing},
-            self._wanted.ask_for(missing - _copied(held)),
-        )
         for seen in lists:
             source_id = seen.source_id
             self._due = {k: c for k, c in self._due.items() if c.source_id != source_id}
@@ -707,6 +716,12 @@ class PolicyCopies:
             }
             self._unmade = _still_due(self._unmade, source_id, self._due)
             self._not_stored = _still_due(self._not_stored, source_id, self._due)
+        # Last: what is due is known by then, also when a full Redis refuses this.
+        missing = _branch_ids((seen.source_id, seen.missing) for seen in lists)
+        await self._storing(
+            {seen.source_id: seen.source_id for seen in lists if seen.missing},
+            self._wanted.ask_for(missing - _copied(held)),
+        )
 
     async def _take_out(self, gone: Mapping[str, _Held]) -> None:
         """Take the copies out of the index that Redis no longer has. They take no room."""

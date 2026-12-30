@@ -510,6 +510,37 @@ async def test_a_full_redis_serves_and_removes_the_copies_it_has(fleet: Fleet) -
     assert len(_warnings(logs)) == 2
 
 
+@pytest.mark.parametrize("has_the_branches", [True, False])
+@pytest.mark.asyncio
+async def test_a_full_redis_keeps_every_copy_it_has_for_a_week_more(
+    fleet: Fleet, *, has_the_branches: bool
+) -> None:
+    """It stores nothing, but it lets a key end later, and each check found the branches gone.
+
+    Mutation: with all that is due dropped at the first command that Redis refuses, the one copy
+    that comes first is kept, or none when it refuses to have another branch asked for.
+    """
+    server = await fleet.server("old")
+    lost = fleet.deletes("dev", "feature/x")
+    await server.hears(lost=lost)
+    if not has_the_branches:
+        fleet.puts("s3", "never there")
+        server = await fleet.server("new")
+    fleet.redis.is_full = True
+
+    fleet.clock.now += DAY
+    if has_the_branches:
+        await server.hears(lost=lost)
+    else:
+        await server.hears(missing={*lost, "never there"})
+
+    assert {fleet.redis.ends[policy_copies._COPY_PREFIX + key] for key in fleet.copies()} == {
+        fleet.clock.now + KEPT
+    }
+    assert len(fleet.copies()) == 2
+    assert fleet.redis.ends[policy_copies._INDEX_KEY] == fleet.clock.now + KEPT
+
+
 @pytest.mark.asyncio
 async def test_a_copy_that_the_index_lost_is_kept_and_not_made_again(
     fleet: Fleet, builds: _Builds
