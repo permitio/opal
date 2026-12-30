@@ -222,12 +222,16 @@ Fetches and git:
 - **A refresh whose fetch failed is tried again.** When the git host doesn't answer, the leader
   fetches again after 5, 10, 20 and 40 seconds and then every minute, for 24 hours; then the
   source's failure backoff sets the pace. A refused key, or a repository that is gone, is not tried
-  again by itself. A fetch that worked without bringing the commit of `hinted_hash` is repeated every
-  30 seconds for up to 10 minutes.
+  again by itself. A scope that was moved to another branch meanwhile is told once a fetch of its
+  repository works again. A fetch that worked without bringing the commit of `hinted_hash` is
+  repeated every 30 seconds for up to 10 minutes.
 - **A refresh is no longer lost when the server can't read the scope from Redis.** The leader logged
   the error, and the scope's clients kept the older policy until the next refresh. Now it fetches the
   scope's branch once Redis answers, and tells the clients. After a `PUT` that moved the scope or
   changed its filters, it tells them to fetch the whole policy.
+- **`DELETE /scopes/<scope_id>` and `POST /scopes/<scope_id>/refresh` answer 503 with
+  `Retry-After: 5` while Redis or the broadcaster doesn't answer.** It was a 500. Send the request
+  again: a delete that was done already is a 204.
 - **Refreshes with a `hinted_hash` share one fetch after a failed one**, as other refreshes do. While
   the git host was down, each of them fetched for itself, one after the other, and each failure made
   the source's failure backoff longer.
