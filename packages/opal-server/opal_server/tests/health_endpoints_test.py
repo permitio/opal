@@ -50,6 +50,7 @@ from opal_server.health import (
 )
 from opal_server.scopes import loader as loader_module
 from opal_server.scopes.readiness import required_clones
+from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.server import OpalServer
 from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import TimeWith
@@ -1095,7 +1096,7 @@ class _Watcher:
 
 
 class _Redis:
-    """The scope store: refuses or hangs until ``back`` is set."""
+    """The scope store, with no scope in it: refuses or hangs until ``back`` is set."""
 
     def __init__(self, how: str) -> None:
         self._how = how
@@ -1103,14 +1104,21 @@ class _Redis:
         self.attempts = 0
         self.stored: list[Scope] = []
 
+    async def get(self, scope_id: str) -> Never:
+        await self._answer()
+        raise ScopeNotFoundError(scope_id)
+
     async def put(self, scope: Scope) -> None:
+        await self._answer()
+        self.stored.append(scope)
+
+    async def _answer(self) -> None:
         self.attempts += 1
         if not self.back.is_set():
             if self._how == "refuses":
                 msg = "Error 111 connecting to localhost:6379."
                 raise RedisConnectionError(msg)
             await self.back.wait()
-        self.stored.append(scope)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1197,6 +1205,9 @@ async def test_the_heartbeat_ends_when_the_leader_leaves_the_lock(
     leader: _Leader, tmp_path: Path, clock: _Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class _Broken:
+        async def get(self, scope_id: str) -> Never:
+            raise ScopeNotFoundError(scope_id)
+
         async def put(self, _scope: Scope) -> Never:
             # After the first beat. A try the store's time limit cuts short
             # is made again.
