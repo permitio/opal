@@ -532,8 +532,8 @@ async def test_refresh_all_requests_during_a_pass_share_one_follow_up_pass() -> 
     """Refresh-all requests made during a pass share the one pass that follows it.
 
     Two POST /scopes/refresh during a pass give two passes in all, not
-    three: one leader runs one pass at a time, and a refresh-all made while a
-    pass runs waits for the one that starts after it.
+    three: one leader runs one pass of every scope at a time, and a refresh-all
+    made while one runs waits for the one that starts after it.
 
     Mutation: requesting a pass of its own per trigger must fail here.
     """
@@ -716,8 +716,8 @@ async def _settled(t: ScopesPolicyWatcherTask) -> None:
     queue = t._passes
     await _until(
         lambda: (
-            queue._queued is None
-            and (queue._drain_task is None or queue._drain_task.done())
+            not queue._queued
+            and all(draining.done() for draining in queue._drain_tasks.values())
             and all(trigger.done() for trigger in t._webhook_tasks)
         )
     )

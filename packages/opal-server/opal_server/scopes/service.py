@@ -80,9 +80,12 @@ if TYPE_CHECKING:
 # slot: they take its lock_source one at a time, and the next ones read their
 # records from the store meanwhile instead of after it. 8 keeps about as many
 # of them queued at the lock as before, so request syncs on it don't starve
-# the pass. Not a setting: a leader runs one sync pass at a time, so the
-# scopes in flight, and the Redis connections their reads take, stay at most
+# the pass. Not a setting: a leader runs at most a poll, a pass of every scope
+# and a run of what is owed (tell_owed_scopes) side by side, so the scopes in
+# flight, and the Redis connections their reads take, stay at about three times
 # this many times SCOPES_GIT_MAX_WORKERS, the setting that bounds them.
+# While a pass of every scope runs, also the most scopes a branch may have for a
+# fetch to have them told next to it (_owe_scopes_behind).
 _SCOPES_IN_FLIGHT_PER_CLONE = 8
 
 # How many scopes a comparison puts on the owed list before the event loop gets
@@ -1179,12 +1182,19 @@ class ScopesService:
         """Put the scopes on the owed list whose clients were not told their branch's head.
 
         They are due at once, those on the branches with the fewest scopes first. While a pass of
-        every scope runs this does nothing: the pass is telling them, and looks at every clone at
-        its end.
+        every scope runs, a branch with more scopes than are synced of a clone at once is left to
+        it: the pass is telling them, and looks at every branch at its end. The few scopes of a
+        smaller branch don't wait for that.
         """
         tracked = self.branches.on(source_id, asked)
+        if self._full_passes:
+            tracked = {
+                branch: scope_ids
+                for branch, scope_ids in tracked.items()
+                if len(scope_ids) <= _SCOPES_IN_FLIGHT_PER_CLONE
+            }
         clone = confined_clone_path(self._base_dir, source_id)
-        if self._full_passes or not tracked or clone is None:
+        if not tracked or clone is None:
             return
         try:
             compared = await GitPolicyFetcher.scopes_behind(

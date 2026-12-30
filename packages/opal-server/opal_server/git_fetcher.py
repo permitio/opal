@@ -3894,13 +3894,14 @@ _repack_failed_at: dict[str, float] = {}
 _repack_git_missing = False
 
 # Sync passes running in this process right now (phases 1 and 2; a pass leaves
-# the count before it repacks). The leader runs one at a time (the watcher's
-# pass queue). A repack does not start while one runs: the pass's syncs of a
-# clone being repacked would wait for the repack under that clone's
-# lock_source, and phase 2 starts only once phase 1 has synced every clone, so
-# a repack during phase 1 would hold up the whole pass, every other clone's
-# scopes included, until it ended. The mark stays, and the pass repacks it at
-# its end. Mutated only on the event loop; a forked child starts from 0.
+# the count before it repacks). The leader runs up to two at once, a poll and
+# one of every scope (the watcher's pass queue). A repack does not start while
+# one runs: the pass's syncs of a clone being repacked would wait for the
+# repack under that clone's lock_source, and phase 2 starts only once phase 1
+# has synced every clone, so a repack during phase 1 would hold up the whole
+# pass, every other clone's scopes included, until it ended. The mark stays,
+# and the pass repacks it at its end: of two, the last one to end. Mutated only
+# on the event loop; a forked child starts from 0.
 _sync_passes_in_flight = 0
 
 

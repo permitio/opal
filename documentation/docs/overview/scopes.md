@@ -1238,7 +1238,9 @@ them moves the branch, the clients of all of them are told, those of the scope
 that asked first. A commit on a branch that several scopes use therefore
 reaches all their clients with the next fetch of that branch, whichever scope
 it was for. A scope with a branch of its own doesn't wait for the scopes of a
-branch that many share.
+branch that many share. Nor do the scopes with `poll_updates`: their periodic
+pass runs beside a sync pass of every scope. While such a pass runs, it is the
+one that tells the scopes of a branch that more than 8 of them use.
 
 Each server has clones of its own, and fetches for itself. When a fetch for a
 refresh or a policy request brings new commits, the server announces them to

@@ -3746,6 +3746,53 @@ async def test_a_pass_counts_as_in_flight_only_until_its_own_repacks(
     assert seen == [("phase", 1), ("phase", 1), ("repacks", 0)]
 
 
+@pytest.mark.asyncio
+async def test_of_two_passes_side_by_side_the_last_one_to_end_repacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A poll that ends beside a pass of every scope leaves the repack to it, with the mark.
+
+    Started at the poll's end, the repack would hold the clone's lock, and the running pass's
+    syncs of that clone would wait for it in their slots.
+    """
+    spy = _RepackSpy()
+    monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
+    polled = _ScopeRepo(tmp_path, "polled")
+    polled.fetcher._source.poll_updates = True
+    other = _ScopeRepo(tmp_path, "other")
+    await polled.fetched(_LIMIT - 1)
+    await other.sync()
+    other.push()
+    held, go_on = asyncio.Event(), asyncio.Event()
+
+    class _HoldsOther(_FakePubSub):
+        @override
+        async def publish(self, topics: Iterable[str], data: object = None) -> None:
+            await super().publish(topics, data)
+            if self.published[-1][0][0].startswith("other:"):
+                held.set()
+                await go_on.wait()
+
+    svc = _service(
+        tmp_path, _scope_on(polled, "polled"), _scope_on(other, "other"), pubsub=_HoldsOther()
+    )
+    full = asyncio.ensure_future(svc.sync_scopes())
+    try:
+        await asyncio.wait_for(held.wait(), 30)
+        polled.push()
+        await asyncio.wait_for(svc.sync_scopes(only_poll_updates=True), 30)
+
+        assert spy.calls == [], "a repack started beside the running pass"
+        assert set(git_fetcher._repacks_due) == {polled.source_id}
+        assert not full.done()
+    finally:
+        go_on.set()
+    await asyncio.wait_for(full, 30)
+
+    assert spy.calls == [str(polled.clone_path)]
+    assert git_fetcher._repacks_due == {}
+
+
 def test_keep_due_never_revives_the_mark_of_a_purged_source() -> None:
     """A purge unmaps the clone's lock and drops the mark.
 

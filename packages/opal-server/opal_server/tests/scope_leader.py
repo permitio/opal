@@ -83,6 +83,13 @@ class GitHost:
         monkeypatch.setattr(GitPolicyFetcher, "_fetch", _fetch)
 
 
+def polled(scope: Scope) -> Scope:
+    """The same scope with ``poll_updates`` on."""
+    return scope.model_copy(
+        update={"policy": scope.policy.model_copy(update={"poll_updates": True})}
+    )
+
+
 @contextlib.asynccontextmanager
 async def _running(work: Coroutine[Any, Any, None]) -> AsyncGenerator[None]:
     task = asyncio.create_task(work)
@@ -123,6 +130,10 @@ class Leader:
             opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
             {"scope_id": scope_id, "force_fetch": True, **options},
         )
+
+    async def runs_pass(self, *, only_poll_updates: bool = False) -> None:
+        """One sync pass through the leader's queue: a poll, or one of every scope."""
+        await self.task._passes.request(only_poll_updates=only_poll_updates, honor_backoff=True)
 
     async def hears(self, message: dict[str, Any]) -> None:
         """A message another server published on the topic that asks leaders for a sync."""

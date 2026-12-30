@@ -21,7 +21,7 @@ from opal_server.git_fetcher import ComparedBranch, GitPolicyFetcher
 from opal_server.scopes.owed import RETRY_PACE
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.scope_fakes import git_scope
-from opal_server.tests.scope_leader import Leader
+from opal_server.tests.scope_leader import Leader, polled
 from opal_server.tests.scope_policy_clone_wait_test import until
 
 TELLING = "Telling "
@@ -63,12 +63,6 @@ def compared(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(GitPolicyFetcher, "scopes_behind", staticmethod(_compare))
     return branches
-
-
-def _polled(scope: Scope) -> Scope:
-    return scope.model_copy(
-        update={"policy": scope.policy.model_copy(update={"poll_updates": True})}
-    )
 
 
 async def _started(leader: Leader) -> None:
@@ -145,7 +139,7 @@ async def test_a_poll_pass_tells_the_scopes_on_the_branch_that_are_not_polled(
     leader = Leader(
         tmp_path / "base",
         [
-            _polled(git_scope("polled", git_origin.url, "master")),
+            polled(git_scope("polled", git_origin.url, "master")),
             git_scope("not-polled", git_origin.url, "master"),
         ],
     )

@@ -102,9 +102,8 @@ def _log_scope_git_settings() -> None:
 
 @dataclass
 class _QueuedPass:
-    """The pass that starts once the running one ends, and its requests."""
+    """The pass that starts once the running one of its kind ends, and its requests."""
 
-    only_poll_updates: bool
     honor_backoff: bool
     done: asyncio.Future[None]
     requests: int = 0
@@ -124,22 +123,25 @@ class _RunPass(Protocol):
 
 
 class _SyncPassQueue:
-    """Runs the leader's scope sync passes one at a time.
+    """Runs the leader's scope sync passes: polls in one line, passes of every scope in another.
 
-    At most one pass runs and one is queued. A request made while a pass
-    is queued joins it, so every request is served by a pass that
-    started after it was made, and a burst of requests during a pass
-    costs one more pass. The queued pass polls only when every request
-    it serves asked for poll-only, and honours the source backoff only
-    when every one does: a refresh of every scope that joins a periodic
-    request still gets a full pass without the backoff. A pass ends with
-    its repacks, so the next one starts only once they are done.
+    A pass of every scope can take long: it ends once the clients of every
+    scope were told. A poll that waited for it would leave the polled
+    repositories without a fetch until then, so the two run side by side.
+
+    Of each kind at most one pass runs and one is queued. A request made
+    while a pass of its kind is queued joins it, so every request is served
+    by a pass that started after it was made, and a burst of requests during
+    a pass costs one more pass. The queued pass honours the source backoff
+    only when every request it serves does. A pass ends with its repacks, so
+    the next one of its kind starts only once they are done.
     """
 
     def __init__(self, run_pass: _RunPass) -> None:
         self._run_pass = run_pass
-        self._queued: _QueuedPass | None = None
-        self._drain_task: asyncio.Task[None] | None = None
+        # Both by kind: whether the pass only polls.
+        self._queued: dict[bool, _QueuedPass] = {}
+        self._drain_tasks: dict[bool, asyncio.Task[None]] = {}
         self._stopped = False
 
     async def request(self, *, only_poll_updates: bool, honor_backoff: bool) -> None:
@@ -167,54 +169,56 @@ class _SyncPassQueue:
         """
         if self._stopped:
             return None
-        queued = self._queued
+        queued = self._queued.get(only_poll_updates)
         if queued is None:
             queued = _QueuedPass(
-                only_poll_updates=only_poll_updates,
                 honor_backoff=honor_backoff,
                 done=asyncio.get_running_loop().create_future(),
             )
-            self._queued = queued
+            self._queued[only_poll_updates] = queued
         else:
-            queued.only_poll_updates = queued.only_poll_updates and only_poll_updates
             queued.honor_backoff = queued.honor_backoff and honor_backoff
         queued.requests += 1
-        if self._drain_task is None or self._drain_task.done():
-            self._drain_task = asyncio.create_task(self._drain())
+        draining = self._drain_tasks.get(only_poll_updates)
+        if draining is None or draining.done():
+            self._drain_tasks[only_poll_updates] = asyncio.create_task(
+                self._drain(only_poll_updates=only_poll_updates)
+            )
         return queued.done
 
     async def stop(self) -> None:
-        """Cancel the running pass and the queued one; idempotent.
+        """Cancel the running passes and the queued ones; idempotent.
 
         Their waiters get CancelledError, and later requests return at
         once.
         """
         self._stopped = True
-        task, self._drain_task = self._drain_task, None
-        if task is not None:
+        tasks = list(self._drain_tasks.values())
+        self._drain_tasks.clear()
+        for task in tasks:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        self._cancel_queued()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for only_poll_updates in list(self._queued):
+            self._cancel_queued(only_poll_updates=only_poll_updates)
 
-    def _cancel_queued(self) -> None:
-        queued, self._queued = self._queued, None
+    def _cancel_queued(self, *, only_poll_updates: bool) -> None:
+        queued = self._queued.pop(only_poll_updates, None)
         if queued is not None:
             queued.done.cancel()
 
-    async def _drain(self) -> None:
+    async def _drain(self, *, only_poll_updates: bool) -> None:
         # No await between the loop's last check and the return: a request
         # made meanwhile would find this task still running and wait forever.
-        while self._queued is not None:
-            current, self._queued = self._queued, None
+        while (current := self._queued.pop(only_poll_updates, None)) is not None:
             started = time.monotonic()
             try:
                 await self._run_pass(
-                    only_poll_updates=current.only_poll_updates,
+                    only_poll_updates=only_poll_updates,
                     honor_backoff=current.honor_backoff,
                 )
             except asyncio.CancelledError:
                 current.done.cancel()
-                self._cancel_queued()
+                self._cancel_queued(only_poll_updates=only_poll_updates)
                 raise
             except Exception:
                 logger.exception("Scope sync pass failed")
@@ -222,9 +226,10 @@ class _SyncPassQueue:
                 if not current.done.done():
                     current.done.set_result(None)
             logger.info(
-                "Scope sync pass for {requests} request(s) ended after {seconds:.1f}s",
+                "Scope sync pass for {requests} request(s) ended after {seconds:.1f}s ({kind})",
                 requests=current.requests,
                 seconds=time.monotonic() - started,
+                kind="polled scopes" if only_poll_updates else "every scope",
             )
 
 
@@ -390,7 +395,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             return
         # The pass is not waited for: the broadcaster's recovery waits for
         # its hooks, and must not wait for a whole pass. Gaps during a
-        # pass join the one pass queued after it.
+        # pass of every scope join the one queued after it.
         logger.info("Broadcaster backbone gap ended; requesting a scope sync pass")
         self._passes.enqueue(only_poll_updates=False, honor_backoff=True)
 
@@ -473,7 +478,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             # sources an operator hits this endpoint for are precisely the ones
             # they have just repaired, and answering them with a silent skip
             # makes the endpoint useless in the only situation it is used.
-            # Made while a pass runs, it waits for the next one.
+            # Made while a pass of every scope runs, it waits for the next one.
             await self._passes.request(only_poll_updates=False, honor_backoff=False)
 
     async def _sync_for(self, data: dict[str, Any]) -> str | None:
