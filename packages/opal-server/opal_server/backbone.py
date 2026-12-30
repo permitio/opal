@@ -118,9 +118,10 @@ class FreezingPubSubEndpoint(PubSubEndpoint):
     be outside scopes mode, has no gap: the library holds its publish for the other workers.
 
     Topics prefixed ``__`` and ``freeze_exempt_topics`` are never frozen: they carry the
-    coordination of the servers (statistics, keepalive, the git webhook trigger, the scopes'
-    cache purge), which no resync rebuilds. Publishes of ``/ws`` peers do not come through
-    ``publish`` and are not frozen.
+    coordination of the servers (statistics, keepalive, the git webhook trigger with the scope
+    refreshes and announced commits, the scopes' cache purge, the refused scopes), which no
+    resync rebuilds. Publishes of ``/ws`` peers do not come through ``publish`` and are not
+    frozen.
     """
 
     def __init__(

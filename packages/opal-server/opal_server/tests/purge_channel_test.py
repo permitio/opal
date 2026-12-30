@@ -181,7 +181,7 @@ async def test_handle_purge_message_tolerates_garbage_payload() -> None:
     ("topics", "rejected"),
     [
         pytest.param([opal_server_config.SCOPES_PURGE_CHANNEL], True, id="purge"),
-        # A forged one has every named scope's clients fetch their whole policy.
+        # Between a server's workers and their leader only.
         pytest.param([opal_server_config.SCOPES_REFUSED_TOPIC], True, id="refused-scopes"),
         pytest.param(
             ["policy:some_dir", opal_server_config.SCOPES_PURGE_CHANNEL],

@@ -439,8 +439,8 @@ def _refuse_scope_topics_to_unscoped_tokens(
 def _server_topics() -> list[str]:
     """The topics opal-server publishes on for its own workers, by their configured names.
 
-    They are the git webhook trigger and scope refreshes, the broadcaster
-    keepalive, and the statistics channels.
+    They are the git webhook trigger, which scope refreshes and announced
+    commits use too, the broadcaster keepalive, and the statistics channels.
     """
     return [
         opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
@@ -1216,9 +1216,10 @@ class PubSub:
             ignore_broadcaster_disconnected=False,
             freeze_on_disconnect=self._freeze_on_disconnect(),
             # Never frozen: the git-webhook trigger (it targets the server-side policy
-            # watcher, and a dropped trigger is never replayed), and the coordination of the
-            # servers, which no resync rebuilds: statistics, the broadcaster keepalive and
-            # the scopes' cache purge. By their configured names, as each can be renamed.
+            # watcher, and a dropped trigger, scope refresh or announced commit is never
+            # replayed), and the coordination of the servers, which no resync rebuilds:
+            # statistics, the broadcaster keepalive and the scopes' cache purge. By their
+            # configured names, as each can be renamed.
             freeze_exempt_topics=[
                 opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
                 opal_server_config.BROADCAST_KEEPALIVE_TOPIC,
