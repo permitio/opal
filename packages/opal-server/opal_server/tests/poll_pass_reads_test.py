@@ -19,7 +19,7 @@ from opal_common.monitoring import metrics
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_common.tests.loop_clock import LoopClock
-from opal_server import git_fetcher
+from opal_server import git_fetcher, source_trouble
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher, _DueRepack
 from opal_server.scopes.readiness import required_clones
@@ -175,6 +175,81 @@ async def test_a_scope_whose_message_was_lost_is_polled_after_the_next_read_of_e
 
     assert reads == [["p1"], EVERY_SCOPE, ["p1", "new"]]
     assert leader.clients.told("new")[-1] == pushed
+
+
+@pytest.mark.asyncio
+async def test_a_scope_whose_move_was_not_heard_of_is_told_after_the_next_read_of_every_scope(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    """The branch it moved to has no new commit, and the scope has no ``poll_updates``.
+
+    Mutation: a poll that only corrects what the leader knows leaves the scope's clients on the
+    branch it left, until the next commit on the new one.
+    """
+    clock = LoopClock()
+    leader, _ = await _started(
+        tmp_path,
+        polled(git_scope("p1", git_origin.url, "master")),
+        git_scope("s1", git_origin.url, "dev"),
+        git_scope("moved", git_origin.url, "master"),
+    )
+    await leader.store.put(git_scope("moved", git_origin.url, "dev"))
+
+    for _ in range(2):
+        clock.advance(_READ_ALL_SECONDS)
+        await _polls(leader)
+
+    dev = str(git_origin.repo.references["refs/heads/dev"].target)
+    assert leader.clients.notices == [("moved", dev)]
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_found_no_news_at_its_start_tells_of_a_move_it_did_not_hear_of(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    """Mutation: going only by the notices that this process sent fails here."""
+    clock = LoopClock()
+    scopes = [
+        polled(git_scope("p1", git_origin.url, "master")),
+        git_scope("moved", git_origin.url, "master"),
+    ]
+    await _started(tmp_path, *scopes)
+    GitPolicyFetcher.reset_caches()
+    leader = Leader(tmp_path / "base", store=_CountingStore(scopes))
+    await leader.runs_pass()
+    assert leader.clients.notices == []
+    await leader.store.put(git_scope("moved", git_origin.url, "dev"))
+
+    clock.advance(_READ_ALL_SECONDS)
+    await _polls(leader)
+
+    dev = str(git_origin.repo.references["refs/heads/dev"].target)
+    assert leader.clients.notices == [("moved", dev)]
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_an_unheard_move_names_is_tried_at_the_pace_of_its_failures(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    """There is no repository at the address the scope moved to.
+
+    Mutation: a scope that goes on the owed list has it tried once a minute from then on.
+    """
+    clock = LoopClock()
+    leader, _ = await _started(
+        tmp_path,
+        polled(git_scope("p1", git_origin.url, "master")),
+        git_scope("moved", git_origin.url, "master"),
+    )
+    nowhere = git_scope("moved", f"file://{tmp_path}/nowhere.git", "master")
+    await leader.store.put(nowhere)
+
+    clock.advance(_READ_ALL_SECONDS)
+    await _polls(leader)
+
+    trouble = source_trouble.troubles[GitPolicyFetcher.source_id(nowhere.policy)]
+    assert trouble.failures == 1
+    assert not leader.service.owed
 
 
 @pytest.mark.asyncio

@@ -104,8 +104,8 @@ _SCOPES_IN_FLIGHT_PER_CLONE = 8
 # How old the last read of every stored scope is when a periodic pass, which
 # reads only the scopes it polls, makes one again. Every PUT and DELETE reaches
 # each leader as a message, so this is for one that got lost: a scope that the
-# leader does not know is polled from then on, and what it keeps of a deleted
-# one goes.
+# leader does not know is polled from then on, the clients of one that changed
+# are told, and what the leader keeps of a deleted one goes.
 _READ_ALL_SECONDS = 600.0
 
 # How many scopes are put on the owed list before the event loop gets a turn: one
@@ -2277,6 +2277,17 @@ class ScopesService:
         )
         return scopes_with_ids
 
+    def _changed_since_told(self, scope: Scope, source_id: str) -> bool:
+        """Whether a scope is on another source, branch or filters than its clients were told of.
+
+        A PUT changed it whose message did not reach this server, or whose sync could not tell them.
+        """
+        source = scope.policy
+        record = self._told.get(scope.scope_id)
+        return record is not None and record[1] != _ToldAs(
+            source_id, source.branch, filters_fingerprint(source)
+        )
+
     async def sync_scopes(
         self,
         *,
@@ -2339,11 +2350,12 @@ class ScopesService:
             # (dead sources parked for the cap) has almost no transitions.
             emit_sources_in_backoff()
             if only_poll_updates:
-                # Only sync scopes that have polling enabled (in a periodic check)
+                # Only sync scopes that have polling enabled (in a periodic check), and those
+                # that a read of every scope shows to have changed without a sync of theirs.
                 scopes_with_ids = [
                     (scope, src_id)
                     for scope, src_id in scopes_with_ids
-                    if scope.policy.poll_updates
+                    if scope.policy.poll_updates or self._changed_since_told(scope, src_id)
                 ]
 
             logger.info(
