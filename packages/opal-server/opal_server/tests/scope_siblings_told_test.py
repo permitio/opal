@@ -392,28 +392,61 @@ async def test_a_comparison_in_a_clone_that_is_made_again_meanwhile_does_not_cou
     assert leader.clients.told("s0") == [pushed, pushed]
 
 
+async def _unreadable(*_args: object, **_options: object) -> Never:
+    msg = "too many open files"
+    raise OSError(msg)
+
+
 @pytest.mark.asyncio
-async def test_a_comparison_that_failed_is_logged_and_made_again_after_the_next_fetch(
+async def test_when_a_comparison_fails_each_scope_on_the_branch_is_looked_at_by_itself(
+    tmp_path: Path,
+    git_origin: GitOrigin,
+    monkeypatch: pytest.MonkeyPatch,
+    fetches: list[frozenset[str] | None],
+) -> None:
+    """The next fetch may be the next push. Nobody is told twice, and the remote is not asked."""
+    leader = Leader(
+        tmp_path / "base",
+        [
+            git_scope("s0", git_origin.url, "master"),
+            git_scope("s1", git_origin.url, "master"),
+            git_scope("own", git_origin.url, "dev"),
+        ],
+    )
+    await _started(leader)
+    del fetches[:]
+    pushed = git_origin.commit()
+
+    with monkeypatch.context() as patched, capture_records() as logs:
+        patched.setattr(GitPolicyFetcher, "scopes_behind", _unreadable)
+        await leader.refresh("s0")
+    [line] = starting_with(logs.deployed, "Could not find which scopes of ")
+    assert line["level"].name == "WARNING"
+    assert "looking at each of the 2 by itself" in line["message"]
+
+    await _all_told(leader)
+    assert leader.clients.notices == [("s0", pushed), ("s1", pushed)]
+    assert fetches == [frozenset({"master"})]
+
+
+@pytest.mark.asyncio
+async def test_a_search_for_a_commit_that_fails_does_not_keep_the_others_from_being_told(
     tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The fetch settled what was owed for them, so nothing else would have them told."""
     leader = Leader(
         tmp_path / "base", [git_scope(s, git_origin.url, "master") for s in ("s0", "s1")]
     )
     await _started(leader)
+    await leader.refresh("s0", hinted_hash="0" * 40)
+    source_id = GitPolicyFetcher.source_id(leader.store.scopes["s0"].policy)
+    assert leader.service.fetches.wanted(source_id)
     pushed = git_origin.commit()
 
-    async def unreadable(*_args: object, **_options: object) -> Never:
-        msg = "too many open files"
-        raise OSError(msg)
-
-    with monkeypatch.context() as patched, capture_records() as logs:
-        patched.setattr(GitPolicyFetcher, "scopes_behind", unreadable)
-        await leader.refresh("s0")
-    [line] = starting_with(logs.deployed, "Could not find which scopes of ")
-    assert line["level"].name == "WARNING"
-    assert not leader.service.owed
-
-    await leader.refresh("s0")
+    with monkeypatch.context() as patched:
+        patched.setattr(GitPolicyFetcher, "branch_state", _unreadable)
+        with pytest.raises(OSError, match="too many open files"):
+            await leader.refresh("s0")
     await _all_told(leader)
     assert leader.clients.notices == [("s0", pushed), ("s1", pushed)]
 

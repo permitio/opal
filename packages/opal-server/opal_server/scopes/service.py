@@ -1081,9 +1081,10 @@ class ScopesService:
         if fetcher.fetched != frozenset():
             asked = None if fetcher.fetched is None else fetcher.fetched.union(also_branches)
             refreshed = self.fetches.brought(source_id, host, asked)
-            await self._stop_looking(source_id)
-            await self._tell_after_fetch(source_id, source.url, asked, refreshed)
             self.refused.fetched(source_id, asked)
+            await self._tell_after_fetch(source_id, source.url, asked, refreshed)
+            # Last: it reads the clone, and an error there must not keep a scope from being told.
+            await self._stop_looking(source_id)
         if fetcher.trouble is TroubleKind.NO_ACCESS:
             # A sync that was skipped only repeats why the source was backed off. A fetch that
             # failed since for a reason that may pass is still to be tried again.
@@ -1563,13 +1564,16 @@ class ScopesService:
                 only_moved=only_moved,
                 unless=unless,
             )
-        except Exception as e:  # noqa: BLE001  # logged; the next comparison finds the same scopes
+        except Exception as e:  # noqa: BLE001  # logged; each scope's own sync finds out instead
+            scope_ids = [s for on_branch in tracked.values() for s in on_branch]
             logger.warning(
                 "Could not find which scopes of {url} were not told of its new commits, "
-                "looking again after its next fetch or sync pass: {err}",
+                "looking at each of the {count} by itself: {err}",
                 url=redact_url(url),
+                count=len(scope_ids),
                 err=describe_error(e),
             )
+            await self._owe(source_id, scope_ids)
             return
         # Not the scopes that are on the list already: those were logged as they came on it.
         found = [sum(scope_id not in self.owed for scope_id in c.behind) for c in compared]
@@ -1578,12 +1582,16 @@ class ScopesService:
             logger.info(line, count=count, branches=branches, url=redact_url(url))
             metrics.increment("opal_server.scopes.siblings_told", value=count)
         for branch, head, scope_ids, complete in compared:
-            for lot in itertools.batched(scope_ids, _OWED_AT_ONCE, strict=False):
-                for scope_id in lot:
-                    self.owed.owe(scope_id, source_id, rank=self.branches.rank(scope_id))
-                await asyncio.sleep(0)
+            await self._owe(source_id, scope_ids)
             if complete:
                 compared_heads[branch] = head
+
+    async def _owe(self, source_id: str, scope_ids: Iterable[str]) -> None:
+        """Put scopes of a clone on the owed list, due at once, in lots the event loop can bear."""
+        for lot in itertools.batched(scope_ids, _OWED_AT_ONCE, strict=False):
+            for scope_id in lot:
+                self.owed.owe(scope_id, source_id, rank=self.branches.rank(scope_id))
+            await asyncio.sleep(0)
 
     def _owes_every_directory(self, scope_id: str) -> bool:
         """Whether a scope's clients are owed a repoint's notice of every directory (_told)."""
