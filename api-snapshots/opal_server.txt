@@ -320,6 +320,7 @@ opal_server.git_fetcher:GitPolicyFetcher.fetched attribute
 opal_server.git_fetcher:GitPolicyFetcher.forget_fetches staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.forget_repack_due staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.forget_repo staticmethod function (path)
+opal_server.git_fetcher:GitPolicyFetcher.forget_scope staticmethod function (source_id, scope_id, tracked)
 opal_server.git_fetcher:GitPolicyFetcher.forget_source_backoff staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.has_branch_ref function ()
 opal_server.git_fetcher:GitPolicyFetcher.hint_unmet attribute

@@ -456,3 +456,33 @@ async def test_a_scope_stored_again_before_its_delete_is_heard_is_told_of_the_ne
     await leader.refresh("s")
     await _all_told(leader)
     assert leader.clients.notices == [("s", pushed), ("again", pushed)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["deleted", "moved"])
+async def test_nothing_is_kept_of_a_scope_that_left_a_clone_that_others_use(
+    tmp_path: Path, git_origin: GitOrigin, change: str
+) -> None:
+    """No pass runs after the leader's start by default, so none may be needed for it.
+
+    Without the change a leader keeps an entry of every scope and branch it ever had.
+    """
+    leader = Leader(
+        tmp_path / "base",
+        [git_scope("stays", git_origin.url, "master"), git_scope("goes", git_origin.url, "dev")],
+    )
+    source_id = GitPolicyFetcher.source_id(leader.store.scopes["stays"].policy)
+    await leader.service.sync_scopes()
+    await leader.refresh("goes")
+    assert set(GitPolicyFetcher.told_heads[source_id]) == {"stays", "goes"}
+    assert set(GitPolicyFetcher.compared_heads[source_id]) == {"master", "dev"}
+
+    if change == "deleted":
+        leader.service.forget_scope("goes")
+    else:
+        await leader.store.put(git_scope("goes", f"{git_origin.url}/other", "dev"))
+        await leader.refresh("goes")
+
+    assert set(GitPolicyFetcher.told_heads[source_id]) == {"stays"}
+    assert set(GitPolicyFetcher.scope_branches[source_id]) == {"stays"}
+    assert set(GitPolicyFetcher.compared_heads[source_id]) == {"master"}
