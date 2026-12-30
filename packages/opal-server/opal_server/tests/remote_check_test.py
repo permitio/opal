@@ -477,6 +477,28 @@ async def test_a_hurried_source_is_checked_at_once(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.asyncio
+async def test_a_source_that_is_hurried_all_the_time_leaves_the_others_their_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One that lacks a branch, say, and is fetched all the time."""
+    _every(monkeypatch, 300)
+    repos = [_Repo(f"r{i}") for i in range(4)]
+    server = _Server(*repos)
+    kit = _Kit(server)
+
+    async def _hurry_again(_seen: RemoteList) -> None:
+        if len(server.asked) < 20:
+            kit.check.hurry("r0")
+
+    kit.check = RemoteCheckTask(server, [_hurry_again])
+    async with kit.running():
+        await kit.advance(300)
+
+    assert server.asked[:4] == ["r0", "r1", "r2", "r3"]
+    assert len(repos[0].asked_at) == 17
+
+
+@pytest.mark.asyncio
 async def test_a_clone_no_scope_uses_any_more_is_not_checked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -596,6 +618,64 @@ async def test_once_a_host_answers_its_required_repository_goes_before_its_other
     _, second, *_ = back = server.asked[2:]
     assert second == "r25"
     assert sorted(back) == sorted(server.repos), "not every repository was checked once"
+
+
+@pytest.mark.asyncio
+async def test_repositories_that_are_broken_on_their_own_do_not_pass_for_their_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """However many: another one, which gave a list the last time, tells that the host answers.
+
+    Two that break at the same time may have it taken for down, but only once.
+    """
+    _every(monkeypatch, 300)
+    repos = [_Repo(f"r{i}") for i in range(10)]
+    server, broken = _Server(*repos), repos[3:6]
+    with capture_records() as captured:
+        async with _Kit(server).running() as kit:
+            await kit.advance(300)
+            for repo in broken:
+                repo.error = GitCliError(128, "The requested URL returned error: 451")
+            for _ in range(60):
+                await kit.advance(10)
+
+            asked = {repo.name: len(repo.asked_at) for repo in repos}
+            for _ in range(5 * 30):
+                await kit.advance(10)
+
+    healthy = [repo for repo in repos if repo not in broken]
+    assert [len(r.asked_at) - asked[r.name] for r in healthy] == [5] * 7, "once an interval"
+    assert [len(r.asked_at) - asked[r.name] for r in broken] == [50] * 3, "every 30 s"
+    down = [line for line in _warnings(captured) if "does not answer" in line]
+    assert len(down) == 1
+
+
+@pytest.mark.asyncio
+async def test_each_repository_of_a_silent_host_has_its_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Also when one was broken before the others: a required one that stays so holds none back."""
+    _every(monkeypatch, 100_000)
+    required, healthy, broken = _Repo("r0"), _Repo("r1"), _Repo("r2")
+    _requires(monkeypatch, required)
+    server = _Server(required, healthy, broken)
+    async with _Kit(server).running() as kit:
+        broken.error = GitCliError(128, "fatal: the remote end hung up unexpectedly")
+        await kit.hurry("r2")
+        assert server.asked == ["r2", "r0"]
+        required.error = healthy.error = GitCliTimeoutError("git ran past its timeout")
+        await kit.hurry("r1")
+        assert server.asked[2:] == ["r1", "r0"]
+
+        for _ in range(6):
+            await kit.advance(30)
+        assert sorted(server.asked[4:]) == ["r0", "r0", "r1", "r1", "r2", "r2"]
+
+        healthy.error = None
+        for _ in range(3):
+            await kit.advance(30)
+
+    assert "r1" in [seen.source_id for seen in kit.lists]
 
 
 @pytest.mark.parametrize(
@@ -829,11 +909,11 @@ async def test_a_required_repository_fails_with_its_host_and_no_longer_once_that
         assert kit.check.required_failing() == {}, "one failure may be a hiccup"
         first_failed_by = dt.datetime.now(dt.UTC)
         await kit.advance(_HANGS_FOR)
-        assert required.name not in server.asked
+        assert server.asked == ["r0", required.name], "it failed more than once itself"
         assert list(kit.check.required_failing()) == [required.name]
 
         await kit.advance(30)
-        assert server.under_way == [required.name]
+        assert server.under_way == ["r1"]
         await kit.advance(_HANGS_FOR)
         assert kit.check.required_failing()[required.name] <= first_failed_by
 

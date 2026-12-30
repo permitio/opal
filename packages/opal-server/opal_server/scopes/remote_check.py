@@ -301,6 +301,9 @@ class _Source:
     # missing too.
     hurried: bool = False
     noted_elsewhere: bool = False
+    # Asked next, before any other: another source of its host got no answer, and
+    # this one tells whether the host is down.
+    witness: bool = False
     # Asked for by ``hurry``, or given no answer the last time, and no answer since.
     awaited: bool = False
     # Why the remote gave no list the last time it was asked; None after a good one.
@@ -574,7 +577,7 @@ class RemoteCheckTask:
         source = min(due, key=_turn)
         self._lanes_taken[lane] = _may_hang(source)
         source.host.lane = lane
-        source.running, source.hurried = True, False
+        source.running, source.hurried, source.witness = True, False, False
         return source, lane
 
     def _next_due(self) -> float:
@@ -817,8 +820,8 @@ class RemoteCheckTask:
         host.unanswered.add(source.source_id)
         others = [other for other in host.sources if other is not source and not other.alone]
         if others and len(host.unanswered) == 1:
-            other = min(others, key=_probe_order)
-            other.due = min(other.due, _now())
+            other = min(others, key=_witness_order)
+            other.witness, other.due = True, min(other.due, _now())
             return
         host.silent = True
         for each in host.sources:
@@ -879,13 +882,17 @@ def _due(source: _Source) -> float:
     return source.host.due if source.host.silent else source.due
 
 
-def _turn(source: _Source) -> tuple[bool, bool, float]:
+def _turn(source: _Source) -> tuple[bool, bool, bool, float]:
     """Sort the sources that are due by which is checked first.
 
-    A required one goes before others only for its first check after its host was down, whose
-    other sources may be many. At all other times it waits its turn.
+    One that was hurried goes before others, but not again within _RETRY_PACE: one that is
+    fetched all the time would keep its host's others from their turn. A required one does only
+    for its first check after its host was down, whose other sources may be many. At all other
+    times it waits its turn.
     """
-    return not source.hurried, not (source.cut_off and source.required), source.checked
+    hurried = source.hurried and _now() >= source.checked + _RETRY_PACE
+    back_first = source.cut_off and source.required
+    return not source.witness, not hurried, not back_first, source.checked
 
 
 def _may_hang(source: _Source) -> bool:
@@ -893,10 +900,20 @@ def _may_hang(source: _Source) -> bool:
     return host.silent or bool(host.unanswered) or source.failure is _Failure.NO_ANSWER
 
 
+def _witness_order(source: _Source) -> tuple[bool, bool, bool, float]:
+    """Sort a host's sources by which is asked first when another one got no answer.
+
+    One that got none the last time either may be broken on its own as well: two of those would
+    have a host that answers all others taken for one that is down.
+    """
+    got_none = source.failure is _Failure.NO_ANSWER
+    return got_none, source.failures > 0, not source.required, source.checked
+
+
 def _probe_order(source: _Source) -> tuple[bool, bool, bool, float]:
-    """Sort a host's sources by which is asked first whether the host answers."""
+    """Sort a silent host's sources by which is tried first: each has its turn (_note_tried)."""
     tried = source.source_id in source.host.unanswered
-    return source.alone, tried, not source.required, source.checked
+    return tried, source.alone, not source.required, source.checked
 
 
 def _note_tried(source: _Source) -> None:
