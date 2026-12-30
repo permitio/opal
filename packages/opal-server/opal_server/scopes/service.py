@@ -107,6 +107,10 @@ _READ_ALL_SECONDS = 600.0
 # branch can have very many.
 _OWED_AT_ONCE = 1000
 
+# Called once a sync pass has fetched every clone, as far as its host answered: with when
+# the pass began (epoch seconds), and the branches that stored scopes are on, by source id.
+type OnFetched = Callable[[float, Mapping[str, Collection[str]]], Awaitable[None]]
+
 
 def _scope_hosts(scope: Scope) -> tuple[str, ...]:
     """The host a sync pass takes a scope's slot for.
@@ -2047,6 +2051,7 @@ class ScopesService:
         notify_on_changes: bool = True,
         honor_backoff: bool = True,
         run_due_repacks: bool = True,
+        on_fetched: OnFetched | None = None,
     ) -> None:
         """Sync every scope, in two phases, then repack the due clones.
 
@@ -2071,6 +2076,9 @@ class ScopesService:
         With ``only_poll_updates`` the pass reads the records of the scopes
         with ``poll_updates`` alone, and every scope's when the last such read
         is _READ_ALL_SECONDS old.
+
+        ``on_fetched``, which only the preload passes, is awaited between the two phases:
+        the second one looks at every scope, which may take long.
         """
         with tracer.trace("scopes_service.sync_scopes"):
             every_scope_read = not only_poll_updates or self._due_to_read_all()
@@ -2168,6 +2176,8 @@ class ScopesService:
                 # leaves scopes out, does not count them.
                 if not only_poll_updates:
                     _log_private_sources_at_start(scopes_with_ids)
+                if on_fetched is not None:
+                    await on_fetched(sync_pass.started.timestamp(), tracked_branches)
 
                 # Phase 2 is local-only in the common case: the repos were just
                 # handled in phase 1, so _should_fetch returns False and no network

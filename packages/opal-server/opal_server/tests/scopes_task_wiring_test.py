@@ -598,14 +598,14 @@ class _IdleCopies:
 
     def __init__(self, base_dir: Path, scopes: object, branches: object) -> None:
         self.made_with = (base_dir, scopes, branches)
-        self.runs = 0
+        self.ran_with: list[object] = []
         self.made.append(self)
 
     async def on_list(self, seen: RemoteList) -> None:
         raise AssertionError(seen)
 
-    async def run(self) -> None:
-        self.runs += 1
+    async def run(self, check: object) -> None:
+        self.ran_with.append(check)
         await asyncio.Event().wait()
 
 
@@ -633,7 +633,7 @@ async def test_the_copies_of_lost_branches_are_told_what_the_remote_check_finds(
         if value == "redis" and interval:
             [copies], [check] = _IdleCopies.made, _IdleCheck.made
             assert copies.made_with == (tmp_path, scopes, service.branches)
-            assert copies.runs == 1
+            assert copies.ran_with == [check]
             assert check.readers == [copies.on_list]
         else:
             assert _IdleCopies.made == []

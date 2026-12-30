@@ -8,7 +8,8 @@ dropped as one hands over to the other.
 
 import asyncio
 import base64
-from collections.abc import Callable, Collection, Mapping
+import contextlib
+from collections.abc import AsyncGenerator, Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any, cast, override
 
@@ -18,12 +19,13 @@ from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.redis_utils import RedisDB
-from opal_server.scopes import policy_copies
+from opal_server.scopes import policy_copies, wanted_copies
 from opal_server.scopes.policy_copies import PolicyCopies
 from opal_server.scopes.record_encryption import ScopeRecordError
-from opal_server.scopes.remote_check import RemoteList
+from opal_server.scopes.remote_check import RemoteCheck, RemoteCheckTask, RemoteList
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.source_changes import filters_fingerprint
+from opal_server.scopes.task import _preload
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.scope_fakes import WritableScopeStore, git_scope
 from opal_server.tests.scope_leader import Leader, _running
@@ -55,15 +57,16 @@ class CopiesRedis(FakeRedis):
         self.fails: Callable[[str], bool] = lambda _command: False
 
     def end_keys(self) -> None:
-        """Drop the keys whose end has come."""
-        for key in [key for key, end in self.ends.items() if end <= self._clock.now]:
-            del self.ends[key]
+        """Drop the keys whose end has come, and the hashes that have no field left."""
+        ended = {key for key, end in self.ends.items() if end <= self._clock.now}
+        empty = {key for key, fields in self.hashes.items() if not fields}
+        for key in ended | empty:
+            self.ends.pop(key, None)
             self.values.pop(key, None)
             self.hashes.pop(key, None)
 
     def _holds(self, key: str) -> bool:
-        # A hash without a field is none.
-        return key in self.values or bool(self.hashes.get(key))
+        return key in self.values or key in self.hashes
 
     def _begin(self, command: str) -> None:
         self.sent.append(command)
@@ -99,6 +102,12 @@ class CopiesRedis(FakeRedis):
         self.ends[key] = self._clock.now + seconds
         return True
 
+    async def hdel(self, key: str, *fields: bytes | str) -> int:
+        await asyncio.sleep(0)
+        self._begin("hdel")
+        held = self.hashes.get(key, {})
+        return sum(held.pop(_bytes(field), None) is not None for field in fields)
+
     async def ttl(self, key: str) -> int:
         """The seconds until a key ends; -1 for one without an end, -2 for none."""
         self.end_keys()
@@ -114,6 +123,8 @@ class CopiesRedis(FakeRedis):
             return self._change_index(key, *args)
         if script == policy_copies._COPY_SCRIPT:
             return self._change_copy(key, *args)
+        if script == wanted_copies._ASK_SCRIPT:
+            return self._ask_for(key, *args)
         return await super().eval(script, _keys, key, *cast(tuple[bytes | str, ...], args))
 
     def _change_index(self, key: str, *args: _Arg) -> int:
@@ -134,6 +145,13 @@ class CopiesRedis(FakeRedis):
             del fields[field]
         fields[b"bytes"] = str(total + growth).encode()
         self.ends[key] = self._clock.now + seconds
+        return 1
+
+    def _ask_for(self, key: str, asked_at: _Arg, seconds: _Arg, *branches: _Arg) -> int:
+        fields = self.hashes.setdefault(key, {})
+        for branch in branches:
+            fields[_bytes(cast(bytes | str, branch))] = str(asked_at).encode()
+        self.ends[key] = self._clock.now + int(seconds)
         return 1
 
     def _change_copy(self, key: str, *args: _Arg) -> int:
@@ -167,6 +185,17 @@ class CopiesStore(WritableScopeStore):
         return await super().get(scope_id)
 
 
+class HurriedCheck:
+    """The remote check, of which only is known what it was asked to hurry."""
+
+    def __init__(self) -> None:
+        #: The source id of each, and whether another server noted its branches.
+        self.hurried: list[tuple[str, bool]] = []
+
+    def hurry(self, source_id: str, *, noted_elsewhere: bool = False) -> None:
+        self.hurried.append((source_id, noted_elsewhere))
+
+
 class Server:
     """An OPAL server with a disk of its own."""
 
@@ -175,6 +204,7 @@ class Server:
         self.store = store
         self._source_id = source_id
         self.leader = Leader(base_dir, store=store)
+        self.check = HurriedCheck()
         self.restarts()
 
     def restarts(self) -> None:
@@ -200,8 +230,21 @@ class Server:
         await self.copies.on_list(
             RemoteList(self._source_id, lost or {}, present or {}, frozenset(missing))
         )
-        async with _running(self.copies.run()):
+        async with self.runs():
             await until(self.is_done)
+
+    def runs(self) -> contextlib.AbstractAsyncContextManager[None]:
+        """The leader looks after the copies within the block. No repository is checked."""
+        return _running(self.copies.run(cast(RemoteCheck, self.check)))
+
+    @contextlib.asynccontextmanager
+    async def checks(self) -> AsyncGenerator[RemoteCheckTask]:
+        """The leader checks the repository too, within the block."""
+        async with (
+            self.leader.checking(self.copies.on_list) as check,
+            _running(self.copies.run(check)),
+        ):
+            yield check
 
     def is_done(self) -> bool:
         """Whether all is done that came of the lists so far."""
@@ -228,6 +271,7 @@ class Fleet:
         self.redis = CopiesRedis(self.clock)
         self.store = CopiesStore(self.redis.db())
         monkeypatch.setattr(policy_copies, "time", self.clock)
+        monkeypatch.setattr(wanted_copies, "time", self.clock)
         self.sets("SCOPES_KEEP_LAST_POLICY", "redis")
         self.has_keys("k1")
 
@@ -256,6 +300,13 @@ class Fleet:
         await server.syncs()
         return server
 
+    async def starts(self, server: Server) -> None:
+        """Have a server do what it does before its workers start: the preload's work."""
+        self.sets("BASE_DIR", str(server.base_dir))
+        GitPolicyFetcher.reset_caches()
+        await _preload(cast(ScopeRepository, self.store), server.leader.service)
+        GitPolicyFetcher.reset_caches()
+
     def head(self, branch: str) -> str:
         """The commit a branch of the repository is at."""
         return str(self.origin.repo.references[f"refs/heads/{branch}"].target)
@@ -272,6 +323,15 @@ class Fleet:
         source = self.store.scopes[scope_id].policy
         source_id = GitPolicyFetcher.source_id(source)
         return policy_copies.copy_key(source_id, source.branch, filters_fingerprint(source))
+
+    def ids(self, *branches: str) -> set[str]:
+        """What names branches of the repository in Redis."""
+        return {wanted_copies.branch_id(self.source_id, branch) for branch in branches}
+
+    def wanted(self) -> set[str]:
+        """The ids of the branches that Redis has on the wanted list."""
+        self.redis.end_keys()
+        return {id_.decode() for id_ in self.redis.hashes.get(wanted_copies._WANTED_KEY, ())}
 
     def copies(self) -> dict[str, bytes]:
         """Every copy that Redis holds now, by its copy key."""

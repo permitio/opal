@@ -29,11 +29,11 @@ from opal_server.scopes.policy_copies import _CopyIndex, _Entry, _Held, _Put
 from opal_server.scopes.record_encryption import SCOPE_RECORD, RecordKeys, SealedKind
 from opal_server.scopes.remote_check import RemoteList
 from opal_server.scopes.source_changes import filters_fingerprint
+from opal_server.scopes.wanted_copies import branch_id
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.policy_copies_fakes import KEPT, CopiesRedis, Fleet
 from opal_server.tests.redis_db_reconnect_test import REDIS_HOST, REDIS_PORT, requires_redis
 from opal_server.tests.scope_fakes import git_scope
-from opal_server.tests.scope_leader import _running
 from opal_server.tests.scope_policy_clone_wait_test import until
 from opal_server.tests.scope_remote_check_test import KEY_REJECTED, NO_ANSWER, _Remote
 from opal_server.tests.token_cutoff_fakes import NOW, ManualTime
@@ -318,10 +318,7 @@ async def test_a_check_that_failed_makes_keeps_and_removes_no_copy(
 
     remote.fails = error
     clock = LoopClock()
-    async with (
-        _running(server.copies.run()),
-        server.leader.checking(server.copies.on_list) as check,
-    ):
+    async with server.checks() as check:
         assert await check.check_now(fleet.source_id) is None
         await loop_turns()
         assert server.is_done()
@@ -640,7 +637,7 @@ async def test_copies_are_made_one_after_another_beside_the_event_loop(
 
     builds.meanwhile = _takes_two_seconds
     await server.copies.on_list(RemoteList(fleet.source_id, lost, {}, frozenset()))
-    async with _running(server.copies.run()):
+    async with server.runs():
         await until(lambda: len(fleet.copies()) == 1)
         await until(_both_are_there)
 
@@ -730,7 +727,7 @@ def test_the_names_of_a_copy_and_of_a_branch_stay_what_they_are() -> None:
     """Servers of two releases share them: with other names each has copies of its own."""
     source_id = "a" * 64 + "-0"
     filters = filters_fingerprint(git_scope("s", "https://git.example.com/policy.git").policy)
-    assert policy_copies.branch_id(source_id, "main") == (
+    assert branch_id(source_id, "main") == (
         "189055bdf6070850e60e5bf08ec594b9453740e29569811ff8324f91cbfd4ba0"
     )
     assert policy_copies.copy_key(source_id, "main", filters) == (
@@ -756,7 +753,7 @@ async def test_a_copy_and_what_the_index_says_of_it_have_the_form_that_other_rel
     bundle = PolicyBundle.model_validate_json(gzip.decompress(body))
     assert bundle == server.fetcher("s1").make_bundle()
 
-    branch = policy_copies.branch_id(fleet.source_id, "dev")
+    branch = branch_id(fleet.source_id, "dev")
     assert fleet.redis.hashes["permit.io/PolicyCopies"] == {
         key.encode(): f"{lost['dev']} {len(stored)} {NOW + KEPT} k1 {branch}".encode(),
         b"bytes": str(len(stored)).encode(),

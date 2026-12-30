@@ -12,6 +12,9 @@ RemoteList of the remote check), never a check that failed or a fetch that worke
 - kept for seven days more when the list lacks the branch, whether our clone has it or not;
 - removed when the list names the branch with the commit our clone has.
 
+A new server asks for the copies it lacks (``ask_for_unfetched``, wanted_copies), so that
+the leaders of the others check those repositories at once and not when their turn comes.
+
 In Redis, none of it under a key that a scan of the scopes takes for a scope:
 
 - ``permit.io/PolicyCopy:<copy key>``: a copy, sealed with the keys of the scope records
@@ -57,15 +60,21 @@ from opal_server.scopes.record_encryption import (
 )
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.source_changes import filters_fingerprint
+from opal_server.scopes.wanted_copies import (
+    WantedCopies,
+    branch_id,
+    branches_in,
+    branches_not_brought,
+)
 from pydantic import ValidationError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from opal_server.redis_utils import RedisDB
     from opal_server.scopes.branches import TrackedBranches
-    from opal_server.scopes.remote_check import RemoteList
+    from opal_server.scopes.remote_check import RemoteCheck, RemoteList
     from opal_server.scopes.scope_repository import ScopeRepository
 
 _COPY_PREFIX = "permit.io/PolicyCopy:"
@@ -73,6 +82,10 @@ _INDEX_KEY = "permit.io/PolicyCopies"
 _TOTAL_FIELD = "bytes"
 # How long a copy is kept after the last list that lacked its branch.
 _KEPT_SECONDS = 7 * 86_400
+# Seconds between two looks of a leader at the wanted list.
+_WANTED_PACE = 10.0
+# The most seconds that a start spends on asking for copies.
+_ASKING_SECONDS = 10.0
 
 _COPY = SealedKind(b"opal/policy-copy/v1\x00", "copy", "policy")
 _FORM_VERSION = 1
@@ -124,11 +137,6 @@ end
 redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
 return 1
 """
-
-
-def branch_id(source_id: str, branch: str) -> str:
-    """What names a branch of a clone in Redis: a digest, as scope records are stored sealed."""
-    return hashlib.sha256(f"{source_id}\0{branch}".encode()).hexdigest()
 
 
 def copy_key(source_id: str, branch: str, filters: str) -> str:
@@ -309,6 +317,7 @@ class PolicyCopies:
         self._branches = branches
         self._db = scopes.db
         self._index = _CopyIndex(scopes.db)
+        self._wanted = WantedCopies(scopes.db)
         self._keys = RecordKeys.from_settings()
         self._key_id = self._keys.sealing_key_id or ""
         self._is_on = keep_last_policy() is KeepLastPolicy.redis and bool(self._key_id)
@@ -324,6 +333,9 @@ class PolicyCopies:
         self._no_room_logged = False
         # The copies that could not be made: copy key -> source id.
         self._unmade: dict[str, str] = {}
+        # The wanted list as it was last read, and what of it was acted on: branch id -> value.
+        self._asked: dict[str, bytes] = {}
+        self._acted_on: dict[str, bytes] = {}
         # What was done since the last line about it, by the outcome that the metric counts.
         self._done: Counter[str] = Counter()
         self._thread: ThreadPoolExecutor | None = None
@@ -391,6 +403,36 @@ class PolicyCopies:
             self._unopened.add(error.key_id)
             logger.warning("{err}. It is not served, nor is any other like it", err=str(error))
 
+    # --- a server that starts: the copies it lacks ------------------------------------
+
+    async def ask_for_unfetched(self, since: float, tracked: Mapping[str, Collection[str]]) -> None:
+        """Put the branches on the wanted list that the fetches of a start did not bring.
+
+        It never raises, and gives up after _ASKING_SECONDS: a start waits for no copy, which
+        there may never be. The leader asks for what is left when it checks the repositories.
+
+        Args:
+            since: When the start's fetches began (epoch seconds).
+            tracked: The branches that stored scopes are on, by the source id of their clone.
+        """
+        if not self._is_on:
+            return
+        try:
+            async with asyncio.timeout(_ASKING_SECONDS):
+                copied = _copied(await self._index.read())
+                for source_id, branches in tracked.items():
+                    lacking = await run_sync(
+                        branches_not_brought, self._clone(source_id), branches, since
+                    )
+                    await self._wanted.ask_for(_branch_ids([(source_id, lacking)]) - copied)
+        except Exception as e:  # noqa: BLE001  # logged: the start goes on
+            logger.warning(
+                "Could not ask the other servers for the policies of the branches that this "
+                "one could not fetch: {err}. The scopes leader asks for them when it checks "
+                "the repositories",
+                err=describe_error(e),
+            )
+
     # --- the leader: what a list means for the copies ---------------------------------
 
     async def on_list(self, seen: RemoteList) -> None:
@@ -399,25 +441,58 @@ class PolicyCopies:
             self._lists[seen.source_id] = seen
             self._changed.set()
 
-    async def run(self) -> None:
+    async def run(self, check: RemoteCheck) -> None:
         """Make, keep and remove copies as the lists say, until cancelled.
 
         One at a time, those that most scopes would be served from first. After it made one it does
-        nothing for as long as that took, so it takes no more than half of one CPU.
+        nothing for as long as that took, so it takes no more than half of one CPU. Beside that it
+        looks at the wanted list every _WANTED_PACE seconds.
+
+        Args:
+            check: Asked for the lists of the repositories that others want copies from.
         """
         if not self._is_on:
             return
         self._thread = ThreadPoolExecutor(1, thread_name_prefix="opal-policy-copies")
         try:
-            while True:
-                if self._lists or self._due:
-                    await asyncio.sleep(await self._work())
-                    continue
-                self._log_done()
-                self._changed.clear()
-                await self._changed.wait()
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(self._watch_wanted(check))
+                while True:
+                    if self._lists or self._due:
+                        await asyncio.sleep(await self._work())
+                        continue
+                    self._log_done()
+                    self._changed.clear()
+                    await self._changed.wait()
         finally:
             self._thread.shutdown(wait=False, cancel_futures=True)
+
+    async def _watch_wanted(self, check: RemoteCheck) -> None:
+        while True:
+            try:
+                await self._look_at_wanted(check)
+            except Exception as e:  # noqa: BLE001  # the store's: logged, and tried again
+                self._log_store_failure(e)
+            await asyncio.sleep(_WANTED_PACE)
+
+    async def _look_at_wanted(self, check: RemoteCheck) -> None:
+        """Have the repositories checked now whose branches others want and our clones have.
+
+        Only what a check then says makes a copy. An entry is acted on once: another server may
+        do it, and a branch that no server has stays on the list until its end.
+        """
+        self._asked = asked = await self._wanted.read()
+        self._acted_on = {i: at for i, at in self._acted_on.items() if asked.get(i) == at}
+        new = asked.keys() - self._acted_on.keys()
+        if not new:
+            return
+        tracked = [(s, tuple(self._branches.on(s))) for s in self._branches.source_ids()]
+        wanted = await self._on_thread(_named_by, new, tracked)
+        for source_id, branches in wanted.items():
+            names = tuple(branches.values())
+            if bool(await self._on_thread(branches_in, self._clone(source_id), names)):
+                check.hurry(source_id, noted_elsewhere=True)
+            self._acted_on |= {of_branch: asked[of_branch] for of_branch in branches}
 
     async def _work(self) -> float:
         """Act on the new lists, or look after one copy; the seconds to do nothing then.
@@ -433,25 +508,39 @@ class PolicyCopies:
                 copy = max(self._due.values(), key=lambda copy: len(copy.scope_ids))
                 del self._due[copy.key]
                 pause = await self._look_after(copy)
+                await self._take_off_wanted(copy)
         except Exception as e:  # noqa: BLE001  # the store's: logged, and tried again
             self._due.clear()
-            if not self._store_fails:
-                self._store_fails = True
-                logger.warning(
-                    "Could not look after the copies of lost branches' policies in Redis: {err}. "
-                    "It is tried again when a repository is checked",
-                    err=describe_error(e),
-                )
+            self._log_store_failure(e)
             return 0.0
         if self._store_fails:
             self._store_fails = False
             logger.info("Looking after the copies of lost branches' policies in Redis again")
         return pause
 
+    def _log_store_failure(self, error: Exception) -> None:
+        if not self._store_fails:
+            self._store_fails = True
+            logger.warning(
+                "Could not look after the copies of lost branches' policies in Redis: {err}. "
+                "It is tried again when a repository is checked",
+                err=describe_error(error),
+            )
+
     async def _take(self, lists: Collection[RemoteList]) -> None:
-        """Remove the copies that these lists end, and note those that are to be looked after."""
+        """Remove the copies that these lists end, and note those that are to be looked after.
+
+        Of a branch that our clone lacks too, the copy that isn't there is asked for.
+        """
         held = await self._index.read()
-        await self._remove_ended(held, lists)
+        if held or self._asked:
+            back = await self._on_thread(
+                _branch_ids, [(seen.source_id, tuple(seen.present)) for seen in lists]
+            )
+            await self._remove_ended(held, back)
+            await self._wanted.take_off(back & self._asked.keys())
+        missing = _branch_ids((seen.source_id, seen.missing) for seen in lists)
+        await self._wanted.ask_for(missing - _copied(held))
         for seen in lists:
             source_id = seen.source_id
             self._due = {k: c for k, c in self._due.items() if c.source_id != source_id}
@@ -472,11 +561,8 @@ class PolicyCopies:
                 if of_source != source_id or key in self._due
             }
 
-    async def _remove_ended(self, held: dict[str, _Held], lists: Collection[RemoteList]) -> None:
+    async def _remove_ended(self, held: dict[str, _Held], back: Collection[str]) -> None:
         """Remove the copies of the branches that are back, and what is said of ended ones."""
-        if not held:
-            return
-        back = await self._on_thread(_branch_ids, [(s.source_id, tuple(s.present)) for s in lists])
         now = time.time()
         for key, (raw, entry) in tuple(held.items()):
             if entry is None or not (entry.branch_id in back or entry.end < now):
@@ -487,6 +573,14 @@ class PolicyCopies:
             del held[key]
             if entry.branch_id in back:
                 self._count("removed")
+
+    async def _take_off_wanted(self, copy: _Copy) -> None:
+        """Take the branch of a copy off the wanted list, once the copy is there."""
+        of_branch = branch_id(copy.source_id, copy.branch)
+        if of_branch in self._asked:
+            held, _ = await self._index.get(copy.key)
+            if held.entry is not None and held.entry.commit is not None:
+                await self._wanted.take_off([of_branch])
 
     async def _look_after(self, copy: _Copy) -> float:
         """Keep a copy for longer, and store ours where it is better; the seconds ours took."""
@@ -583,8 +677,10 @@ class PolicyCopies:
         """Whether a copy of ``commit`` gives way to one of our commit: ours, or one before it."""
         if commit is None or copy.commit is None:
             return False
-        clone = GitPolicyFetcher.base_dir(self._base_dir) / copy.source_id
-        return commit == copy.commit or _is_before(clone, commit, copy.commit)
+        return commit == copy.commit or _is_before(self._clone(copy.source_id), commit, copy.commit)
+
+    def _clone(self, source_id: str) -> Path:
+        return GitPolicyFetcher.base_dir(self._base_dir) / source_id
 
     async def _make(self, copy: _Copy, fetcher: GitPolicyFetcher) -> _Sealed | None:
         """Make a copy from our clone; None when that fails, which the next check tries again.
@@ -692,6 +788,28 @@ def _end() -> int:
 def _branch_ids(branches: Iterable[tuple[str, Collection[str]]]) -> frozenset[str]:
     """The branch_id of some branches of each of some clones."""
     return frozenset(branch_id(source_id, name) for source_id, names in branches for name in names)
+
+
+def _copied(held: Mapping[str, _Held]) -> frozenset[str]:
+    """The branch_id of each branch that the index says there is a copy of."""
+    now = time.time()
+    return frozenset(
+        entry.branch_id
+        for _, entry in held.values()
+        if entry is not None and entry.commit is not None and entry.end >= now
+    )
+
+
+def _named_by(
+    ids: Collection[str], tracked: Iterable[tuple[str, Collection[str]]]
+) -> dict[str, dict[str, str]]:
+    """The branches that ``ids`` name: by source id, the name of each by its branch_id."""
+    found: dict[str, dict[str, str]] = {}
+    for source_id, branches in tracked:
+        by_id = {branch_id(source_id, branch): branch for branch in branches}
+        if named := {i: branch for i, branch in by_id.items() if i in ids}:
+            found[source_id] = named
+    return found
 
 
 def _is_before(clone: Path, commit: str, head: str) -> bool:

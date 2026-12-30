@@ -355,14 +355,11 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
 
         The check finds the clones once the first pass has read the scopes.
         """
-        readers: list[OnList] = []
-        if keep_last_policy() is KeepLastPolicy.redis:
-            copies = PolicyCopies(
-                Path(opal_server_config.BASE_DIR), self._scopes, self._service.branches
-            )
-            readers.append(copies.on_list)
-            self._tasks.append(asyncio.create_task(copies.run()))
+        copies = _policy_copies(self._scopes, self._service)
+        readers: list[OnList] = [] if copies is None else [copies.on_list]
         check = RemoteCheckTask(self._service, readers)
+        if copies is not None:
+            self._tasks.append(asyncio.create_task(copies.run(check)))
         self._service.remote_check = check
         self._tasks.append(asyncio.create_task(check.run()))
 
@@ -668,6 +665,13 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             )
 
 
+def _policy_copies(scopes: ScopeRepository, service: ScopesService) -> PolicyCopies | None:
+    """The copies of lost branches' policies in Redis, if SCOPES_KEEP_LAST_POLICY asks for them."""
+    if keep_last_policy() is not KeepLastPolicy.redis:
+        return None
+    return PolicyCopies(Path(opal_server_config.BASE_DIR), scopes, service.branches)
+
+
 async def _clones_to_start_from(scopes: ScopeRepository) -> ClonesOnDisk | None:
     """What this server has on its disk to start from; None when it starts as a new one.
 
@@ -745,7 +749,12 @@ async def _preload(scopes: ScopeRepository, service: ScopesService) -> float:
     # repacks.
     sync_started = time.monotonic()
     if on_disk is None:
-        await service.sync_scopes(notify_on_changes=False, run_due_repacks=False)
+        copies = _policy_copies(scopes, service)
+        await service.sync_scopes(
+            notify_on_changes=False,
+            run_due_repacks=False,
+            on_fetched=None if copies is None else copies.ask_for_unfetched,
+        )
     else:
         await service.clone_for_start(on_disk.to_clone_before_ready(), on_disk.stored)
     sync_seconds = time.monotonic() - sync_started

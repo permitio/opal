@@ -585,6 +585,7 @@ opal_server.redis_utils:RedisDB class ()
 opal_server.redis_utils:RedisDB.__init__ function (redis_url)
 opal_server.redis_utils:RedisDB.close async function ()
 opal_server.redis_utils:RedisDB.delete async function (key)
+opal_server.redis_utils:RedisDB.delete_hash_fields async function (key, fields)
 opal_server.redis_utils:RedisDB.expire async function (key, seconds)
 opal_server.redis_utils:RedisDB.get async function (key)
 opal_server.redis_utils:RedisDB.get_many async function (keys)
@@ -721,10 +722,10 @@ opal_server.scopes.owed_fetches:WantedCommit.head attribute required
 opal_server.scopes.policy_copies module
 opal_server.scopes.policy_copies:PolicyCopies class ()
 opal_server.scopes.policy_copies:PolicyCopies.__init__ function (base_dir, scopes, branches)
+opal_server.scopes.policy_copies:PolicyCopies.ask_for_unfetched async function (since, tracked)
 opal_server.scopes.policy_copies:PolicyCopies.on_list async function (seen)
 opal_server.scopes.policy_copies:PolicyCopies.read async function (fetcher)
-opal_server.scopes.policy_copies:PolicyCopies.run async function ()
-opal_server.scopes.policy_copies:branch_id function (source_id, branch)
+opal_server.scopes.policy_copies:PolicyCopies.run async function (check)
 opal_server.scopes.policy_copies:copy_key function (source_id, branch, filters)
 opal_server.scopes.purge module
 opal_server.scopes.purge:LeaderScopePurger class ()
@@ -897,6 +898,7 @@ opal_server.scopes.service:NewCommitsCallbacks.trigger_notification async functi
 opal_server.scopes.service:NoticeNotSentError class (Exception)
 opal_server.scopes.service:NoticeNotSentError.__init__ function (reason, cause)
 opal_server.scopes.service:NoticeNotSentError.reason attribute
+opal_server.scopes.service:OnFetched type alias
 opal_server.scopes.service:ScopesService class ()
 opal_server.scopes.service:ScopesService.__init__ function (base_dir, scopes, pubsub_endpoint, *, source_changes=...)
 opal_server.scopes.service:ScopesService.branches attribute
@@ -917,7 +919,7 @@ opal_server.scopes.service:ScopesService.source_ids function ()
 opal_server.scopes.service:ScopesService.still_named async function (source_id, branches)
 opal_server.scopes.service:ScopesService.stop async function ()
 opal_server.scopes.service:ScopesService.sync_scope async function (*, scope_id=..., scope=..., hinted_hash=..., force_fetch=..., notify_on_changes=..., req_time=..., honor_backoff=..., notify_all=..., expected_source_id=..., fresh_within=..., also_branches=..., counts_in_backoff=...)
-opal_server.scopes.service:ScopesService.sync_scopes async function (*, only_poll_updates=..., notify_on_changes=..., honor_backoff=..., run_due_repacks=...)
+opal_server.scopes.service:ScopesService.sync_scopes async function (*, only_poll_updates=..., notify_on_changes=..., honor_backoff=..., run_due_repacks=..., on_fetched=...)
 opal_server.scopes.service:ScopesService.tell_owed_scopes async function ()
 opal_server.scopes.service:ScopesService.tell_refused_scopes async function ()
 opal_server.scopes.service:is_rego_source_file function (f, extensions=...)
@@ -995,6 +997,15 @@ opal_server.scopes.token_cutoffs:TokenCutoffs.refresh async function ()
 opal_server.scopes.token_cutoffs:TokenCutoffs.refuses function (claims)
 opal_server.scopes.token_cutoffs:TokenCutoffs.run async function ()
 opal_server.scopes.token_cutoffs:token_cutoff_refusal function (issued_before)
+opal_server.scopes.wanted_copies module
+opal_server.scopes.wanted_copies:WantedCopies class ()
+opal_server.scopes.wanted_copies:WantedCopies.__init__ function (redis_db)
+opal_server.scopes.wanted_copies:WantedCopies.ask_for async function (branch_ids)
+opal_server.scopes.wanted_copies:WantedCopies.read async function ()
+opal_server.scopes.wanted_copies:WantedCopies.take_off async function (branch_ids)
+opal_server.scopes.wanted_copies:branch_id function (source_id, branch)
+opal_server.scopes.wanted_copies:branches_in function (clone, branches)
+opal_server.scopes.wanted_copies:branches_not_brought function (clone, branches, since)
 opal_server.security module
 opal_server.security.api module
 opal_server.security.api:RESERVED_CLAIMS attribute

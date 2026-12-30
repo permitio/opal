@@ -9,7 +9,7 @@ from redis.backoff import NoBackoff
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Collection, Sequence
 
     from pydantic import BaseModel
 
@@ -61,7 +61,7 @@ class RedisDB:
         # closes idle connections, the pool hands out closed connections as
         # open ones, and the first command on each would fail. A Redis that
         # is down fails the second try too. GET, SET, DEL, EXPIRE, SCAN, HGET, HSET,
-        # HSCAN and a pipeline of GET or of HGET can each be sent twice, and so can
+        # HDEL, HSCAN and a pipeline of GET or of HGET can each be sent twice, and so can
         # replace_many()'s pipeline: a key it stored before its connection was
         # lost is reported as stored, unless another write changed it in
         # between. set_if_absent() reports such a key as not stored.
@@ -321,6 +321,15 @@ class RedisDB:
             value: The text to store.
         """
         await self._redis.hset(key, field, value)
+
+    async def delete_hash_fields(self, key: str, fields: Collection[bytes | str]) -> None:
+        """Delete ``fields`` of the hash ``key``; one it does not have is left out.
+
+        Args:
+            key: The key of the hash.
+            fields: The fields to delete, at least one.
+        """
+        await self._redis.hdel(key, *fields)
 
     async def hash_pages(self, key: str) -> AsyncIterator[dict[bytes, bytes]]:
         """Yield the fields and values of the hash ``key``, about _SCAN_COUNT of them at a time.
