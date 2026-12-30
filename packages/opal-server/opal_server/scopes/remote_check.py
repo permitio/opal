@@ -278,8 +278,9 @@ class _Source:
     # When its last check ended.
     checked: float = -math.inf
     running: bool = False
-    # Asked for by ``hurry`` since its last check began, and whether another
-    # server found its branches missing too.
+    # Asked for by ``hurry`` since its last check began, or since its host, which
+    # was down, answers again; and whether another server found its branches
+    # missing too.
     hurried: bool = False
     noted_elsewhere: bool = False
     # Asked for by ``hurry``, or given no answer the last time, and no answer since.
@@ -292,7 +293,7 @@ class _Source:
     refusals: int = 0
     # It got no answer where another source of its host did.
     alone: bool = False
-    # Its host answers again, and it had no list since.
+    # Its host, which was down, answers again, and it was not asked itself since.
     cut_off: bool = False
     # Trouble of this server's own kept its last check from its end.
     own_trouble: bool = False
@@ -320,7 +321,8 @@ class RemoteCheckTask:
     somebody has to repair it, after twice as long each time. When a source got no
     answer, another one of its host is asked at once, to tell a host that is down
     from a repository that is broken. While a host is down, one of its sources
-    is tried every _RETRY_PACE, and once one is answered they are all due.
+    is tried every _RETRY_PACE, and once one is answered they are all due: first
+    those of SCOPES_READY_REQUIRED_REPOS.
 
     Used on one event loop.
 
@@ -527,7 +529,7 @@ class RemoteCheckTask:
             due = [source for source in due if not _may_hang(source)]
         if lane is None or not due:
             return None
-        source = min(due, key=lambda s: (not s.hurried, s.checked))
+        source = min(due, key=_turn)
         self._lanes_taken[lane] = _may_hang(source)
         source.host.lane = lane
         source.running, source.hurried = True, False
@@ -697,6 +699,7 @@ class RemoteCheckTask:
         if failure is _Failure.NOT_ASKED:
             self._not_asked(source, error)
             return
+        source.cut_off = False
         source.failures += 1
         source.refusals = source.refusals + 1 if failure is _Failure.REFUSED else 0
         source.awaited = failure is _Failure.NO_ANSWER
@@ -744,6 +747,8 @@ class RemoteCheckTask:
         if host.silent:
             host.silent = False
             for other in others:
+                # All are due now: one that was hurried while the host was down is not ahead.
+                other.hurried = False
                 other.due, other.cut_off = min(other.due, now), True
                 other.awaited = False
             if others:
@@ -769,6 +774,8 @@ class RemoteCheckTask:
             other.due = min(other.due, _now())
             return
         host.silent = True
+        for each in host.sources:
+            each.cut_off = False
         if others:
             logger.warning(
                 "The git host {host} does not answer: until it does, one of its {count} scope "
@@ -807,6 +814,15 @@ def _candidates(host: _Host) -> list[_Source]:
 
 def _due(source: _Source) -> float:
     return source.host.due if source.host.silent else source.due
+
+
+def _turn(source: _Source) -> tuple[bool, bool, float]:
+    """Sort the sources that are due by which is checked first.
+
+    A required one goes before others only for its first check after its host was down, whose
+    other sources may be many. At all other times it waits its turn.
+    """
+    return not source.hurried, not (source.cut_off and source.required), source.checked
 
 
 def _may_hang(source: _Source) -> bool:

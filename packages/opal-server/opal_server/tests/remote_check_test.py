@@ -346,10 +346,12 @@ async def test_the_checks_are_spread_over_the_interval(monkeypatch: pytest.Monke
 
 @pytest.mark.asyncio
 async def test_the_source_that_waited_longest_goes_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before a required one that waited less, too."""
     _every(monkeypatch, 300)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 2)
-    slow = _Repo("r0", "r0.example")
-    server = _Server(slow, _Repo("r1", "r1.example"), _Repo("r2", "r2.example"))
+    slow, required = _Repo("r0", "r0.example"), _Repo("r2", "r2.example")
+    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [required.url])
+    server = _Server(slow, _Repo("r1", "r1.example"), required)
     async with _Kit(server).running() as kit:
         for _ in range(3):
             await kit.advance(100)
@@ -560,10 +562,37 @@ async def test_a_host_that_is_down_is_asked_for_one_source_at_a_time(
                 repo.error = None
             await kit.advance(30)
 
-    assert server.asked[6:] == ["r0", "r1", "r3", "r4", "r2"]
+    assert server.asked[6:] == ["r0", "r2", "r1", "r3", "r4"]
     assert server.back == server.asked[6:], "what waited for the host is not fetched at once"
     assert len(kit.lists) == 5
     assert server.most_at_once == 1
+
+
+@pytest.mark.asyncio
+async def test_once_a_host_answers_its_required_repository_goes_before_its_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Also before those whose fetch failed meanwhile: how long it waits is not up to them."""
+    _every(monkeypatch, 3600)
+    repos = [_Repo(f"r{i}") for i in range(50)]
+    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [repos[25].url])
+    for repo in repos:
+        repo.error = GitCliTimeoutError("git ran past its timeout")
+    server = _Server(*repos)
+    async with _Kit(server).running() as kit:
+        await kit.hurry("r0")
+        assert server.asked == ["r0", "r25"], "the host was not found to be down"
+        for repo in repos:
+            await kit.hurry(repo.name)
+        assert len(server.asked) == 2
+
+        for repo in repos:
+            repo.error = None
+        await kit.advance(30)
+
+    _, second, *_ = back = server.asked[2:]
+    assert second == "r25"
+    assert sorted(back) == sorted(server.repos), "not every repository was checked once"
 
 
 @pytest.mark.parametrize(

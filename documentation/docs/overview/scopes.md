@@ -1390,7 +1390,9 @@ Until there is one, the server doesn't try the failed fetch again, so a host
 that hangs keeps one git process waiting and not two. A repository that refuses
 the server, for example because its key was revoked, is asked less often each
 time, up to an hour apart. When the repository answers again, the server fetches
-what it missed at once, without a refresh.
+what it missed at once, without a refresh. When a git host answers again, all of
+its repositories are checked, first those of
+[`OPAL_SCOPES_READY_REQUIRED_REPOS`](/getting-started/configuration#opal_scopes_ready_required_repos).
 
 Every server checks every repository, so weigh the number of both against the
 limits of your git host.
