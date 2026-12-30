@@ -22,6 +22,7 @@ from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource
 from opal_common.topics.publisher import ScopedServerSideTopicPublisher
 from opal_common.topics.utils import policy_topics
+from opal_server import source_trouble
 from opal_server.backbone import FreezingPubSubEndpoint, PublishFrozenError
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
@@ -77,6 +78,7 @@ if TYPE_CHECKING:
     from fastapi_websocket_pubsub import PubSubEndpoint
     from opal_common.git_utils.commit_viewer import VersionedFile
     from opal_common.schemas.policy import PolicyUpdateMessageNotification
+    from opal_server.scopes.remote_check import CheckedClone, RemoteCheck
     from opal_server.scopes.source_changes import SourceChanges
 
 # How many of one clone's scopes a sync pass syncs at once, in the clone's one
@@ -648,6 +650,22 @@ async def _remove_deleted_scope_clone(safe_path: str, scope_id: str) -> None:
             )
 
 
+async def _in_time[T](read: Awaitable[T]) -> T:
+    """A read of the store, bounded by SCOPES_STORE_READ_TIMEOUT (0 or less: no bound).
+
+    Raises:
+        TimeoutError: it took longer.
+    """
+    timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
+    if timeout <= 0:
+        return await read
+    try:
+        return await asyncio.wait_for(read, timeout=timeout)
+    except TimeoutError:
+        msg = f"reading the scopes took more than {timeout:g}s"
+        raise TimeoutError(msg) from None
+
+
 class _ToldAs(NamedTuple):
     """What a scope's clients were told of: the head of a branch, as these filters show it."""
 
@@ -705,6 +723,8 @@ class ScopesService:
         self.owed = OwedScopes()
         # The clones that are to be fetched again, which fetch_owed_clones does.
         self.fetches = OwedFetches()
+        # The leader's check of the repositories' branch lists; None while it is off.
+        self.remote_check: RemoteCheck | None = None
         self._known_commits = _KnownCommits()
         # (source id, NoticeNotSentError.reason) of what kept notices from
         # going out and was logged, until no scope is owed one.
@@ -963,6 +983,27 @@ class ScopesService:
             self._owe_fetch(source_id, source.url, [source.branch], refreshed=not for_a_pass)
         if fetcher.hint_unmet and hinted_hash is not None:
             await self._look_for(source_id, source, hinted_hash)
+        self._tell_remote_check(source_id, fetcher)
+
+    def _tell_remote_check(self, source_id: str, fetcher: GitPolicyFetcher) -> None:
+        """Tell the remote check of a sync's fetch, if the source is to be checked for it.
+
+        After a failed one it is checked at once, which shows whether the remote answers at all.
+        But only after the first of a source that somebody has to repair: the check has a pace of
+        its own for such a source.
+        """
+        if self.remote_check is None:
+            return
+        if fetcher.fetched != frozenset():
+            self.remote_check.fetched(source_id)
+            return
+        trouble = source_trouble.troubles.get(source_id)
+        if (
+            fetcher.fetch_failed
+            and trouble is not None
+            and (trouble.kind is TroubleKind.UNREACHABLE or trouble.failures == 1)
+        ):
+            self.remote_check.hurry(source_id)
 
     def _owe_fetch(
         self, source_id: str, url: str, branches: Iterable[str], *, refreshed: bool
@@ -1101,7 +1142,7 @@ class ScopesService:
         )
 
     async def _stored_scope_on(
-        self, source_id: str, branches: Collection[str], *, or_else: str | None = None
+        self, source_id: str, branches: Collection[str] | None, *, or_else: str | None = None
     ) -> Scope | None:
         """Read a stored scope that is on one of some branches of a clone, the first ones first.
 
@@ -1110,22 +1151,117 @@ class ScopesService:
 
         Args:
             source_id: The clone's.
-            branches: The branches.
+            branches: The branches; None for any.
             or_else: A scope that may be on them although the index does not know it.
         """
         tracked = self.branches.on(source_id)
-        known = itertools.chain.from_iterable(tuple(tracked.get(b, ())) for b in branches)
+        among = tracked if branches is None else branches
+        known = itertools.chain.from_iterable(tuple(tracked.get(b, ())) for b in among)
         for scope_id in itertools.chain(known, () if or_else is None else (or_else,)):
             try:
                 scope = await self._scopes.get(scope_id)
             except ScopeNotFoundError:
                 self.forget_scope(scope_id)
                 continue
-            now_on = GitPolicyFetcher.source_id(scope.policy)
-            self.branches.note(scope_id, now_on, scope.policy.branch)
-            if now_on == source_id and scope.policy.branch in branches:
+            if self._note_read(scope) == source_id and (
+                branches is None or scope.policy.branch in branches
+            ):
                 return scope
         return None
+
+    def _note_read(self, scope: Scope) -> str:
+        """Have the index say what a scope's record, just read, says; the source id it is on."""
+        source_id = GitPolicyFetcher.source_id(scope.policy)
+        self.branches.note(scope.scope_id, source_id, scope.policy.branch)
+        return source_id
+
+    def source_ids(self) -> Collection[str]:
+        """The source id of every clone that stored scopes are on, by the index.
+
+        This and the next four are what the remote check asks (StoredClones).
+        """
+        return self.branches.source_ids()
+
+    def branches_of(self, source_id: str) -> Collection[str]:
+        """The branches of a clone that stored scopes are on, by the index."""
+        return self.branches.on(source_id).keys()
+
+    async def open_clone(self, source_id: str) -> GitPolicyFetcher | None:
+        """Read the record of a scope on a clone, for the source and credentials it has now."""
+        scope = await _in_time(self._stored_scope_on(source_id, None))
+        if scope is None:
+            return None
+        return GitPolicyFetcher(self._base_dir, scope.scope_id, scope.policy)
+
+    async def still_named(self, source_id: str, branches: Collection[str]) -> Collection[str]:
+        """Those of some branches of a clone that a scope is on by its record, read now.
+
+        One scope of each branch is read at a time, and another one only where that one is gone or
+        moved, which corrects the index.
+        """
+        tracked = self.branches.on(source_id)
+        unread = {branch: iter(tuple(tracked.get(branch, ()))) for branch in branches}
+        named: set[str] = set()
+        while unread:
+            asked = {branch: next(scope_ids, None) for branch, scope_ids in unread.items()}
+            scope_ids = [scope_id for scope_id in asked.values() if scope_id is not None]
+            stored = await _in_time(self._scopes.get_many(scope_ids)) if scope_ids else {}
+            for branch, scope_id in asked.items():
+                scope = None if scope_id is None else stored.get(scope_id)
+                if scope is not None:
+                    if self._note_read(scope) == source_id and scope.policy.branch == branch:
+                        named.add(branch)
+                elif scope_id is not None:
+                    self.forget_scope(scope_id)
+                if scope_id is None or branch in named:
+                    del unread[branch]
+        return named
+
+    def note_answer(
+        self, source_id: str, clone: CheckedClone, behind: Collection[str], *, again: bool
+    ) -> None:
+        """Act on a good list of a remote's branches: clear old trouble, fetch what is behind.
+
+        A clone whose fetches fail although its remote answers keeps their pace: that of the
+        ``fetches`` list, or, when somebody has to repair it, that of the source's backoff.
+
+        Args:
+            source_id: The clone's.
+            clone: The clone.
+            behind: The branches whose commit on the remote the clone does not have, if any.
+            again: The remote answers again: what failed because it did not is due now.
+        """
+        if again or not (behind or source_id in self.fetches):
+            clone.note_remote_answers()
+        elif (
+            source_trouble.kind_of(source_id) is TroubleKind.NO_ACCESS
+            and GitPolicyFetcher.backoff_left(source_id) > 0
+        ):
+            return
+        wanted = dict.fromkeys(behind, False)
+        if again:
+            # A scope that moved while the remote could not be read is still to be told of it,
+            # and its branch may not have changed since.
+            for branch, scope_ids in self.branches.on(source_id).items():
+                if any(self._owes_every_directory(scope_id) for scope_id in tuple(scope_ids)):
+                    wanted[branch] = True
+        wanted = {b: asked for b, asked in wanted.items() if GitPolicyFetcher.can_be_fetched(b)}
+        host = source_host(clone.source.url) or source_id
+        if self.fetches.behind(source_id, host, wanted, due_now=again) and behind:
+            logger.info(
+                "The remote of {url} has other commits than this server's clone on {count} of "
+                "the branches that stored scopes name: fetching them",
+                url=redact_url(clone.source.url),
+                count=len(behind),
+            )
+
+    def _check_awaits(self, source_id: str) -> bool:
+        """Whether a clone's remote did not answer its last fetch, nor the remote check since."""
+        return (
+            self.remote_check is not None
+            and source_trouble.kind_of(source_id) is TroubleKind.UNREACHABLE
+            and self.remote_check.awaits_answer(source_id)
+        )
 
     async def fetch_owed_clones(self) -> None:
         """Fetch the clones on the ``fetches`` list as they come due, until cancelled.
@@ -1139,10 +1275,20 @@ class ScopesService:
 
         Its failures do not count towards the source's backoff, which would keep the next refresh
         waiting for long after the host is back. After RETRY_TIME they do, and the backoff says
-        when the next one is.
+        when the next one is. So do those of a source whose last one somebody has to repair: the
+        remote check has it tried again, as far apart as the backoff says (note_answer).
+
+        While the remote check waits for a remote that did not answer, the clone is only put off:
+        a fetch would be a second git that waits for the same host. The check has it fetched at
+        once when the remote answers again.
         """
-        counts = self.fetches.past_retry_time(source_id)
+        counts = (
+            self.fetches.past_retry_time(source_id)
+            or source_trouble.kind_of(source_id) is TroubleKind.NO_ACCESS
+        )
         try:
+            if self._check_awaits(source_id):
+                return
             owed = self.fetches.asks(source_id, self.branches.on(source_id))
             scope = await self._stored_scope_on(source_id, owed)
             if scope is None:

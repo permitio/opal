@@ -11,7 +11,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
-from typing import Any, cast, override
+from typing import Any, ClassVar, cast, override
 
 import pygit2
 import pytest
@@ -496,6 +496,51 @@ async def test_the_orphan_sweep_runs_on_the_leader_when_on(
         orphans = t._orphans
         assert isinstance(orphans, _IdleSweep)
         assert orphans.runs == (1 if interval else 0)
+    finally:
+        for task in t._tasks:
+            task.cancel()
+        await asyncio.gather(*t._tasks, return_exceptions=True)
+
+
+class _IdleCheck:
+    """The remote check, which asks for nothing here."""
+
+    made: ClassVar[list[_IdleCheck]] = []
+
+    def __init__(self, stored: object) -> None:
+        self.stored = stored
+        self.runs = 0
+        self.made.append(self)
+
+    async def run(self) -> None:
+        self.runs += 1
+        await asyncio.Event().wait()
+
+
+@pytest.mark.usefixtures("_noop_base_start")
+@pytest.mark.parametrize("interval", [300.0, 0.0])
+@pytest.mark.asyncio
+async def test_the_remote_check_runs_on_the_leader_when_on(
+    interval: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The syncs then tell it of their fetches. Off, there is none: no task, no read, no git."""
+    monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_REMOTE_CHECK_INTERVAL", interval)
+    monkeypatch.setattr(task_module, "RemoteCheckTask", _IdleCheck)
+    monkeypatch.setattr(_IdleCheck, "made", [])
+    service = _Recorder([])
+    t = _task(service)
+
+    await t.start()
+    try:
+        await asyncio.sleep(0)
+        if interval:
+            [check] = _IdleCheck.made
+            assert (check.stored, check.runs) == (service, 1)
+            assert service.remote_check is check
+        else:
+            assert _IdleCheck.made == []
+            assert service.remote_check is None
     finally:
         for task in t._tasks:
             task.cancel()

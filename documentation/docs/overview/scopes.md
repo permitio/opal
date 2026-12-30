@@ -1329,8 +1329,10 @@ name can't be looked up, is tried again until it works: after 5, 10, 20 and 40
 seconds, then every minute. So are the clones that a sync pass of every scope
 could not fetch. After 24 hours the source's
 [failure backoff](/getting-started/configuration#opal_scopes_git_backoff_base_seconds)
-sets the pace. A failure that somebody has to repair, such as a refused key or a
-repository that is gone, isn't tried again before the next refresh or sync pass.
+sets the pace. With the [regular check](#remote-check) on, the server waits for
+the check to get an answer from the repository, and then fetches at once. A
+failure that somebody has to repair, such as a refused key or a repository that
+is gone, isn't tried again before the next refresh or sync pass.
 
 A policy request with no `base_hash` (a client that holds
 no policy yet) first asks every server to fetch the scope's branch, and waits
@@ -1350,6 +1352,48 @@ an earlier ask on that worker, one that started before its commit was pushed,
 gets that 503 until the ask is older than the wait. With the wait off, such a
 request is served what the clone holds. The requests of a scope that was just
 [moved](#scope-moves) wait for a fetch too, whatever their `base_hash`.
+
+### Checking the repositories regularly {#remote-check}
+
+A server fetches when something asks it to: a refresh, a policy request, a sync
+pass. So it doesn't notice a commit that no refresh asked for. Nor does it
+notice that a branch is gone from the repository: a fetch works as before, and
+the clone keeps the branch.
+
+With
+[`OPAL_SCOPES_REMOTE_CHECK_INTERVAL`](/getting-started/configuration#opal_scopes_remote_check_interval)
+set, each server's leader asks every repository for the list of its branches
+once in that many seconds. This downloads no history. For the branches that
+stored scopes name, it compares the list with the clone:
+
+- **A branch has another commit.** The server fetches it, with all other such
+  branches of the repository in one fetch, and tells the clients of its scopes.
+  So with the check on, a server takes new commits by itself. Leave it off (the
+  default) if your refreshes decide when a commit goes out.
+- **A branch is gone from the repository.** A WARNING names it, and
+  `opal_server.scopes.lost_branches` counts it. Its scopes are served from the
+  clone as before, unless
+  [`OPAL_SCOPES_GIT_FETCH_PRUNE`](/getting-started/configuration#opal_scopes_git_fetch_prune)
+  is on: then the next fetch removes the branch from the clone too. A new server
+  has no clone, and can't serve these scopes until the branch is pushed again.
+- **Neither the repository nor the clone has the branch.** An ERROR says so, as
+  after a fetch (`Did not find target branch on remote`).
+
+Only a complete list says that a branch is gone, never a repository that doesn't
+answer or refuses the server. A list that is empty, or lacks more than half of
+the branches, is asked for again after 60 seconds before the server believes it.
+
+The check also finds out when a repository works again. After a failed fetch it
+asks at once, then every 30 seconds, and only one repository of a git host that
+doesn't answer. A list that takes longer than 60 seconds counts as no answer.
+Until there is one, the server doesn't try the failed fetch again, so a host
+that hangs keeps one git process waiting and not two. A repository that refuses
+the server, for example because its key was revoked, is asked less often each
+time, up to an hour apart. When the repository answers again, the server fetches
+what it missed at once, without a refresh.
+
+Every server checks every repository, so weigh the number of both against the
+limits of your git host.
 
 ### Readiness and the first clones
 

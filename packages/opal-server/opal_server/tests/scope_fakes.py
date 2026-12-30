@@ -8,7 +8,7 @@ fails, one that counts its reads) defines it next to its tests.
 """
 
 import asyncio
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Protocol
 from unittest.mock import NonCallableMock
 
@@ -89,6 +89,7 @@ class NothingOwed:
     """The part of a ScopesService that serves what is owed, for a stand-in that owes nothing."""
 
     owed = OwedScopes()
+    remote_check: object | None = None
 
     async def tell_owed_scopes(self) -> None:
         pass
@@ -189,6 +190,9 @@ class WritableScopeStore(PutNewOnPut):
         if scope_id not in self.scopes:
             raise ScopeNotFoundError(scope_id)
         return self.scopes[scope_id]
+
+    async def get_many(self, scope_ids: Sequence[str]) -> dict[str, Scope]:
+        return {s: self.scopes[s] for s in scope_ids if s in self.scopes}
 
     async def all(self) -> list[Scope]:
         return list(self.scopes.values())

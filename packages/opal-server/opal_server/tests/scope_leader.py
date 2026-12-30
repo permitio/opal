@@ -15,8 +15,10 @@ import pytest
 from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.schemas.policy import PolicyUpdateMessage
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.loop_clock import loop_turns
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.scopes.remote_check import RemoteCheckTask
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
@@ -153,6 +155,18 @@ class Leader:
             _running(self.service.fetch_owed_clones()),
         ):
             yield
+
+    @contextlib.asynccontextmanager
+    async def checking(self) -> AsyncGenerator[RemoteCheckTask]:
+        """The leader's check of the repositories runs within the block, and what it leads to."""
+        check = RemoteCheckTask(self.service)
+        self.service.remote_check = check
+        try:
+            async with self.trying_again(), _running(check.run()):
+                await loop_turns()
+                yield check
+        finally:
+            self.service.remote_check = None
 
     async def between_tries(self) -> None:
         """Wait until no try of an owed fetch runs: what comes next is a matter of time."""

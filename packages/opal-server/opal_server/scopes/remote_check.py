@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
+from opal_common.monitoring import metrics
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
     GitCliBusyError,
@@ -50,6 +51,8 @@ _SECOND_LIST_WAIT = 60.0
 _MOST_LANES = 4
 # Seconds between two looks for clones that came or went.
 _LOOK_PACE = 30.0
+# The most branches one log line names.
+_MOST_NAMED = 10
 
 
 def remote_check_interval() -> float:
@@ -105,6 +108,16 @@ class RemoteCheck(Protocol):
     async def check_now(self, source_id: str) -> RemoteList | None:
         """Check the source now, and return what its list says; None without a good list."""
 
+    def awaits_answer(self, source_id: str) -> bool:
+        """Whether the check is finding out if the source's remote answers, and has no answer yet.
+
+        A fetch tried meanwhile would only wait beside its list. False once the remote refused
+        us, which is an answer, and when this server does not get to ask it.
+        """
+
+    def fetched(self, source_id: str) -> None:
+        """Note that a fetch of the source worked: due now if it had lost or missing branches."""
+
 
 class CheckedClone(Protocol):
     """A clone and its source, as the record of a stored scope names it now.
@@ -123,11 +136,17 @@ class CheckedClone(Protocol):
     async def list_remote_branches(self, lane: int) -> Mapping[str, str]:
         """The commit of each branch of the source's remote, asked in ``lane``."""
 
+    def note_remote_answers(self) -> None:
+        """Drop what is kept of the source's failed fetches."""
+
+    def report_missing(self, branch: str) -> None:
+        """Count and log a branch that stored scopes name, and neither the remote nor we have."""
+
 
 class StoredClones(Protocol):
     """What the check asks of the server: which clones stored scopes use, and to fetch.
 
-    Its reads of the store are bounded in time: a check waits for them.
+    ScopesService is it. Its reads of the store are bounded in time: a check waits for them.
     """
 
     def source_ids(self) -> Collection[str]:
@@ -136,14 +155,23 @@ class StoredClones(Protocol):
     def branches_of(self, source_id: str) -> Collection[str]:
         """The branches of a clone that stored scopes name, as far as is known."""
 
-    async def open(self, source_id: str) -> CheckedClone | None:
+    async def open_clone(self, source_id: str) -> CheckedClone | None:
         """Read the record of a scope that uses the clone; None when no stored one does."""
 
     async def still_named(self, source_id: str, branches: Collection[str]) -> Collection[str]:
         """Those of ``branches`` that a scope still names, whose record is read for it now."""
 
-    def fetch(self, source_id: str, branches: Collection[str]) -> None:
-        """Have one fetch bring ``branches``, of which the clone has another commit or none."""
+    def note_answer(
+        self, source_id: str, clone: CheckedClone, behind: Collection[str], *, again: bool
+    ) -> None:
+        """Act on a good list.
+
+        Args:
+            source_id: The clone's source id.
+            clone: The clone.
+            behind: The branches one fetch is to bring: the clone has another commit, or none.
+            again: The remote, or its whole host, did not answer or refused us before.
+        """
 
 
 @dataclass(frozen=True)
@@ -153,8 +181,8 @@ class Comparison:
     lost: Mapping[str, str]
     present: Mapping[str, str]
     missing: frozenset[str]
-    # The remote has another commit than the clone, or the clone has none.
-    behind: frozenset[str]
+    # The remote has another commit, this one, than the clone, or the clone has none.
+    behind: Mapping[str, str]
 
 
 def compare(
@@ -179,7 +207,7 @@ def compare(
     lost: dict[str, str] = {}
     present: dict[str, str] = {}
     missing: set[str] = set()
-    behind: set[str] = set()
+    behind: dict[str, str] = {}
     for branch in named:
         ours, theirs = after.get(branch), listed.get(branch)
         if theirs is not None and theirs == ours:
@@ -187,12 +215,12 @@ def compare(
         elif ours != before.get(branch):
             continue
         elif theirs is not None:
-            behind.add(branch)
+            behind[branch] = theirs
         elif ours is not None:
             lost[branch] = ours
         else:
             missing.add(branch)
-    return Comparison(lost, present, frozenset(missing), frozenset(behind))
+    return Comparison(lost, present, frozenset(missing), behind)
 
 
 class _Failure(enum.Enum):
@@ -254,6 +282,8 @@ class _Source:
     # server found its branches missing too.
     hurried: bool = False
     noted_elsewhere: bool = False
+    # Asked for by ``hurry``, or given no answer the last time, and no answer since.
+    awaited: bool = False
     # Why the remote gave no list the last time it was asked; None after a good one.
     failure: _Failure | None = None
     # Checks in a row that the remote did not answer or refused, and those of
@@ -262,12 +292,19 @@ class _Source:
     refusals: int = 0
     # It got no answer where another source of its host did.
     alone: bool = False
+    # Its host answers again, and it had no list since.
+    cut_off: bool = False
     # Trouble of this server's own kept its last check from its end.
     own_trouble: bool = False
     # When a list was first not believed, until one is.
     doubted: float | None = None
-    # The branches that were lost or missing by the last list that was believed.
+    # The branches that were lost or missing by the last list that was believed, and
+    # those of them that were lost.
     gone: frozenset[str] = frozenset()
+    lost: frozenset[str] = frozenset()
+    # The commits a fetch was last asked to bring, by branch, and when.
+    asked_for: Mapping[str, str] = field(default_factory=dict)
+    asked_for_at: float = -math.inf
 
 
 class RemoteCheckTask:
@@ -350,7 +387,7 @@ class RemoteCheckTask:
             self._early[source_id] = self._early.get(source_id, False) or noted_elsewhere
             self._look_due = -math.inf
         else:
-            source.hurried = True
+            source.hurried = source.awaited = True
             source.noted_elsewhere = source.noted_elsewhere or noted_elsewhere
             source.due = min(source.due, _now())
         self._changed.set()
@@ -370,6 +407,18 @@ class RemoteCheckTask:
         self.hurry(source_id)
         return await answer
 
+    def awaits_answer(self, source_id: str) -> bool:
+        """See RemoteCheck. False when no check runs, too."""
+        source = self._sources.get(source_id)
+        awaited = source_id in self._early if source is None else source.awaited
+        return self._running and awaited
+
+    def fetched(self, source_id: str) -> None:
+        """See RemoteCheck."""
+        source = self._sources.get(source_id)
+        if source is not None and source.gone:
+            self.hurry(source_id)
+
     # --- which source is checked next ---------------------------------------------
 
     async def _look_for_clones(self) -> None:
@@ -380,6 +429,10 @@ class RemoteCheckTask:
         new when a sync has just fetched it.
         """
         self._look_due = _now() + _LOOK_PACE
+        metrics.gauge(
+            "opal_server.scopes.lost_branches",
+            sum(len(source.lost) for source in self._sources.values()),
+        )
         stored = frozenset(self._stored.source_ids())
         for source in tuple(self._sources.values()):
             if source.source_id not in stored and not source.running:
@@ -407,7 +460,7 @@ class RemoteCheckTask:
         found: list[_Source] = []
         for source_id in sorted(source_ids, key=lambda i: (self._unread[i], i)):
             try:
-                clone = await self._stored.open(source_id)
+                clone = await self._stored.open_clone(source_id)
             except Exception as e:  # noqa: BLE001  # logged; the next look reads it again
                 self._log_own_trouble(e, repeated=self._unread[source_id] > 0)
                 self._unread[source_id] += 1
@@ -508,7 +561,7 @@ class RemoteCheckTask:
         """Ask for the source's branches and act on them; None without a list that is believed."""
         source_id = source.source_id
         self._put_off(source, self._next_regular(source))
-        clone = await self._stored.open(source_id)
+        clone = await self._stored.open_clone(source_id)
         if clone is None:
             return None
         branches = frozenset(self._stored.branches_of(source_id))
@@ -518,11 +571,13 @@ class RemoteCheckTask:
         except Exception as e:  # noqa: BLE001  # logged, and tried again
             self._failed(source, e)
             return None
+        again = source.failures > 0 or source.cut_off or source.host.silent
         self._listed(source)
         after = await clone.commits_of(branches)
         found = compare(branches, listed, before, after)
-        if found.behind:
-            self._stored.fetch(source_id, found.behind)
+        if again or not _just_asked_for(source, found.behind):
+            source.asked_for, source.asked_for_at = found.behind, _now()
+            self._stored.note_answer(source_id, clone, found.behind, again=again)
         gone = found.missing.union(found.lost)
         if not self._believes(source, gone, among=len(branches), empty=not listed):
             return None
@@ -539,6 +594,9 @@ class RemoteCheckTask:
             present=found.present,
             missing=found.missing & source.gone,
         )
+        self._report_lost(source, seen.lost, listed)
+        for branch in sorted(seen.missing):
+            clone.report_missing(branch)
         await self._tell(seen)
         return seen
 
@@ -566,6 +624,31 @@ class RemoteCheckTask:
         )
         self._put_off(source, again)
         return False
+
+    def _report_lost(
+        self, source: _Source, lost: Mapping[str, str], listed: Collection[str]
+    ) -> None:
+        """Log the branches the remote lost since the last list, and those that are back."""
+        new = lost.keys() - source.lost
+        back = [branch for branch in source.lost if branch in listed]
+        source.lost = frozenset(lost)
+        if new:
+            logger.warning(
+                "The remote of {url} no longer lists {count} of the branches that stored scopes "
+                "name: {branches}. Until they are pushed again, their scopes get what this "
+                "server's clone still has of them",
+                url=source.url,
+                count=len(lost),
+                branches=_names([*sorted(new), *sorted(source.lost - new)]),
+            )
+        if back:
+            logger.info(
+                "The remote of {url} lists {count} of the branches again that it had lost: "
+                "{branches}",
+                url=source.url,
+                count=len(back),
+                branches=_names(sorted(back)),
+            )
 
     async def _tell(self, seen: RemoteList) -> None:
         for on_list in self._readers:
@@ -605,6 +688,7 @@ class RemoteCheckTask:
                 failures=source.failures,
             )
         source.failure, source.failures, source.refusals = None, 0, 0
+        source.cut_off = source.awaited = False
         self._host_answered(source)
 
     def _failed(self, source: _Source, error: Exception) -> None:
@@ -615,6 +699,7 @@ class RemoteCheckTask:
             return
         source.failures += 1
         source.refusals = source.refusals + 1 if failure is _Failure.REFUSED else 0
+        source.awaited = failure is _Failure.NO_ANSWER
         wait = _RETRY_PACE
         if failure is _Failure.REFUSED:
             # The exponent stays one a float can hold.
@@ -638,7 +723,7 @@ class RemoteCheckTask:
         """Note that this server did not get to ask the source's remote, or to use its list."""
         self._put_off(source, _now() + _RETRY_PACE)
         self._log_own_trouble(error, repeated=source.own_trouble)
-        source.own_trouble = True
+        source.own_trouble, source.awaited = True, False
 
     def _log_own_trouble(self, error: Exception, *, repeated: bool) -> None:
         """Log what keeps this server from a check, as a WARNING unless one said so already."""
@@ -659,7 +744,8 @@ class RemoteCheckTask:
         if host.silent:
             host.silent = False
             for other in others:
-                other.due = min(other.due, now)
+                other.due, other.cut_off = min(other.due, now), True
+                other.awaited = False
             if others:
                 logger.info(
                     "The git host {host} answers again: checking its {count} scope repositories",
@@ -691,6 +777,25 @@ class RemoteCheckTask:
                 count=len(host.sources),
                 pace=_RETRY_PACE,
             )
+
+
+def _just_asked_for(source: _Source, behind: Mapping[str, str]) -> bool:
+    """Whether a fetch was asked for these very commits a moment ago.
+
+    It may still run. Or it worked and did not bring them, from a Git host that answers from a
+    copy that is behind: asked for at once, they would be fetched over and over.
+    """
+    return (
+        bool(behind)
+        and behind.items() <= source.asked_for.items()
+        and _now() < source.asked_for_at + _RETRY_PACE
+    )
+
+
+def _names(branches: Sequence[str]) -> str:
+    """The first of some branches, for a log line, and how many more there are."""
+    more = len(branches) - _MOST_NAMED
+    return ", ".join(branches[:_MOST_NAMED]) + (f" and {more} more" if more > 0 else "")
 
 
 def _candidates(host: _Host) -> list[_Source]:

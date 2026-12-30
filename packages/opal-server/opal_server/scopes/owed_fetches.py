@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from opal_server.scopes.owed import retry_delay
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Container
+    from collections.abc import Collection, Container, Mapping
 
 # Seconds for which a failed fetch is tried again at retry_delay's pace. From then on the
 # source's failure backoff says when.
@@ -51,7 +51,7 @@ class _Clone:
     since: float
     due: float
     # The branches a fetch that failed was to bring, and whether a refresh asked for the branch
-    # (or only a sync pass did).
+    # (or only a sync pass or the remote check did).
     branches: dict[str, bool] = field(default_factory=dict)
     # Each commit that is looked for, and when that ends.
     wanted: dict[WantedCommit, float] = field(default_factory=dict)
@@ -70,9 +70,10 @@ class _SilentHost:
 class OwedFetches:
     """The clones that are to be fetched again, each with the time of its next try.
 
-    Syncs report to the list: ``failed``, ``brought`` and ``want``. One reader takes the clones as
-    they come due (``next_clone``), asks what to fetch (``asks``), and says when it is done
-    (``run_ended``). A clone is on the list once, and tried by one fetch at a time.
+    Syncs report to the list: ``failed``, ``brought`` and ``want``. So does the remote check:
+    ``behind``. One reader takes the clones as they come due (``next_clone``), asks what to fetch
+    (``asks``), and says when it is done (``run_ended``). A clone is on the list once, and tried
+    by one fetch at a time.
 
     While a host does not answer, one of its clones is tried at a time, in turn: each try waits
     for its whole timeout, and the others would wait beside it for the same host.
@@ -115,6 +116,37 @@ class OwedFetches:
         self._silent.setdefault(host, _SilentHost())
         self._changed.set()
         return first
+
+    def behind(
+        self, source_id: str, host: str, branches: Mapping[str, bool], *, due_now: bool = False
+    ) -> bool:
+        """Note that a remote, which just answered, has other commits than its clone.
+
+        The host's clones are not held back for it any more. One that is on the list for a failed
+        fetch keeps its pace, since a fetch can fail although the remote answers.
+
+        Args:
+            source_id: The clone's.
+            host: The host it is fetched from.
+            branches: The branches to fetch, if any, each with whether a refresh asked for it.
+            due_now: What made the clone's fetches fail is over: its next try does not wait.
+
+        Returns:
+            Whether one of the branches was not on the list before.
+        """
+        self._silent.pop(host, None)
+        self._changed.set()
+        clone = self._on_the_list(source_id, host) if branches else self._clones.get(source_id)
+        if clone is None:
+            return False
+        if branches and not clone.branches:
+            clone.since, clone.failures, clone.due = _now(), 0, _now()
+        if due_now:
+            clone.due = _now()
+        new = not branches.keys() <= clone.branches.keys()
+        for branch, refreshed in branches.items():
+            clone.branches[branch] = clone.branches.get(branch, False) or refreshed
+        return new
 
     def want(self, source_id: str, host: str, wanted: WantedCommit) -> bool:
         """Look for a commit which the last fetch of its branch did not bring.
@@ -167,7 +199,7 @@ class OwedFetches:
         return refreshed
 
     def only_a_pass_asked(self, source_id: str, branch: str) -> bool:
-        """Whether a branch is owed a fetch because of a sync pass that failed, and no refresh."""
+        """Whether a sync pass or the remote check had a branch fetched, and no refresh."""
         clone = self._clones.get(source_id)
         return clone is not None and clone.branches.get(branch) is False
 

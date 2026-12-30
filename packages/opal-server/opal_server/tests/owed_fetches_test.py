@@ -99,6 +99,61 @@ async def test_once_the_host_answers_its_other_clones_are_tried_at_once() -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_clone_that_is_behind_is_fetched_at_once_beside_another_of_its_host() -> None:
+    """The host just listed its branches, so it is not silent, whatever failed there before."""
+    clock = _StoppedClock()
+    fetches = OwedFetches()
+    fetches.failed("a", HOST, ["main"], refreshed=True)
+    clock.advance(RETRY_PACE[0])
+    assert await _due(fetches) == "a"
+
+    assert fetches.behind("b", HOST, {"dev": False, "env": False})
+
+    assert await _due(fetches) == "b"
+    assert fetches.asks("b", {"dev", "env"}) == ["dev", "env"]
+    assert fetches.only_a_pass_asked("b", "dev"), "every server checks for itself: not announced"
+
+
+@pytest.mark.asyncio
+async def test_a_clone_whose_fetches_fail_keeps_its_pace_until_its_remote_answers_again() -> None:
+    """A fetch can fail although the remote lists its branches, again and again."""
+    clock = _StoppedClock()
+    fetches = OwedFetches()
+    fetches.failed("a", HOST, ["main"], refreshed=True)
+    clock.advance(RETRY_PACE[0])
+    assert await _due(fetches) == "a"
+    fetches.run_ended("a")
+
+    assert not fetches.behind("a", HOST, {"main": False})
+    assert await _due(fetches) is None
+    assert fetches.behind("a", HOST, {"main": False, "dev": False})
+    assert await _due(fetches) is None
+
+    assert not fetches.behind("a", HOST, {}, due_now=True)
+    assert await _due(fetches) == "a"
+    assert fetches.brought("a", HOST, None) == {"main"}
+
+
+@pytest.mark.asyncio
+async def test_a_clone_a_commit_is_looked_for_in_is_fetched_at_once_when_it_is_behind() -> None:
+    fetches = OwedFetches()
+    fetches.want("a", HOST, WANTED)
+    assert await _due(fetches) is None
+
+    fetches.behind("a", HOST, {"dev": True})
+
+    assert await _due(fetches) == "a"
+    assert fetches.brought("a", HOST, {"dev"}) == {"dev"}
+
+
+@pytest.mark.asyncio
+async def test_a_remote_that_answers_puts_no_clone_on_the_list_that_lacks_nothing() -> None:
+    fetches = OwedFetches()
+    assert not fetches.behind("a", HOST, {}, due_now=True)
+    assert len(fetches) == 0
+
+
+@pytest.mark.asyncio
 async def test_a_fetch_settles_the_branches_it_asked_for_and_their_longer_names() -> None:
     """As the fetch does: it asks for ``release*``."""
     fetches = OwedFetches()

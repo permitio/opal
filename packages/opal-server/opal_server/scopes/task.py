@@ -45,6 +45,7 @@ from opal_server.scopes.last_policy import (
 from opal_server.scopes.orphans import OrphanCloneSweeper, orphan_sweep_interval
 from opal_server.scopes.purge import LeaderScopePurger
 from opal_server.scopes.readiness import required_clones, required_source_ids
+from opal_server.scopes.remote_check import RemoteCheckTask, remote_check_interval
 from opal_server.scopes.scope_repository import (
     ScopeNotFoundError,
     ScopeRepository,
@@ -243,8 +244,8 @@ class _SyncPassQueue:
 class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
     """The scopes leader's policy watcher: syncs every stored scope's policy source.
 
-    Runs the sync passes, the single-scope refreshes, the purge authorization
-    and the orphan sweep, on the leader alone.
+    Runs the sync passes, the single-scope refreshes, the purge authorization,
+    the orphan sweep and the remote check, on the leader alone.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -277,7 +278,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
 
     @override
     async def start(self) -> None:
-        """Start the leader's sync passes, purge authorization and orphan sweep."""
+        """Start the leader's sync passes, purge authorization, orphan sweep and remote check."""
         await super().start()
         # Leader-only purge authorization: this task starts only on the leader, so
         # registering here (not at worker boot) preserves the invariant that
@@ -332,6 +333,11 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         )
         if orphan_sweep_interval():
             self._tasks.append(asyncio.create_task(self._orphans.run()))
+        if remote_check_interval():
+            # It finds the clones once the pass above has read the scopes.
+            check = RemoteCheckTask(self._service)
+            self._service.remote_check = check
+            self._tasks.append(asyncio.create_task(check.run()))
 
     @override
     async def stop(self) -> None:

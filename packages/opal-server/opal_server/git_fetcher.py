@@ -5113,6 +5113,8 @@ class GitPolicyFetcher(PolicyFetcher):
         # it did, or had no need to. UNREACHABLE too when it was not tried (no
         # git slot free, the clone in use, the source in backoff).
         self.trouble: TroubleKind | None = None
+        # A clone or fetch of this sync was tried, and failed.
+        self.fetch_failed = False
         # The sync was asked for a commit, and did not find it on the scope's
         # branch before it fetched. Whether its fetch brought it is not in here.
         self.hint_unmet = False
@@ -5191,8 +5193,7 @@ class GitPolicyFetcher(PolicyFetcher):
         as the source's trouble (source_trouble).
         """
         kind = trouble_kind(err)
-        self._note_trouble(kind)
-        source_trouble.note_failure(self._source_id, kind)
+        self._note_failed_fetch(kind)
         if self._counts_in_backoff:
             GitPolicyFetcher.fetch_failures[self._source_id] = (
                 GitPolicyFetcher.fetch_failures.get(self._source_id, 0) + 1
@@ -5261,6 +5262,12 @@ class GitPolicyFetcher(PolicyFetcher):
         sync_pass = _running_sync_pass()
         if sync_pass is not None and kind is TroubleKind.UNREACHABLE:
             sync_pass.unreached.add(self._source_id)
+
+    def _note_failed_fetch(self, kind: TroubleKind) -> None:
+        """Note that a clone or fetch of this sync was tried and failed (``fetch_failed``)."""
+        self._note_trouble(kind)
+        self.fetch_failed = True
+        source_trouble.note_failure(self._source_id, kind)
 
     def _is_required_repo(self) -> bool:
         """Whether readiness waits for this source's repository (SCOPES_READY_REQUIRED_REPOS)."""
@@ -5336,8 +5343,7 @@ class GitPolicyFetcher(PolicyFetcher):
         logged at ERROR (_local_failure_level), but no backoff, which is for a
         source that fails.
         """
-        self._note_trouble(TroubleKind.UNREACHABLE)
-        source_trouble.note_failure(self._source_id, TroubleKind.UNREACHABLE)
+        self._note_failed_fetch(TroubleKind.UNREACHABLE)
         metrics.increment("opal_server.scopes.git_op_failures", tags={"op": op, "reason": "local"})
         logger.log(
             self._local_failure_level(),
@@ -5483,6 +5489,10 @@ class GitPolicyFetcher(PolicyFetcher):
         )
         if previous is not None:
             _emit_sources_in_backoff()
+
+    def note_remote_answers(self) -> None:
+        """Drop the source's failure history: its remote answers, and gave what was asked for."""
+        self._clear_source_backoff()
 
     @staticmethod
     def forget_source_backoff(source_id: str) -> None:
@@ -8401,14 +8411,21 @@ class GitPolicyFetcher(PolicyFetcher):
                 )
                 return
             sync_pass.missing_branches_logged.add(key)
+        self.report_missing(self._source.branch)
+
+    def report_missing(self, branch: str) -> None:
+        """Count and log that the remote lacks a branch that a scope on this source is on.
+
+        At the levels _report_missing_branch gives.
+        """
         metrics.increment("opal_server.scopes.missing_branches")
         logged = GitPolicyFetcher.missing_branches.setdefault(self._source_id, set())
-        first = self._source.branch not in logged
-        logged.add(self._source.branch)
+        first = branch not in logged
+        logged.add(branch)
         logger.log(
             "ERROR" if first or self._is_required_repo() else "DEBUG",
             "Did not find target branch on remote: {branch} ({url})",
-            branch=self._source.branch,
+            branch=branch,
             url=redact_url(self._source.url),
         )
 

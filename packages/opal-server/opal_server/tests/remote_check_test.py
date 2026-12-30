@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource
 from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_common.tests.loop_clock import LoopClock, loop_turns
@@ -37,6 +38,7 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes import remote_check
 from opal_server.scopes.remote_check import (
+    CheckedClone,
     Comparison,
     RemoteCheckTask,
     RemoteList,
@@ -99,6 +101,8 @@ class _Repo:
         self.git_left: set[str] | None = None
         # When its list was asked for.
         self.asked_at: list[float] = []
+        # The branches reported as missing, one entry for each report.
+        self.reported_missing: list[str] = []
         self.server: _Server | None = None
 
     @property
@@ -124,6 +128,13 @@ class _Repo:
                 raise self.error
             return dict(self.remote)
 
+    def note_remote_answers(self) -> None:
+        msg = "the server decides that, in note_answer"
+        raise AssertionError(msg)
+
+    def report_missing(self, branch: str) -> None:
+        self.reported_missing.append(branch)
+
 
 class _Server:
     """What a server knows of its scopes, without a store or git (a StoredClones)."""
@@ -138,6 +149,8 @@ class _Server:
         self.under_way: list[str] = []
         self.most_at_once = 0
         self.fetched: list[tuple[str, frozenset[str]]] = []
+        # The clones whose remote was said to answer again.
+        self.back: list[str] = []
         # The records read: of which clones, and to see which branches scopes still name.
         self.opened: list[str] = []
         self.looked_up: list[frozenset[str]] = []
@@ -165,7 +178,7 @@ class _Server:
     def branches_of(self, source_id: str) -> Collection[str]:
         return self.repos[source_id].named
 
-    async def open(self, source_id: str) -> _Repo | None:
+    async def open_clone(self, source_id: str) -> _Repo | None:
         self.opened.append(source_id)
         if source_id in self.unreadable:
             msg = "the store did not answer"
@@ -176,8 +189,14 @@ class _Server:
         self.looked_up.append(frozenset(branches))
         return self.repos[source_id].stored.intersection(branches)
 
-    def fetch(self, source_id: str, branches: Collection[str]) -> None:
-        self.fetched.append((source_id, frozenset(branches)))
+    def note_answer(
+        self, source_id: str, clone: CheckedClone, behind: Collection[str], *, again: bool
+    ) -> None:
+        assert clone is self.repos[source_id]
+        if behind:
+            self.fetched.append((source_id, frozenset(behind)))
+        if again:
+            self.back.append(source_id)
 
 
 class _Kit:
@@ -285,7 +304,7 @@ def test_what_a_list_means_for_a_branch(
         lost=_at(after) if expected == "lost" else {},
         present=_at(after) if expected == "present" else {},
         missing=frozenset(["env"] if expected == "missing" else []),
-        behind=frozenset(["env"] if expected == "behind" else []),
+        behind=_at(listed) if expected == "behind" else {},
     )
 
 
@@ -542,6 +561,7 @@ async def test_a_host_that_is_down_is_asked_for_one_source_at_a_time(
             await kit.advance(30)
 
     assert server.asked[6:] == ["r0", "r1", "r3", "r4", "r2"]
+    assert server.back == server.asked[6:], "what waited for the host is not fetched at once"
     assert len(kit.lists) == 5
     assert server.most_at_once == 1
 
@@ -579,6 +599,7 @@ async def test_a_source_that_does_not_answer_is_asked_every_30_s(
             await kit.advance(30)
 
     assert {seen.source_id for seen in kit.lists} == {"r0", "r1"}
+    assert server.back == ["r0"]
     assert len(_warnings(captured)) == 1, "the same failure is one WARNING"
 
 
@@ -614,6 +635,7 @@ async def test_a_source_somebody_has_to_repair_is_asked_ever_less(
         await kit.asked_again_after(refused, 3600)
 
     assert len(kit.lists) == 1
+    assert server.back == ["r0"]
 
 
 @pytest.mark.parametrize(
@@ -640,11 +662,110 @@ async def test_trouble_of_this_server_says_nothing_about_the_host(
             await kit.advance(500)
             for _ in range(3):
                 await kit.asked_again_after(repo, 30)
+            assert other.asked_at == []
+            assert kit.lists == []
 
-    assert other.asked_at == []
-    assert kit.lists == []
+            repo.error = None
+            await kit.asked_again_after(repo, 30)
+
+    assert server.back == [], "the remote was never away"
     assert len(_warnings(captured)) == 1
     assert "for a reason on this server" in _warnings(captured)[0]
+
+
+@pytest.mark.asyncio
+async def test_an_answer_is_awaited_from_the_question_until_the_remote_lists_its_branches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Meanwhile a failed fetch is not tried again: it would wait beside the list."""
+    _every(monkeypatch, 1000)
+    repo, server = _Repo("r0"), _Server()
+    server.add(repo)
+    kit = _Kit(server)
+    kit.check.hurry("r0")
+    assert not kit.check.awaits_answer("r0"), "no check runs, so none will tell"
+
+    async with kit.running():
+        assert server.asked == ["r0"]
+        assert not kit.check.awaits_answer("r0")
+
+        repo.error = GitCliTimeoutError("git ran past its timeout")
+        repo.held = asyncio.Event()
+        await kit.hurry("r0")
+        assert server.under_way == ["r0"]
+        assert kit.check.awaits_answer("r0")
+        repo.held.set()
+        await kit.settled()
+        assert kit.check.awaits_answer("r0")
+
+        repo.error = None
+        await kit.advance(30)
+        assert not kit.check.awaits_answer("r0")
+
+        # Of a clone that came since the check last looked.
+        server.add(_Repo("r1", "b.example"))
+        kit.check.hurry("r1")
+        assert kit.check.awaits_answer("r1")
+        await kit.settled()
+        assert not kit.check.awaits_answer("r1")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        GitCliError(128, "remote: Repository not found."),
+        UnusableBranchListError(0, "the list breaks off in the middle of a line"),
+        LowDiskSpaceError("the disk is full"),
+    ],
+    ids=["refused", "no list", "not asked"],
+)
+@pytest.mark.asyncio
+async def test_no_answer_is_awaited_from_a_remote_that_refuses_or_is_not_asked(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """A failed fetch that waited for a good list could wait for good, though it may work."""
+    _every(monkeypatch, 1000)
+    repo = _Repo("r0")
+    repo.error = error
+    server = _Server(repo)
+    async with _Kit(server).running() as kit:
+        await kit.hurry("r0")
+
+        assert server.asked == ["r0"]
+        assert not kit.check.awaits_answer("r0")
+
+
+@pytest.mark.asyncio
+async def test_once_a_host_answers_no_answer_is_awaited_from_its_other_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Their lists are asked for one at a time, and their fetches need not wait for that."""
+    _every(monkeypatch, 1000)
+    repos = [_Repo(f"r{i}") for i in range(3)]
+    for repo in repos:
+        repo.error = GitCliTimeoutError("git ran past its timeout")
+    server = _Server(*repos)
+
+    def _awaited() -> list[str]:
+        return [repo.name for repo in repos if kit.check.awaits_answer(repo.name)]
+
+    async with _Kit(server).running() as kit:
+        for repo in repos:
+            await kit.hurry(repo.name)
+        assert _awaited() == ["r0", "r1", "r2"]
+
+        for repo in repos:
+            repo.error, repo.held = None, asyncio.Event()
+        await kit.advance(30)
+        [first] = server.under_way
+        assert _awaited() == ["r0", "r1", "r2"]
+        held = server.repos[first].held
+        assert held is not None
+        held.set()
+        await kit.settled()
+
+        assert len(server.under_way) == 1, "the next list did not begin"
+        assert _awaited() == []
 
 
 @pytest.mark.asyncio
@@ -713,6 +834,153 @@ async def test_a_list_sorts_the_branches_that_scopes_name(monkeypatch: pytest.Mo
         )
     ]
     assert server.fetched == [("r0", frozenset({"created", *pushed}))]
+    assert repo.reported_missing == ["typo"]
+
+
+@pytest.mark.asyncio
+async def test_commits_that_a_fetch_did_not_bring_are_not_fetched_over_and_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A git host can answer a fetch from a copy that is behind its list of branches.
+
+    The next fetch of the same commits waits 30 s, however often the source is hurried. One of
+    newer commits does not.
+    """
+    _every(monkeypatch, 3600)
+    repo = _Repo("r0")
+    repo.remote["main"] = _NEW
+    server = _Server(repo)
+    async with _Kit(server).running() as kit:
+        for _ in range(3):
+            await kit.hurry("r0")
+        assert (len(server.asked), len(server.fetched)) == (3, 1)
+
+        repo.remote["main"] = _NEWER
+        await kit.hurry("r0")
+        assert len(server.fetched) == 2
+
+        await kit.advance(30)
+        await kit.hurry("r0")
+
+    assert len(server.fetched) == 3
+
+
+def _of_lost_branches(captured: CapturedRecords) -> list[tuple[str, str]]:
+    return [
+        (r["level"].name, r["message"])
+        for r in captured.deployed
+        if "that stored scopes name" in r["message"] or "that it had lost" in r["message"]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_loss_is_one_warning_until_more_is_lost_and_its_end_is_logged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One line for each repository, not for each branch or check."""
+    _every(monkeypatch, 300)
+    repo = _Repo("r0", branches=["main", "dev", "a", "b", "c"])
+    server = _Server(repo)
+    with capture_records() as captured:
+        async with _Kit(server).running() as kit:
+            for lost in (["b"], [], ["a"]):
+                for branch in lost:
+                    del repo.remote[branch]
+                await kit.advance(300)
+            repo.remote["b"] = _NEW
+            await kit.advance(300)
+
+    after = "Until they are pushed again, their scopes get what this server's clone still has"
+    assert _of_lost_branches(captured) == [
+        (
+            "WARNING",
+            (
+                "The remote of https://a.example/r0.git no longer lists 1 of the branches that "
+                f"stored scopes name: b. {after} of them"
+            ),
+        ),
+        (
+            "WARNING",
+            (
+                "The remote of https://a.example/r0.git no longer lists 2 of the branches that "
+                f"stored scopes name: a, b. {after} of them"
+            ),
+        ),
+        (
+            "INFO",
+            (
+                "The remote of https://a.example/r0.git lists 1 of the branches again that it "
+                "had lost: b"
+            ),
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_warning_of_a_loss_names_ten_branches_at_most(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _every(monkeypatch, 300)
+    branches = [f"b{i:02}" for i in range(30)]
+    repo = _Repo("r0", branches=branches)
+    for branch in branches[:12]:
+        del repo.remote[branch]
+    with capture_records() as captured:
+        async with _Kit(_Server(repo)).running() as kit:
+            await kit.advance(300)
+
+    [(_, message)] = _of_lost_branches(captured)
+    assert "no longer lists 12 of the branches" in message
+    assert f"name: {', '.join(branches[:10])} and 2 more. " in message
+
+
+@pytest.mark.asyncio
+async def test_the_number_of_lost_branches_is_sent_every_30_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Of all repositories together, without a name of any; 0 when nothing is lost."""
+    _every(monkeypatch, 300)
+    sent: list[tuple[str, float, object]] = []
+    monkeypatch.setattr(
+        metrics, "gauge", lambda name, value, tags=None: sent.append((name, value, tags))
+    )
+    repos = [_Repo(f"r{i}", f"{i}.example", ["main", "dev", "a", "b"]) for i in range(2)]
+    server = _Server(*repos)
+    async with _Kit(server).running() as kit:
+        assert sent == [("opal_server.scopes.lost_branches", 0, None)]
+        del repos[0].remote["a"], repos[0].remote["b"], repos[1].remote["a"]
+        await kit.advance(300)
+        del sent[:]
+        await kit.advance(30)
+        assert sent == [("opal_server.scopes.lost_branches", 3, None)]
+
+        del server.repos["r0"]
+        await kit.advance(30)
+        await kit.advance(30)
+
+    assert sent[-1] == ("opal_server.scopes.lost_branches", 1, None)
+
+
+@pytest.mark.parametrize("gone", ["lost", "missing", None])
+@pytest.mark.asyncio
+async def test_a_fetch_that_worked_has_a_source_with_lost_branches_checked(
+    monkeypatch: pytest.MonkeyPatch, gone: str | None
+) -> None:
+    """It may have brought them back, which only a list shows. Any other source is left alone."""
+    _every(monkeypatch, 3600)
+    repo = _Repo("r0", branches=["main", "dev"])
+    if gone is not None:
+        del repo.remote["dev"]
+    if gone == "missing":
+        del repo.clone["dev"]
+    server = _Server(repo)
+    async with _Kit(server).running() as kit:
+        await kit.hurry("r0")
+        kit.check.fetched("r0")
+        kit.check.fetched("unknown")
+        await kit.settled()
+
+    assert len(server.asked) == (1 if gone is None else 2)
 
 
 @pytest.mark.asyncio
@@ -732,6 +1000,7 @@ async def test_a_branch_no_stored_scope_names_any_more_is_no_loss(
         await kit.advance(300)
 
     assert [(seen.lost, seen.missing) for seen in kit.lists] == [({}, frozenset())] * 2
+    assert repo.reported_missing == []
     assert len(server.looked_up) == 1, "no record is read when every branch is there"
 
 
@@ -838,7 +1107,7 @@ class _ClonesWithGit:
         assert source_id == self.fetcher.clone_source_id
         return self.named
 
-    async def open(self, source_id: str) -> GitPolicyFetcher:
+    async def open_clone(self, source_id: str) -> GitPolicyFetcher:
         assert source_id == self.fetcher.clone_source_id
         return self.fetcher
 
@@ -846,9 +1115,11 @@ class _ClonesWithGit:
         assert source_id == self.fetcher.clone_source_id
         return branches
 
-    def fetch(self, source_id: str, branches: Collection[str]) -> None:
-        assert source_id == self.fetcher.clone_source_id
-        self.fetched.append(frozenset(branches))
+    def note_answer(
+        self, source_id: str, clone: CheckedClone, behind: Collection[str], *, again: bool
+    ) -> None:
+        assert (source_id, clone, again) == (self.fetcher.clone_source_id, self.fetcher, False)
+        self.fetched.append(frozenset(behind))
 
 
 def _fetcher(tmp_path: Path, origin: GitOrigin) -> GitPolicyFetcher:

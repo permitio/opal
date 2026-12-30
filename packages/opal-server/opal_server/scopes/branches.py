@@ -81,6 +81,10 @@ class TrackedBranches:
         ]:
             self.forget(scope_id)
 
+    def source_ids(self) -> list[str]:
+        """The source id of every clone that a scope is on."""
+        return list(self._on)
+
     def source_of(self, scope_id: str) -> str | None:
         """The source id of the clone a scope is on, or None for one that is not known."""
         entry = self._scopes.get(scope_id)
