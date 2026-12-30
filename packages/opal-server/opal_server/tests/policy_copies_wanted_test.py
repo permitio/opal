@@ -56,8 +56,11 @@ def fleet(tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
 
 @pytest.fixture
 def _no_pace(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A leader looks at the list again and again, without a wait."""
-    monkeypatch.setattr(policy_copies, "_WANTED_PACE", 0.0)
+    """A leader looks at the list every millisecond.
+
+    Without that pause it holds the GIL, and on Linux another thread can then wait seconds for it.
+    """
+    monkeypatch.setattr(policy_copies, "_WANTED_PACE", 0.001)
 
 
 async def _is_asked(fleet: Fleet, *branches: str) -> None:

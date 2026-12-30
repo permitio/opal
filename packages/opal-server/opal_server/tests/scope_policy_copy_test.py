@@ -186,10 +186,11 @@ class _NewServer:
 def fleet(tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch) -> Fleet:
     """Servers of the scopes ``s0`` on master and ``s1`` on dev.
 
-    Their leaders look for copies again and again, without a wait.
+    Their leaders look for copies every millisecond. Without that pause they hold the GIL, and on
+    Linux a request can then wait seconds for its thread to get it.
     """
     monkeypatch.setattr(refused_module, "NOTE_PACE", 0.02)
-    monkeypatch.setattr(policy_copies, "_WANTED_PACE", 0.0)
+    monkeypatch.setattr(policy_copies, "_WANTED_PACE", 0.001)
     fleet = Fleet(tmp_path / "servers", git_origin, monkeypatch)
     fleet.puts("s0", "master")
     fleet.puts("s1", "dev")
