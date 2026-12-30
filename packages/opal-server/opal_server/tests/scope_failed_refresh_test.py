@@ -301,6 +301,36 @@ async def test_a_source_that_somebody_has_to_repair_is_not_tried_again(
 
 
 @pytest.mark.asyncio
+async def test_a_sync_that_was_skipped_leaves_a_failed_refresh_to_be_tried_again(
+    tmp_path: Path, git_origin: GitOrigin, host: GitHost, monotonic: ManualClock
+) -> None:
+    """The key was repaired, and the refresh after that met a failure that passes by itself.
+
+    A policy request's sync is then skipped, for the source is still in the backoff of the refused
+    key. Without the change that ends the tries of the refresh, and its commit is not fetched.
+    """
+    clock = LoopClock()
+    leader = await _leader(tmp_path, git_scope("s0", git_origin.url, "master"))
+    host.fails = KEY_REJECTED
+    await leader.refresh("s0")
+    host.fails = GitCliLocalError(128, "fatal: no address for git.example.com")
+    await leader.refresh("s0")
+    pushed = git_origin.commit()
+    host.fails = None
+    del host.asked[:]
+
+    await leader.refresh("s0", honor_backoff=True, fresh_within=5.0)
+    assert host.asked == [], "the source is not in its backoff any more"
+    assert monotonic.now < GitPolicyFetcher.source_backoff[_source_id(leader)].next_attempt_at
+    async with leader.trying_again():
+        await loop_turns()
+        clock.advance(RETRY_PACE[-1])
+        await until(lambda: leader.clients.notices)
+
+    assert leader.clients.told("s0") == [pushed]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["deleted", "moved"])
 async def test_a_branch_no_stored_scope_is_on_any_more_is_not_fetched(
     tmp_path: Path, git_origin: GitOrigin, host: GitHost, change: str

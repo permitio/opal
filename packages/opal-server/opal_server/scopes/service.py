@@ -1070,7 +1070,10 @@ class ScopesService:
             await self._tell_after_fetch(source_id, source.url, asked, refreshed)
             self.refused.fetched(source_id, asked)
         if fetcher.trouble is TroubleKind.NO_ACCESS:
-            self.fetches.drop(source_id)
+            # A sync that was skipped only repeats why the source was backed off. A fetch that
+            # failed since for a reason that may pass is still to be tried again.
+            if fetcher.fetch_failed:
+                self.fetches.drop(source_id)
         elif fetcher.trouble is not None and GitPolicyFetcher.current_pass_started() is None:
             for_a_pass = bool(also_branches) and self.fetches.only_a_pass_asked(
                 source_id, source.branch
