@@ -1519,7 +1519,7 @@ then fetches nothing before its workers start:
   as after every sync pass of every scope.
 - A client that got a newer commit than the clone's from another server keeps
   it: its policy bundle request gets a 503 until the clone was fetched, and not
-  the older policy (unless `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS` is 0).
+  the older policy.
 - A scope that the clone has no record of telling a commit, such as one stored
   while the server was down, is told of none until a fetch of its branch works.
 - `OPAL_SCOPES_GIT_RECLONE_HUNG_ON_START` deletes nothing at such a start, and

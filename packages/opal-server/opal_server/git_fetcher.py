@@ -4567,6 +4567,11 @@ def _lock_is_busy(lock: asyncio.Lock) -> bool:
     return lock.locked() or any(not w.cancelled() for w in waiters)
 
 
+# The source id of each sync somebody asked for, such as a refresh's or a PUT's,
+# that waits for its clone's lock or holds it, once per sync (_lock_for_sync).
+_asked_syncs: list[str] = []
+
+
 class PolicyFetcherCallbacks:
     """What a policy fetcher calls when the branch it follows moves; this one does nothing."""
 
@@ -6110,12 +6115,14 @@ class GitPolicyFetcher(PolicyFetcher):
         # consume no git-executor slot, so it can never be refused by (or
         # contribute to) the SCOPES_GIT_MAX_ZOMBIES cap.
         #
-        # Not for a sync a policy request waits for while another sync has the
-        # clone: that one may not honour the backoff (a refresh, a PUT), and its
-        # fetch may be about to end it. Skipped now, this sync would write the
-        # FAILED mark, and the request would give up on a fetch that works.
-        lock = GitPolicyFetcher.repo_locks.get(self._source_id)
-        waits_for_another = fresh_within is not None and lock is not None and _lock_is_busy(lock)
+        # Not for a sync a policy request waits for while one that somebody
+        # asked for (a refresh, a PUT) has the clone or waits for it: that one
+        # does not honour the backoff, and its fetch may be about to end it.
+        # Skipped now, this sync would write the FAILED mark, and the request
+        # would give up on a fetch that works. A pass, or a fetch tried again,
+        # is not waited for: while the host hangs one of them has the clone for
+        # a whole timeout, again and again, and every request would be held.
+        waits_for_another = fresh_within is not None and self._source_id in _asked_syncs
         if honor_backoff and not waits_for_another and await self._skipped_in_backoff():
             return False
         # Into the clone's batch before waiting for its lock: a fetch that
@@ -6155,7 +6162,7 @@ class GitPolicyFetcher(PolicyFetcher):
         what it leaves, and a purge keeps the lock only of a source a stored
         scope still uses.
         """
-        async with GitPolicyFetcher.lock_source(self._source_id) as minted_lock:
+        async with self._lock_for_sync(honor_backoff=honor_backoff) as minted_lock:
             if minted_lock and not await self._scope_still_on_source():
                 # Popped under the lock: a sync of a scope stored on the
                 # source since, waiting for it, re-mints one (lock_source).
@@ -6201,6 +6208,31 @@ class GitPolicyFetcher(PolicyFetcher):
                     return False
                 await self._clone()
                 return False
+
+    @asynccontextmanager
+    async def _lock_for_sync(self, *, honor_backoff: bool) -> AsyncGenerator[bool]:
+        """lock_source for this sync, listed in _asked_syncs meanwhile if somebody asked for it.
+
+        Nobody asked for a sync that honours the backoff, for a pass's, or for a fetch tried
+        again. Such a try names the branches it is for (also_branches); it does not count in the
+        backoff at first, and does later.
+
+        Yields what lock_source yields.
+        """
+        asked = (
+            not honor_backoff
+            and self._counts_in_backoff
+            and not self._also_branches
+            and _running_sync_pass() is None
+        )
+        if asked:
+            _asked_syncs.append(self._source_id)
+        try:
+            async with GitPolicyFetcher.lock_source(self._source_id) as minted_lock:
+                yield minted_lock
+        finally:
+            if asked:
+                _asked_syncs.remove(self._source_id)
 
     async def _skipped_in_backoff(self) -> bool:
         """Skip a sync of a source serving out a failure backoff; whether it skipped it.

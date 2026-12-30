@@ -32,7 +32,7 @@ import os
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Hashable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Hashable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Never, TypedDict, cast
 
@@ -1840,11 +1840,30 @@ async def test_a_sync_that_finds_the_backoff_under_the_lock_writes_the_failed_ma
     assert fetch_mark_after(bed.clone, "master", before) is False
 
 
+def _hold_fetches(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold every fetch before its git; what is set once one runs, and what lets them go on."""
+    runs, goes_on = asyncio.Event(), asyncio.Event()
+    real = git_fetcher.cli_fetch
+
+    async def held(*args: Any, **kwargs: Any) -> None:
+        runs.set()
+        await goes_on.wait()
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(git_fetcher, "cli_fetch", held)
+    return runs, goes_on
+
+
 @pytest.mark.asyncio
-async def test_a_sync_a_request_waits_for_is_not_skipped_while_a_fetch_may_end_the_backoff(
-    tmp_path: Path, git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin]
+async def test_a_sync_a_request_waits_for_is_not_skipped_while_a_refresh_may_end_the_backoff(
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A refresh has the clone: it does not honour the backoff, and its fetch works.
+
+    The request's sync waits for it, and then fetches: the backoff is over.
 
     Mutation: looking at the backoff before the clone's lock writes the failed mark, and the
     request gives up on a branch that is about to be fetched.
@@ -1852,19 +1871,84 @@ async def test_a_sync_a_request_waits_for_is_not_skipped_while_a_fetch_may_end_t
     bed, _, _ = await _bed(tmp_path, git_http, make_origin)
     fetcher = GitPolicyFetcher(tmp_path, "live", bed.scope.policy)
     fetcher._record_source_failure(RuntimeError("down"))
-    before = time.time() - 0.001
+    refresh_fetches, goes_on = _hold_fetches(monkeypatch)
+    refresh = asyncio.ensure_future(
+        bed.service.sync_scope(scope_id="live", force_fetch=True, req_time=_now())
+    )
+    await refresh_fetches.wait()
+    # After the start of the refresh's fetch: only the request's own is dated later.
+    before = time.time()
 
-    async with GitPolicyFetcher.lock_source(fetcher.clone_source_id):
-        syncing = asyncio.ensure_future(
-            fetcher.fetch_and_notify_on_changes(
-                force_fetch=True, honor_backoff=True, req_time=_now(), fresh_within=10.0
-            )
+    syncing = asyncio.ensure_future(
+        fetcher.fetch_and_notify_on_changes(
+            force_fetch=True, honor_backoff=True, req_time=_now(), fresh_within=10.0
         )
-        await loop_turns()
-        del GitPolicyFetcher.source_backoff[fetcher.clone_source_id]
-    await syncing
+    )
+    await loop_turns()
+    goes_on.set()
+    await asyncio.gather(refresh, syncing)
 
     assert fetch_mark_after(bed.clone, "master", before) is True
+    assert git_fetcher._asked_syncs == [], "the refresh is over, and still waited for"
+
+
+async def _try_again(bed: _Bed) -> None:
+    await bed.service.sync_scope(
+        scope_id="live",
+        force_fetch=True,
+        req_time=_now(),
+        also_branches=["master"],
+        counts_in_backoff=False,
+    )
+
+
+async def _late_try_again(bed: _Bed) -> None:
+    """A try of a clone whose fetches have failed for so long that they count in the backoff."""
+    await bed.service.sync_scope(
+        scope_id="live", force_fetch=True, req_time=_now(), also_branches=["master"]
+    )
+
+
+async def _pass_of_every_scope(bed: _Bed) -> None:
+    """The pass a refresh of every scope asks for, which does not honour the backoff either."""
+    await bed.service.sync_scopes(honor_backoff=False)
+
+
+@pytest.mark.parametrize(
+    "fetch_nobody_waits_for", [_try_again, _late_try_again, _pass_of_every_scope]
+)
+@pytest.mark.asyncio
+async def test_a_sync_a_request_waits_for_is_skipped_at_once_while_another_fetch_hangs(
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    fetch_nobody_waits_for: Callable[[_Bed], Coroutine[Any, Any, None]],
+) -> None:
+    """A fetch tried again, or a pass's, has the clone, and its git host does not answer.
+
+    The source is in backoff, so the request is answered at once with what the clone has.
+
+    Mutation: waiting for whoever has the clone holds every new client for its whole wait while
+    a host hangs. Here the sync waits for the hanging fetch until the guard ends it.
+    """
+    bed, _, _ = await _bed(tmp_path, git_http, make_origin)
+    fetcher = GitPolicyFetcher(tmp_path, "live", bed.scope.policy)
+    fetcher._record_source_failure(RuntimeError("down"))
+    fetches, goes_on = _hold_fetches(monkeypatch)
+    hanging = asyncio.ensure_future(fetch_nobody_waits_for(bed))
+    await fetches.wait()
+    before = time.time() - 0.001
+
+    async with asyncio.timeout(clone_wait._GUARD_SECONDS):
+        await fetcher.fetch_and_notify_on_changes(
+            force_fetch=True, honor_backoff=True, req_time=_now(), fresh_within=10.0
+        )
+
+    assert not hanging.done()
+    assert fetch_mark_after(bed.clone, "master", before) is False
+    goes_on.set()
+    await hanging
 
 
 @pytest.mark.asyncio
