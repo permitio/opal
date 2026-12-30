@@ -476,7 +476,7 @@ async def test_a_hinted_hash_that_cannot_be_parsed_counts_as_unknown(
     fetched, as for an unknown one, not failed.
 
     Mutation: catching KeyError alone around revparse_single in
-    _should_fetch lets InvalidSpecError out of the sync, and fails here.
+    _branch_has_commit lets InvalidSpecError out of the sync, and fails here.
     """
     origin = _origin(tmp_path / "origin")
     url = _working_tree(origin)

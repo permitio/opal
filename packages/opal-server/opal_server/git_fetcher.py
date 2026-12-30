@@ -4539,6 +4539,26 @@ def remote_branch_commit(repo: Repository, remote: str, branch: str) -> pygit2.C
     return ref.peel(pygit2.Commit)
 
 
+def _branch_has_commit(repo: Repository, remote: str, branch: str, commit: str) -> bool:
+    """Whether ``commit`` is the head of a branch in the clone, or in its history.
+
+    Not whether the clone has it: a fetch may have brought it with another branch, which says
+    nothing of this one.
+
+    Args:
+        repo: The clone.
+        remote: The remote's name.
+        branch: The branch.
+        commit: What the caller calls the commit, any text. Text that names none is not there.
+    """
+    try:
+        head = remote_branch_commit(repo, remote, branch).id
+        wanted = repo.revparse_single(commit).peel(pygit2.Commit).id
+        return head == wanted or repo.descendant_of(head, wanted)
+    except KeyError, ValueError, pygit2.GitError:
+        return False
+
+
 def _local_branch_of(scope_id: str) -> str:
     """The branch of a scope's own in its clone: GitPolicyFetcher.local_branch_name."""
     name = f"scopes/{scope_id}"
@@ -7748,21 +7768,25 @@ class GitPolicyFetcher(PolicyFetcher):
         if not RepoInterface.has_remote_branch(repo, branch, self._remote):
             return self._fetch_for_missing_branch(branch, req_time, pass_started)
 
-        if hinted_hash is not None:
-            try:
-                _ = repo.revparse_single(hinted_hash)
-            # InvalidSpecError: a hint that is no revision at all, taken for
-            # one the clone does not have.
-            except KeyError, pygit2.InvalidSpecError:
-                logger.info(
-                    "Hinted commit hash was not found in local clone, re-fetching the remote"
-                )
-                return True  # hinted commit was not found
-            else:
-                return False  # hinted commit was found, no need to fetch
-
         # by default, we try to avoid re-fetching the repo for performance
-        return False
+        return hinted_hash is not None and await self._fetch_for_hint(repo, hinted_hash)
+
+    async def _fetch_for_hint(self, repo: Repository, hinted_hash: str) -> bool:
+        """Return whether a sync fetches for the commit it was asked for.
+
+        Not when the scope's branch has that commit, as its head or in its
+        history.
+        """
+        branch = self._source.branch
+        # Off the event loop: a commit that another branch brought is looked
+        # for in this branch's whole history.
+        if await run_sync(_branch_has_commit, repo, self._remote, branch, hinted_hash):
+            return False
+        logger.info(
+            "Hinted commit hash was not found on the scope's branch in the local clone, "
+            "re-fetching the remote"
+        )
+        return True
 
     def _fetch_for_missing_branch(
         self, branch: str, req_time: dt.datetime | None, pass_started: dt.datetime | None
