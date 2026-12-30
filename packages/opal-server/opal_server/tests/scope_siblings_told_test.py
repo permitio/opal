@@ -6,6 +6,7 @@ next sync pass.
 """
 
 import asyncio
+import contextvars
 import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -154,6 +155,39 @@ async def test_a_poll_pass_tells_the_scopes_on_the_branch_that_are_not_polled(
     await _all_told(leader)
 
     assert leader.clients.notices == [("polled", pushed), ("not-polled", pushed)]
+
+
+@pytest.mark.asyncio
+async def test_a_scope_told_a_commit_that_was_taken_back_is_told_the_head_before_it_again(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each comparison finds the branch at the head it was last compared at, as if it never moved.
+
+    A poll told its scope of the commit, and compares at its end; the branch went back before that.
+    """
+    leader = Leader(
+        tmp_path / "base",
+        [
+            polled(git_scope("polled", git_origin.url, "master")),
+            git_scope("other", git_origin.url, "master"),
+        ],
+    )
+    await leader.runs_pass()
+    before = leader.told_ref("polled")
+    assert before is not None
+    del leader.clients.notices[:]
+    pushed = git_origin.commit()
+    follow_up = leader.service._follow_up_pass
+
+    async def _went_back(*args: Any, **options: Any) -> None:
+        git_origin.repo.references["refs/heads/master"].set_target(before)
+        await asyncio.create_task(leader.refresh("other"), context=contextvars.Context())
+        await follow_up(*args, **options)
+
+    monkeypatch.setattr(leader.service, "_follow_up_pass", _went_back)
+    await leader.runs_pass(only_poll_updates=True)
+    await _all_told(leader)
+    assert leader.clients.notices == [("polled", pushed), ("polled", before)]
 
 
 @pytest.mark.asyncio

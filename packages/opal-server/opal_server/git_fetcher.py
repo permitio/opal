@@ -5081,7 +5081,8 @@ class GitPolicyFetcher(PolicyFetcher):
     told_heads: ClassVar[dict[str, dict[str, str]]] = {}
     # source id -> branch -> the head the scopes on it were last compared with
     # (scopes_behind): a fetch that did not move the branch since causes no
-    # comparison. Dropped as told_heads is.
+    # comparison. Dropped as told_heads is, and a branch's once a scope on it
+    # is told another head (_notify_on_changes).
     compared_heads: ClassVar[dict[str, dict[str, str]]] = {}
     # (source id, branch) -> its head, and the earlier heads that were checked
     # for a rewritten history against it (_report_rewritten_history).
@@ -8436,6 +8437,11 @@ class GitPolicyFetcher(PolicyFetcher):
             self._source.branch
         )
         GitPolicyFetcher.told_heads.setdefault(self._source_id, {})[self._scope_id] = new_revision
+        compared = GitPolicyFetcher.compared_heads.get(self._source_id, {})
+        if compared.get(self._source.branch) != new_revision:
+            # Told another head than the branch's scopes were compared with: should the branch go
+            # back to that one, this scope is behind it.
+            compared.pop(self._source.branch, None)
 
     def _report_rewritten_history(
         self, repo: Repository, old_revision: str, new_revision: str
