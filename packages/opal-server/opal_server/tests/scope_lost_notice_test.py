@@ -370,6 +370,7 @@ async def test_a_store_that_cannot_be_read_keeps_the_scope_on_the_list(
             await until(lambda: reads)
             await loop_turns()
         assert "s" in leader.service.owed
+        assert not leader.service.fetches, "a notice's own try asks for a fetch as well"
         clock.advance(RETRY_PACE[1])
         await until(lambda: not leader.service.owed)
     assert leader.clients.told("s") == [_head(git_origin)]

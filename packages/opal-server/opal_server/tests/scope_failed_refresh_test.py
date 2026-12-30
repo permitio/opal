@@ -1,14 +1,17 @@
-"""A refresh whose fetch failed is tried again until it works.
+"""A refresh whose fetch failed, or whose scope could not be read, is tried again until it works.
 
 It asks once, and nothing else asked again before the next refresh or sync pass: a Git host that was
 gone for a minute left every scope on the branch on its old policy.
 """
 
+import contextlib
 import datetime as dt
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from pathlib import Path
+from typing import Never
 
 import pytest
+import redis.exceptions
 from opal_common.logger import logger
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
@@ -19,6 +22,8 @@ from opal_server.git_cli import GitCliError, GitCliLocalError, GitCliTimeoutErro
 from opal_server.git_fetcher import GitConcurrencyLimitExceededError, GitPolicyFetcher
 from opal_server.scopes import owed_fetches
 from opal_server.scopes.owed import RETRY_PACE
+from opal_server.scopes.record_encryption import ScopeRecordError
+from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.source_trouble import TroubleKind
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import ManualClock, TimeWith
@@ -371,3 +376,124 @@ async def test_a_refresh_that_works_settles_what_a_failed_one_owed(
         await until(lambda: not leader.service.owed)
 
     assert sorted(leader.clients.notices) == [("s0", pushed), ("s1", pushed)]
+
+
+# --- a scope that cannot be read ----------------------------------------------------
+
+
+@contextlib.contextmanager
+def _store_away(leader: Leader, monkeypatch: pytest.MonkeyPatch) -> Generator[list[str]]:
+    """The leader's store cannot be read within the block; the scope ids it was asked for."""
+    asked: list[str] = []
+
+    async def fails(scope_id: str) -> Never:
+        asked.append(scope_id)
+        msg = "Redis is away"
+        raise redis.exceptions.ConnectionError(msg)
+
+    with monkeypatch.context() as away:
+        away.setattr(leader.store, "get", fails)
+        yield asked
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_that_cannot_read_its_scope_is_made_good_once_it_can(
+    tmp_path: Path, git_origin: GitOrigin, host: GitHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whoever asked for it was told that all is well. The first try finds the store away too."""
+    clock = LoopClock()
+    scope_ids = ["s0", "s1"]
+    leader = await _leader(tmp_path, *(git_scope(s, git_origin.url, "master") for s in scope_ids))
+    pushed = git_origin.commit()
+    del host.asked[:]
+
+    async with leader.trying_again():
+        with _store_away(leader, monkeypatch) as asked:
+            with pytest.raises(redis.exceptions.ConnectionError):
+                await leader.refresh("s0")
+            await loop_turns()
+            clock.advance(RETRY_PACE[0])
+            await until(lambda: len(asked) > 1)
+            await leader.between_tries()
+        assert host.asked == []
+        clock.advance(RETRY_PACE[1])
+        await until(lambda: not leader.service.fetches)
+        await until(lambda: not leader.service.owed)
+
+    assert host.asked == [frozenset({"master"})]
+    assert sorted(leader.clients.notices) == [(s, pushed) for s in scope_ids]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("branch", ["dev", "master"])
+async def test_a_repoint_that_cannot_read_its_scope_tells_every_directory_once_it_can(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch, branch: str
+) -> None:
+    """Also when the scope is back where it was: its clients may have asked in between.
+
+    A fetch of the branch it was on would tell nobody.
+    """
+    clock = LoopClock()
+    leader = await _leader(
+        tmp_path,
+        git_scope("s0", git_origin.url, "master"),
+        git_scope("other", git_origin.url, "dev"),
+    )
+    del leader.clients.topics[:]
+    await leader.store.put(git_scope("s0", git_origin.url, branch))
+
+    with _store_away(leader, monkeypatch), pytest.raises(redis.exceptions.ConnectionError):
+        await leader.refresh("s0", repointed=True)
+    async with leader.trying_again():
+        await loop_turns()
+        clock.advance(RETRY_PACE[0])
+        await until(lambda: not leader.service.owed)
+
+    head = str(git_origin.repo.references[f"refs/heads/{branch}"].target)
+    assert leader.clients.notices == [("s0", head)]
+    assert leader.clients.topics == [["s0:policy:."]]
+    assert not leader.service.fetches
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repointed", [False, True])
+@pytest.mark.parametrize("answer", ["deleted", "unreadable", "unknown"])
+async def test_a_refresh_whose_next_try_would_end_the_same_is_not_tried_again(
+    tmp_path: Path,
+    git_origin: GitOrigin,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    answer: str,
+    repointed: bool,
+) -> None:
+    """The scope is gone, its record does not open, or the leader does not know where it was."""
+    leader = await _leader(tmp_path, git_scope("s0", git_origin.url, "master"))
+    scope_id = "new" if answer == "unknown" else "s0"
+    raised = {
+        "deleted": ScopeNotFoundError(scope_id),
+        "unreadable": ScopeRecordError(scope_id, None, "it is not a scope"),
+        "unknown": redis.exceptions.ConnectionError("Redis is away"),
+    }[answer]
+
+    async def fails(_scope_id: str) -> Never:
+        raise raised
+
+    monkeypatch.setattr(leader.store, "get", fails)
+    with contextlib.suppress(type(raised)):
+        await leader.refresh(scope_id, repointed=repointed)
+
+    assert not leader.service.fetches
+    assert not leader.service.owed
+
+
+@pytest.mark.asyncio
+async def test_a_branch_that_no_fetch_can_ask_for_is_not_waited_for_when_its_scope_is_unread(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No fetch would bring it, so nothing would take the clone off the list again."""
+    leader = await _leader(tmp_path, git_scope("s0", git_origin.url, "no..ref"))
+
+    with _store_away(leader, monkeypatch), pytest.raises(redis.exceptions.ConnectionError):
+        await leader.refresh("s0")
+
+    assert not leader.service.fetches

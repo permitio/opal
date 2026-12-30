@@ -933,7 +933,8 @@ class ScopesService:
         list, and tell_owed_scopes syncs it again until its clients were told.
         One outside a pass whose fetch failed, for a reason that may pass by
         itself, puts its clone on the ``fetches`` list, and fetch_owed_clones
-        fetches it again until that works.
+        fetches it again until that works. One that cannot read its scope from
+        the store goes on a list too (_owe_unread), and raises.
 
         ``also_branches`` and ``counts_in_backoff`` are set by such a try
         again: the other branches its fetch asks for, and whether a failure
@@ -964,7 +965,9 @@ class ScopesService:
         may have left due; None for a scope that is not on git, or one
         skipped because it moved.
         """
-        scope = await self._scope_to_sync(scope_id) if scope is None else scope
+        scope = scope or await self._scope_to_sync(
+            scope_id, owes=not only_tells, repointed=notify_all
+        )
 
         with tracer.trace("scopes_service.sync_scope", resource=scope.scope_id):
             source = scope.policy
@@ -1920,12 +1923,45 @@ class ScopesService:
             policy_topics([Path()])
         )
 
-    async def _scope_to_sync(self, scope_id: str | None) -> Scope:
-        """The stored scope ``scope_id`` names, for sync_scope called without a scope."""
+    async def _scope_to_sync(self, scope_id: str | None, *, owes: bool, repointed: bool) -> Scope:
+        """The stored scope ``scope_id`` names, for sync_scope called without a scope.
+
+        Args:
+            scope_id: The scope's id.
+            owes: Nothing else tries the sync again when the store cannot be read now.
+            repointed: The sync is a repoint's (sync_scope's ``notify_all``).
+        """
         if scope_id is None or scope_id == "":
             msg = "scope_id not set for sync_scope"
             raise AssertionError(ValueError(msg))
-        return await self._scopes.get(scope_id)
+        try:
+            return await self._scopes.get(scope_id)
+        except ScopeNotFoundError, ScopeRecordError, ValidationError:
+            # The store answered: it says the same the next time.
+            raise
+        except Exception:
+            if owes:
+                self._owe_unread(scope_id, repointed=repointed)
+            raise
+
+    def _owe_unread(self, scope_id: str, *, repointed: bool) -> None:
+        """Make good a sync that could not read its scope, by where the index has the scope.
+
+        Its branch is fetched once the store can be read, and the scopes on it are told. A scope
+        that was repointed may have left that branch: it goes on the owed list, whose sync reads
+        the new record, for a notice of every directory. Nothing is done for a scope that the
+        index does not know.
+        """
+        place = self.branches.place_of(scope_id)
+        if place is None:
+            return
+        source_id, branch = place
+        if repointed:
+            self._record_told(scope_id, None)
+            self.owed.owe(scope_id, source_id, rank=self.branches.rank(scope_id))
+        elif GitPolicyFetcher.can_be_fetched(branch):
+            # Its host is not known here: that is in the record.
+            self.fetches.need(source_id, source_id, branch)
 
     def _liveness_probe(self, scope_id: str, source_id: str) -> Callable[[], Awaitable[bool]]:
         """The probe a scope's fetcher asks whether the scope is still stored on ``source_id``."""

@@ -8,8 +8,9 @@ is tried again until it works.
 A fetch can also work and not bring the commit it was for, from a Git host that answers from a
 copy that is behind. That commit is looked for again for a while (``want``).
 
-A policy request can also be refused for want of a fetch that nothing is about to run. The branch
-goes on the list too (``need``).
+A policy request can also be refused for want of a fetch that nothing is about to run, and a
+refresh can end before its fetch, when the store cannot be read. The branch goes on the list too
+(``need``).
 
 Not on the list: a fetch that fails until somebody repairs something, such as a refused key.
 """
@@ -78,9 +79,10 @@ class OwedFetches:
     """The clones that are to be fetched again, each with the time of its next try.
 
     Syncs report to the list: ``failed``, ``brought`` and ``want``. So does the remote check:
-    ``behind``. And ``need`` is for a refused policy request. One reader takes the clones as
-    they come due (``next_clone``), asks what to fetch (``asks``), and says when it is done
-    (``run_ended``). A clone is on the list once, and tried by one fetch at a time.
+    ``behind``. And ``need`` is for a fetch that something waits for and nobody began. One
+    reader takes the clones as they come due (``next_clone``), asks what to fetch (``asks``), and
+    says when it is done (``run_ended``). A clone is on the list once, and tried by one fetch at
+    a time.
 
     While a host does not answer, one of its clones is tried at a time, in turn: each try waits
     for its whole timeout, and the others would wait beside it for the same host.
@@ -158,10 +160,11 @@ class OwedFetches:
         return new
 
     def need(self, source_id: str, host: str, branch: str) -> None:
-        """Have a branch fetched that a policy request was refused for, unless a fetch comes first.
+        """Have a branch fetched that needs it, unless a fetch comes first.
 
-        The request asked for one itself, which mostly runs before this one is due and settles it
-        (``brought``). A clone that is on the list for a failed fetch keeps its pace.
+        A policy request was refused for it, and asked for a fetch itself, which mostly runs before
+        this one is due and settles it (``brought``). Or a refresh or an announcement of a commit
+        ended before its fetch. A clone that is on the list for a failed fetch keeps its pace.
 
         Args:
             source_id: The clone's.
