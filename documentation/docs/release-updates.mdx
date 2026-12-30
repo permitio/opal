@@ -239,9 +239,10 @@ opal-client, tracing and statistics:
 
 - **opal-client's `/ready` answers 200 with policy updates off.** With
   `OPAL_POLICY_UPDATER_ENABLED=false` it waited for a policy update that never comes. In offline mode
-  the same holds for `/healthy`, and both wait for the backup to be loaded, when there is one. Code
-  that starts the client with `OpalClient(policy_updater=False)` or `data_updater=False` gets the
-  same answers as with the settings.
+  the same holds for `/healthy`, and both wait for the backup to be loaded, when there is one. With
+  data updates off as well, `/healthy` doesn't wait for it: it answers 200 once OPA can be reached.
+  Code that starts the client with `OpalClient(policy_updater=False)` or `data_updater=False` gets
+  the same answers as with the settings.
 - **`/ready` answers 503 when OPA was replaced while the client loaded it.** With
   `OPAL_POLICY_STORE_REHYDRATION_ENABLED=true` it could answer 200 for an empty OPA for up to
   `OPAL_POLICY_STORE_REHYDRATION_INTERVAL_SECONDS`.
