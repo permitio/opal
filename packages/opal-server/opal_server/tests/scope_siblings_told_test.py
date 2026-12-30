@@ -9,7 +9,7 @@ import asyncio
 import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, cast
 
 import pygit2
 import pytest
@@ -20,6 +20,8 @@ from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import ComparedBranch, GitPolicyFetcher
 from opal_server.scopes.owed import RETRY_PACE
+from opal_server.scopes.purge import LeaderScopePurger, ScopePurgeCommand
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.scope_fakes import git_scope
 from opal_server.tests.scope_leader import Leader, polled
@@ -406,3 +408,51 @@ async def test_a_scope_stored_while_a_pass_reads_the_store_is_told_of_the_next_c
     await leader.refresh("s")
     await _all_told(leader)
     assert leader.clients.notices == [("s", pushed), ("new", pushed)]
+
+
+@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.asyncio
+async def test_a_scope_stored_again_before_its_delete_is_heard_is_told_of_the_next_commit(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch, *, readable: bool
+) -> None:
+    """The leader synced the new record first: forgotten then, it misses the branch's next commit.
+
+    The same when the leader can't read whether the scope is stored.
+    """
+    leader = Leader(
+        tmp_path / "base", [git_scope(s, git_origin.url, "master") for s in ("s", "again")]
+    )
+    await _started(leader)
+    deleted = leader.store.scopes.pop("again")
+    await leader.store.put(deleted)
+    await leader.refresh("again", repointed=True)
+    del leader.clients.notices[:]
+
+    async def _is_away(_scope_id: str) -> Never:
+        msg = "Redis is away"
+        raise ConnectionError(msg)
+
+    purger = LeaderScopePurger(
+        base_dir=leader.base_dir,
+        scopes=cast(ScopeRepository, leader.store),
+        pubsub_endpoint=None,
+        forget_scope=leader.service.forget_scope,
+    )
+    with monkeypatch.context() as patched:
+        if not readable:
+            patched.setattr(leader.store, "get", _is_away)
+        await purger.handle(
+            None,
+            ScopePurgeCommand(
+                source_id=GitPolicyFetcher.source_id(deleted.policy),
+                clone_path="",
+                scope_id="again",
+                reason="delete",
+            ).model_dump(),
+        )
+        await purger.stop()
+
+    pushed = git_origin.commit()
+    await leader.refresh("s")
+    await _all_told(leader)
+    assert leader.clients.notices == [("s", pushed), ("again", pushed)]

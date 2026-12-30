@@ -96,6 +96,7 @@ from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.policy_source import GitPolicyScopeSource
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import SOURCE_ID_RE, GitPolicyFetcher, git_op_in_flight
+from opal_server.scopes.scope_repository import ScopeNotFoundError
 from pydantic import BaseModel, ValidationError
 
 if TYPE_CHECKING:
@@ -281,7 +282,7 @@ class LeaderScopePurger:
     watcher task's start). It performs the sibling check no other worker can
     do, and authorizes the fleet's memory purge; it does not touch the clone
     tree (see the module docstring on who does). It also hands the id of
-    each deleted scope to ``forget_scope``.
+    each deleted scope to ``forget_scope``, unless the scope is stored again.
     """
 
     def __init__(
@@ -295,7 +296,7 @@ class LeaderScopePurger:
         self._scopes = scopes
         self._pubsub_endpoint = pubsub_endpoint
         # Called with the id of each scope whose delete reaches the leader
-        # (ScopesService.forget_scope).
+        # and that is not stored (ScopesService.forget_scope).
         self._forget_scope = forget_scope
         # Strong refs to in-flight background purges (create_task results are
         # otherwise GC-able); discarded on completion.
@@ -303,7 +304,31 @@ class LeaderScopePurger:
         # Set by signal_stop(): no new purge is queued once shutdown started.
         self._stopping = False
 
+    async def _forget_if_gone(self, scope_id: str) -> None:
+        """Forget a deleted scope, unless it is stored again by now.
+
+        The leader may have synced the new record before it hears of the delete. What it forgot
+        then would stay forgotten until the scope's next sync, and the scope's clients would not
+        be told of the commits that other scopes' fetches bring. A scope that can't be read is
+        kept: the leader forgets one that is gone when it reads it next.
+        """
+        if self._forget_scope is None:
+            return
+        try:
+            await self._scopes.get(scope_id)
+        except ScopeNotFoundError:
+            self._forget_scope(scope_id)
+        except Exception as e:  # noqa: BLE001  # any failure leaves it unknown (logged)
+            logger.warning(
+                "Could not read whether the deleted scope {scope_id} is stored again; the "
+                "leader keeps what it knows of it until it reads it next: {err}",
+                scope_id=scope_id,
+                err=describe_error(e),
+            )
+
     async def _purge_and_log(self, cmd: ScopePurgeCommand) -> None:
+        if cmd.reason == "delete":
+            await self._forget_if_gone(cmd.scope_id)
         try:
             await self.purge_source_if_unshared(cmd)
         except Exception:
@@ -332,8 +357,6 @@ class LeaderScopePurger:
             return None
         if cmd.confirmed:
             return None  # our own confirmation broadcast, addressed to workers
-        if cmd.reason == "delete" and self._forget_scope is not None:
-            self._forget_scope(cmd.scope_id)
         if self._stopping:
             # Shutdown started: the watcher has already unsubscribed us and is
             # about to drain what is in flight. Queuing more work here would
