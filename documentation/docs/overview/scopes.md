@@ -1407,7 +1407,9 @@ could not fetch. After 24 hours the source's
 sets the pace. With the [regular check](#remote-check) on, the server waits for
 the check to get an answer from the repository, and then fetches at once. A
 failure that somebody has to repair, such as a refused key or a repository that
-is gone, isn't tried again before the next refresh or sync pass. A refresh that
+is gone, isn't tried again before the next refresh or sync pass. The clients of
+a scope that was moved to another branch meanwhile are told once a fetch of its
+repository works again, whichever scope that fetch was for. A refresh that
 comes while the server can't read the scope from Redis is made good at the same
 pace, once Redis answers. That needs a scope the server knows from an earlier
 read: one it never read is synced by its next refresh or sync pass.

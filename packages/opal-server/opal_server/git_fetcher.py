@@ -5160,6 +5160,8 @@ class GitPolicyFetcher(PolicyFetcher):
         self.trouble: TroubleKind | None = None
         # A clone or fetch of this sync was tried, and failed.
         self.fetch_failed = False
+        # The source's last clones or fetches had failed, until one of this sync worked.
+        self.ended_trouble = False
         # What the clone took on disk after this fetcher's last op on it
         # (_measure_clone).
         self._clone_bytes = 0
@@ -5520,6 +5522,8 @@ class GitPolicyFetcher(PolicyFetcher):
         again (_failure_log_level).
         """
         self.trouble = None
+        if source_trouble.kind_of(self._source_id) is not None:
+            self.ended_trouble = True
         source_trouble.clear(self._source_id)
         sync_pass = _running_sync_pass()
         if sync_pass is not None:

@@ -305,6 +305,84 @@ async def test_a_source_that_somebody_has_to_repair_is_not_tried_again(
     assert len(host.asked) == 3
 
 
+async def _moved_while_refused(tmp_path: Path, origin: GitOrigin, host: GitHost) -> Leader:
+    """A leader whose key was refused as s0 moved from master, where s2 is, to dev, where s1 is."""
+    branches = {"s0": "master", "s1": "dev", "s2": "master"}
+    leader = await _leader(tmp_path, *(git_scope(s, origin.url, b) for s, b in branches.items()))
+    host.fails = KEY_REJECTED
+    await leader.store.put(git_scope("s0", origin.url, "dev"))
+    await leader.refresh("s0", repointed=True)
+    assert leader.clients.notices == []
+    assert not leader.service.fetches
+    return leader
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then", [None, NO_ANSWER], ids=["repaired", "repaired in an outage"])
+async def test_a_move_during_a_refused_key_is_told_once_a_fetch_of_another_branch_works(
+    tmp_path: Path, git_origin: GitOrigin, host: GitHost, then: Exception | None
+) -> None:
+    """Without the change its clients stay on the old branch until something names the new one.
+
+    Also when the last failure before the fetch that works was the host's.
+    """
+    leader = await _moved_while_refused(tmp_path, git_origin, host)
+    if then is not None:
+        host.fails = then
+        await leader.refresh("s2")
+    dev = str(git_origin.repo.references["refs/heads/dev"].target)
+    host.fails = None
+    del host.asked[:]
+
+    await leader.refresh("s2")
+    assert leader.clients.notices == []
+    async with leader.trying_again():
+        await until(lambda: leader.clients.notices)
+        await until(lambda: not leader.service.fetches)
+        await until(lambda: not leader.service.owed)
+
+    assert host.asked == [frozenset({"master"}), frozenset({"dev"})]
+    assert leader.clients.notices == [("s0", dev)]
+    assert source_trouble.troubles == {}
+
+
+@pytest.mark.asyncio
+async def test_a_move_during_a_refused_key_is_told_by_the_fetch_of_its_own_branch(
+    tmp_path: Path, git_origin: GitOrigin, host: GitHost
+) -> None:
+    """One fetch, though it is for another scope there."""
+    leader = await _moved_while_refused(tmp_path, git_origin, host)
+    dev = str(git_origin.repo.references["refs/heads/dev"].target)
+    host.fails = None
+    del host.asked[:]
+
+    await leader.refresh("s1")
+    assert not leader.service.fetches
+    async with leader.trying_again():
+        await until(lambda: not leader.service.owed)
+
+    assert host.asked == [frozenset({"dev"})]
+    assert leader.clients.notices == [("s0", dev)]
+
+
+@pytest.mark.asyncio
+async def test_a_repaired_key_costs_no_fetch_when_no_scope_moved(
+    tmp_path: Path, git_origin: GitOrigin, host: GitHost
+) -> None:
+    leader = await _leader(
+        tmp_path, *(git_scope(s, git_origin.url, b) for s, b in (("s0", "master"), ("s1", "dev")))
+    )
+    host.fails = KEY_REJECTED
+    await leader.refresh("s1")
+    host.fails = None
+    del host.asked[:]
+
+    await leader.refresh("s0")
+
+    assert host.asked == [frozenset({"master"})]
+    assert not leader.service.fetches
+
+
 @pytest.mark.asyncio
 async def test_a_sync_that_was_skipped_leaves_a_failed_refresh_to_be_tried_again(
     tmp_path: Path, git_origin: GitOrigin, host: GitHost, monotonic: ManualClock

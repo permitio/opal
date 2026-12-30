@@ -1107,6 +1107,8 @@ class ScopesService:
         if fetcher.fetched != frozenset():
             asked = None if fetcher.fetched is None else fetcher.fetched.union(also_branches)
             refreshed = self.fetches.brought(source_id, host, asked)
+            if fetcher.ended_trouble and asked is not None:
+                self._fetch_for_moves(source_id, source.url, asked)
             self.refused.fetched(source_id, asked)
             await self._tell_after_fetch(source_id, source.url, asked, refreshed)
             # Last: it reads the clone, and an error there must not keep a scope from being told.
@@ -1124,6 +1126,35 @@ class ScopesService:
         if fetcher.hint_unmet and hinted_hash is not None:
             await self._look_for(source_id, source, hinted_hash)
         self._tell_remote_check(source_id, fetcher)
+
+    def _fetch_for_moves(self, source_id: str, url: str, fetched: Collection[str]) -> None:
+        """Have the branches fetched that scopes moved to while the remote could not be read.
+
+        A fetch that worked again has the scopes told on the branches it asked for. A refused
+        key took the others off the ``fetches`` list.
+        """
+        moved = dict.fromkeys(self._branches_owed_a_move(source_id).difference(fetched), True)
+        if moved and self.fetches.behind(
+            source_id, source_host(url) or source_id, moved, due_now=True
+        ):
+            logger.info(
+                "The remote of {url} can be read again: fetching {count} more of its branches, "
+                "to which scopes moved meanwhile",
+                url=redact_url(url),
+                count=len(moved),
+            )
+
+    def _branches_owed_a_move(self, source_id: str) -> set[str]:
+        """The branches of a clone with a scope whose clients are still to be told that it moved.
+
+        Its branch may not have changed since. One that no fetch can ask for is left out.
+        """
+        return {
+            branch
+            for branch, scope_ids in self.branches.on(source_id).items()
+            if GitPolicyFetcher.can_be_fetched(branch)
+            and any(self._owes_every_directory(scope_id) for scope_id in tuple(scope_ids))
+        }
 
     def _tell_remote_check(self, source_id: str, fetcher: GitPolicyFetcher) -> None:
         """Tell the remote check of a sync's fetch, if the source is to be checked for it.
@@ -1416,14 +1447,9 @@ class ScopesService:
             and GitPolicyFetcher.backoff_left(source_id) > 0
         ):
             return
-        wanted = dict.fromkeys(behind, False)
+        wanted = {b: False for b in behind if GitPolicyFetcher.can_be_fetched(b)}
         if again:
-            # A scope that moved while the remote could not be read is still to be told of it,
-            # and its branch may not have changed since.
-            for branch, scope_ids in self.branches.on(source_id).items():
-                if any(self._owes_every_directory(scope_id) for scope_id in tuple(scope_ids)):
-                    wanted[branch] = True
-        wanted = {b: asked for b, asked in wanted.items() if GitPolicyFetcher.can_be_fetched(b)}
+            wanted |= dict.fromkeys(self._branches_owed_a_move(source_id), True)
         host = source_host(clone.source.url) or source_id
         if self.fetches.behind(source_id, host, wanted, due_now=again) and behind:
             logger.info(
