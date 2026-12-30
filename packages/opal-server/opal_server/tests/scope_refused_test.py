@@ -73,6 +73,7 @@ def _refusal(
     *,
     since: float | None = None,
     ahead: bool = False,
+    copy_failed: bool = False,
     place: tuple[str, str] = _PLACE,
 ) -> RefusedScopesNote:
     """A note of one scope, or of every scope on the branch, refused at ``at``."""
@@ -85,6 +86,7 @@ def _refusal(
         refused_at=at,
         since=at if since is None else since,
         ahead=ahead,
+        copy_failed=copy_failed,
     )
 
 
@@ -175,11 +177,13 @@ async def test_a_note_asks_for_what_is_enough_for_each_scope_it_names(
     """For the latest fetch, and one that worked when a client held a newer commit."""
     notes.refused(*_PLACE, "first", since=1.0)
     notes.refused(*_PLACE, "ahead", since=5.0, ahead=True)
+    notes.refused(*_PLACE, "no-copy", since=3.0, copy_failed=True)
     notes.refused(*_PLACE, "no-branch", since=3.0)
     await asyncio.sleep(1.5 * NOTE_PACE)
 
-    _, (_, note) = pubsub.published
-    assert (note["since"], note["ahead"]) == (5.0, True)
+    (_, first), (_, note) = pubsub.published
+    assert (first["ahead"], first["copy_failed"]) == (False, False)
+    assert (note["since"], note["ahead"], note["copy_failed"]) == (5.0, True, True)
 
 
 @pytest.mark.usefixtures("on_idle_clock")
@@ -326,6 +330,38 @@ def test_a_scope_is_told_of_a_copy_once_and_of_the_next_one_again() -> None:
     assert refused.wait_for_copy(*_PLACE, ("s", "t")) == ["s", "t"]
     assert refused.wait_for_copy(*_PLACE, ("s", "t"), copy=b"1") == ["t"]
     assert refused.wait_for_copy(*_PLACE, ("s", "t"), copy=b"2") == ["s", "t"]
+
+
+@pytest.mark.parametrize("named", ["s", None])
+def test_a_scope_whose_worker_got_no_copy_is_told_of_the_same_one_once_a_minute(
+    monkeypatch: pytest.MonkeyPatch, named: str | None
+) -> None:
+    """Not at each of its client's tries, while its worker still gets none.
+
+    Another client of the scope that is refused for its commit changes nothing.
+
+    Mutation: without the minute, each try that fails makes a notice, and each notice more tries.
+    """
+    clock = ManualTime()
+    monkeypatch.setattr(refused_module, "time", clock)
+    refused = RefusedScopes()
+    refused.note(_refusal("s", clock.now))
+    for _ in range(2):
+        told_at = clock.now + 1
+        refused.told_of_copy("s", told_at, b"1")
+        clock.now = told_at + 1
+        refused.note(_refusal(named, clock.now, copy_failed=True))
+        refused.note(_refusal(named, clock.now))
+
+        clock.now = told_at + refused_module._COPY_TOLD_AGAIN_SECONDS - 1
+        assert refused.wait_for_copy(*_PLACE, ("s",), copy=b"1") == []
+        clock.now += 1
+        assert refused.wait_for_copy(*_PLACE, ("s",), copy=b"1") == ["s"]
+
+    refused.told_of_copy("s", clock.now, b"1")
+    refused.note(_refusal(named, clock.now + 1))
+    clock.now += 2 * refused_module._COPY_TOLD_AGAIN_SECONDS
+    assert refused.wait_for_copy(*_PLACE, ("s",), copy=b"1") == [], "it was given to its worker"
 
 
 def test_after_a_note_without_names_every_scope_waits_for_a_copy_but_those_told_since() -> None:

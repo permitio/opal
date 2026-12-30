@@ -563,6 +563,36 @@ async def test_a_scope_is_told_again_only_of_a_copy_that_was_stored_since(fleet:
 
 
 @pytest.mark.asyncio
+async def test_a_scope_is_told_again_of_a_copy_that_redis_did_not_give_its_worker(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The leader read it and had the scope told, and then Redis failed for a moment.
+
+    Mutation: with each copy told of once, whatever came of it, the client has no policy until the
+    branch is back.
+    """
+    monkeypatch.setattr(refused_module, "_COPY_TOLD_AGAIN_SECONDS", 0.0)
+    old, new, lost = await _dev_is_lost(fleet)
+    before = len(new.endpoint.published)
+    notice = ("s1", lost["dev"])
+
+    async with new.running():
+        assert await new.refuses("s1") == 503
+        await old.hears(lost=lost)
+        await new.has_looked()
+        assert new.endpoint.told(before) == [notice]
+
+        fleet.redis.fails = lambda command: command == "get"
+        assert await new.refuses("s1") == 503
+        assert new.endpoint.told(before) == [notice], "told while nobody can read it"
+        fleet.redis.fails = lambda _: False
+        await new.has_looked()
+
+        assert new.endpoint.told(before) == [notice] * 2
+        assert (await new.policy("s1")).status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_a_client_of_another_commit_is_told_once_and_again_when_the_branch_is_back(
     fleet: Fleet,
 ) -> None:

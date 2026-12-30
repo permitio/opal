@@ -1129,7 +1129,7 @@ async def _policy_from_a_copy(
     *,
     scope_id: str,
     ask_git: Callable[[], Awaitable[None]],
-    refuse: Callable[[], None],
+    refuse: Callable[[str], None],
     moved_at: int | None,
     refused_for: Exception | None,
 ) -> PolicyBundle | None:
@@ -1156,7 +1156,8 @@ async def _policy_from_a_copy(
         base_hash: The commit the client holds.
         scope_id: The scope.
         ask_git: Asks for a fetch of the branch, which may be back.
-        refuse: Notes that the scope was refused its policy, for the leader.
+        refuse: Notes that the scope was refused its policy, for the leader, given the
+            outcome that is counted.
         moved_at: When the scope moved to the branch, if this server has not fetched it
             since (_unfetched_since_move).
         refused_for: What the request is about to be refused for, after a wait
@@ -1181,10 +1182,10 @@ async def _policy_from_a_copy(
     if copy.bundle is None:
         if refused_for is not None:
             metrics.increment(_FROM_COPY_METRIC, tags={"outcome": copy.outcome})
-            if not isinstance(refused_for, BranchHeadNotFoundError):
+            if copy.outcome == "failed" or not isinstance(refused_for, BranchHeadNotFoundError):
                 # The route notes a missing branch itself. After a clone that
                 # lands without the branch nobody would tell the scope of a copy.
-                refuse()
+                refuse(copy.outcome)
         return None
     # Read again: a fetch may have brought the branch since, and told of it.
     if await run_sync(fetcher.has_branch_ref):
@@ -1200,7 +1201,7 @@ async def _policy_from_a_copy(
         )
         return copy.bundle
     metrics.increment(_FROM_COPY_METRIC, tags={"outcome": "other_commit"})
-    refuse()
+    refuse("other_commit")
     logger.info(
         "Scope {scope_id}: this server's clone lacks the branch, and the client holds another "
         "commit than the copy of its policy: returning 503",
@@ -3197,8 +3198,11 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 base_hash,
                 scope_id=scope_id,
                 ask_git=_ask_in_the_background,
-                refuse=lambda: refusal_notes.refused(
-                    *branch_key, scope_id, since=_first_missed(branch_key, asked_at)
+                refuse=lambda outcome: refusal_notes.refused(
+                    *branch_key,
+                    scope_id,
+                    since=_first_missed(branch_key, asked_at),
+                    copy_failed=outcome == "failed",
                 ),
                 moved_at=moved_at,
                 refused_for=refused_for,

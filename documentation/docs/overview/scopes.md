@@ -1614,7 +1614,8 @@ How a copy is served, by a server whose clone lacks the branch:
 - The clients of a scope that was refused its policy may not ask again by
   themselves. For an hour after the last refusal the server looks every 10
   seconds whether there is a copy by now, and then tells the clients of that
-  scope to fetch it, once for each copy that was stored.
+  scope to fetch it, once for each copy that was stored. If Redis doesn't give
+  them the copy then, they are told of it again after a minute.
 - When the repository has the branch again, the next fetch brings it, and all of
   the branch's scopes are told of its commit.
 - A scope that isn't stored gets the default scope's policy, and never from a

@@ -48,6 +48,10 @@ _MOST_PUBLISHES = 100
 # For how long after a scope was refused the leader looks for a copy that another server stores.
 _COPY_LOOKED_FOR_SECONDS = 3600.0
 
+# How long after a scope was told of a copy it may be told of the same one again, when its worker
+# then could not read it. By then the client is done with the tries that the first notice made.
+_COPY_TOLD_AGAIN_SECONDS = 60.0
+
 # A clone's source id and one of its branches.
 type _Place = tuple[str, str]
 
@@ -96,6 +100,8 @@ class RefusedScopesNote(BaseModel):
     # Whether a client held a commit the clone had not reached. Such a fetch must then have
     # worked, and not only the branch be there.
     ahead: bool = False
+    # Whether Redis did not give the worker the copy of a scope's policy, if there is one.
+    copy_failed: bool = False
 
 
 def note_for_this_server(data: object) -> RefusedScopesNote | None:
@@ -120,8 +126,9 @@ class _Collected:
     refused_at: float = 0.0
     since: float = 0.0
     ahead: bool = False
+    copy_failed: bool = False
 
-    def add(self, scope_id: str, *, since: float, ahead: bool) -> None:
+    def add(self, scope_id: str, *, since: float, ahead: bool, copy_failed: bool) -> None:
         if self.scope_ids is not None:
             self.scope_ids[scope_id] = None
             if len(self.scope_ids) > MOST_NAMED:
@@ -129,6 +136,7 @@ class _Collected:
         self.refused_at = time.time()
         self.since = max(self.since, since)
         self.ahead = self.ahead or ahead
+        self.copy_failed = self.copy_failed or copy_failed
 
     def note(self, place: _Place) -> dict[str, Any]:
         source_id, branch = place
@@ -140,6 +148,7 @@ class _Collected:
             refused_at=self.refused_at,
             since=self.since,
             ahead=self.ahead,
+            copy_failed=self.copy_failed,
         ).model_dump()
         size = broadcast_bytes(opal_server_config.SCOPES_REFUSED_TOPIC, note)
         if size >= POSTGRES_NOTIFY_MAX_BYTES:
@@ -167,7 +176,14 @@ class RefusalNotes:
         self._failing = False
 
     def refused(
-        self, source_id: str, branch: str, scope_id: str, *, since: float, ahead: bool = False
+        self,
+        source_id: str,
+        branch: str,
+        scope_id: str,
+        *,
+        since: float,
+        ahead: bool = False,
+        copy_failed: bool = False,
     ) -> None:
         """Note that a scope was refused its policy.
 
@@ -177,11 +193,12 @@ class RefusalNotes:
             scope_id: The scope, which is a stored one.
             since: Only a fetch that started since then can change the answer (epoch seconds).
             ahead: The client held a commit the clone had not reached.
+            copy_failed: Redis did not give the copy of its policy, if there is one.
         """
         place = (source_id, branch)
         noted_a_moment_ago = place in self._collected
         collected = self._collected.get(place) or _Collected()
-        collected.add(scope_id, since=since, ahead=ahead)
+        collected.add(scope_id, since=since, ahead=ahead, copy_failed=copy_failed)
         self._collected[place] = collected
         if not noted_a_moment_ago:
             self._send(place)
@@ -225,6 +242,8 @@ class _Refusal(NamedTuple):
     since: float
     last_since: float
     ahead: bool
+    # When a worker last refused it because Redis did not give the copy; 0 for never.
+    copy_failed_at: float
 
     def needs(self) -> tuple[float | None, float | None]:
         """What can_be_served is to be given for the first client, and for the last."""
@@ -276,6 +295,10 @@ class RefusedScopes:
                 since=min(held.since, note.since) if both_ahead else note.since,
                 last_since=max(held.last_since, note.since) if both_ahead else note.since,
                 ahead=note.ahead,
+                copy_failed_at=max(
+                    0.0 if held is None else held.copy_failed_at,
+                    note.refused_at if note.copy_failed else 0.0,
+                ),
             )
         self._look_at([place])
 
@@ -366,22 +389,26 @@ class RefusedScopes:
             branch: The branch.
             scope_ids: The scopes on it whose policy the copy is of.
             copy: The copy's mark. A scope that was told of it once is left out: its clients asked
-                since, and were refused again, as they would be after another notice.
+                since, and were refused again, as they would be after another notice. Not one
+                whose worker could not read the copy then, once _COPY_TOLD_AGAIN_SECONDS are over.
         """
         refusals = self._refused.get((source_id, branch), {})
         of_every_scope = refusals.get(None)
-        return [
-            scope_id
-            for scope_id in scope_ids
-            if (copy is None or self._told_copy.get(scope_id) != copy)
-            and (
-                scope_id in refusals
-                or (
-                    of_every_scope is not None
-                    and not self._told_since(scope_id, of_every_scope.refused_at)
-                )
-            )
-        ]
+        told_by = time.time() - _COPY_TOLD_AGAIN_SECONDS
+        waiting = []
+        for scope_id in scope_ids:
+            refusal = refusals.get(scope_id)
+            if refusal is None:
+                refusal = of_every_scope
+                if refusal is None or self._told_since(scope_id, refusal.refused_at):
+                    continue
+            if (
+                copy is None
+                or self._told_copy.get(scope_id) != copy
+                or self._told_at[scope_id] <= min(told_by, refusal.copy_failed_at)
+            ):
+                waiting.append(scope_id)
+        return waiting
 
     def told_of_copy(self, scope_id: str, at: float, copy: bytes) -> None:
         """Note that a scope's clients were told of a copy (its mark), as ``told`` does."""

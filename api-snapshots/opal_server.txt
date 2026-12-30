@@ -795,7 +795,7 @@ opal_server.scopes.refused:MOST_NAMED attribute
 opal_server.scopes.refused:NOTE_PACE attribute
 opal_server.scopes.refused:RefusalNotes class ()
 opal_server.scopes.refused:RefusalNotes.__init__ function (pubsub_endpoint)
-opal_server.scopes.refused:RefusalNotes.refused function (source_id, branch, scope_id, *, since, ahead=...)
+opal_server.scopes.refused:RefusalNotes.refused function (source_id, branch, scope_id, *, since, ahead=..., copy_failed=...)
 opal_server.scopes.refused:RefusedScopes class ()
 opal_server.scopes.refused:RefusedScopes.__init__ function ()
 opal_server.scopes.refused:RefusedScopes.__len__ function ()
@@ -818,6 +818,7 @@ opal_server.scopes.refused:RefusedScopes.waits_since function (source_id, branch
 opal_server.scopes.refused:RefusedScopesNote class (pydantic.BaseModel)
 opal_server.scopes.refused:RefusedScopesNote.ahead attribute
 opal_server.scopes.refused:RefusedScopesNote.branch attribute required
+opal_server.scopes.refused:RefusedScopesNote.copy_failed attribute
 opal_server.scopes.refused:RefusedScopesNote.refused_at attribute required
 opal_server.scopes.refused:RefusedScopesNote.refused_by attribute required
 opal_server.scopes.refused:RefusedScopesNote.scope_ids attribute required
