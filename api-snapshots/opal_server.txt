@@ -532,8 +532,11 @@ opal_server.redis_utils:RedisDB.close async function ()
 opal_server.redis_utils:RedisDB.delete async function (key)
 opal_server.redis_utils:RedisDB.get async function (key)
 opal_server.redis_utils:RedisDB.get_many async function (keys)
+opal_server.redis_utils:RedisDB.hash_field async function (key, field)
+opal_server.redis_utils:RedisDB.hash_pages async function (key)
 opal_server.redis_utils:RedisDB.redis_connection attribute
 opal_server.redis_utils:RedisDB.replace_many async function (replacements)
+opal_server.redis_utils:RedisDB.run_script async function (script, key, *args)
 opal_server.redis_utils:RedisDB.scan async function (pattern)
 opal_server.redis_utils:RedisDB.scan_keys async function (pattern, count)
 opal_server.redis_utils:RedisDB.scan_pages async function (pattern)
@@ -543,7 +546,7 @@ opal_server.redis_utils:RedisDB.set_text async function (key, value)
 opal_server.redis_utils:Replacement attribute
 opal_server.scopes module
 opal_server.scopes.api module
-opal_server.scopes.api:init_scope_router function (scopes, authenticator, pubsub_endpoint, scopes_service)
+opal_server.scopes.api:init_scope_router function (scopes, authenticator, pubsub_endpoint, scopes_service, *, token_cutoffs=...)
 opal_server.scopes.api:verify_branch_or_throw function (scope_in)
 opal_server.scopes.api:verify_private_key function (private_key, key_format)
 opal_server.scopes.api:verify_private_key_or_throw function (scope_in)
@@ -726,6 +729,18 @@ opal_server.scopes.task:ScopesPolicyWatcherTask.preload_scopes staticmethod func
 opal_server.scopes.task:ScopesPolicyWatcherTask.start async function ()
 opal_server.scopes.task:ScopesPolicyWatcherTask.stop async function ()
 opal_server.scopes.task:ScopesPolicyWatcherTask.trigger async function (topic, data)
+opal_server.scopes.token_cutoffs module
+opal_server.scopes.token_cutoffs:READ_ERRORS_METRIC attribute
+opal_server.scopes.token_cutoffs:TokenCutoff class (pydantic.BaseModel)
+opal_server.scopes.token_cutoffs:TokenCutoff.issued_before attribute required
+opal_server.scopes.token_cutoffs:TokenCutoffs class ()
+opal_server.scopes.token_cutoffs:TokenCutoffs.__init__ function (redis_db)
+opal_server.scopes.token_cutoffs:TokenCutoffs.delete async function (scope_id)
+opal_server.scopes.token_cutoffs:TokenCutoffs.put async function (scope_id, issued_before)
+opal_server.scopes.token_cutoffs:TokenCutoffs.refresh async function ()
+opal_server.scopes.token_cutoffs:TokenCutoffs.refuses function (claims)
+opal_server.scopes.token_cutoffs:TokenCutoffs.run async function ()
+opal_server.scopes.token_cutoffs:token_cutoff_refusal function (issued_before)
 opal_server.security module
 opal_server.security.api module
 opal_server.security.api:RESERVED_CLAIMS attribute

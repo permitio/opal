@@ -22,7 +22,7 @@ import socket
 import tempfile
 import uuid
 import warnings
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -218,6 +218,39 @@ async def test_the_store_speaks_resp2_unless_its_url_says_3(query: str, resp: st
     assert {client["resp"] for client in connections} == {resp}
 
 
+_SET_FIELD_SCRIPT = "return redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])"
+
+
+async def _hash_items(db: RedisDB, key: str) -> dict[bytes, bytes]:
+    return {field: value async for page in db.hash_pages(key) for field, value in page.items()}
+
+
+@requires_redis
+@pytest.mark.asyncio
+async def test_a_hash_larger_than_a_page_is_read_whole(store: _Store) -> None:
+    """Redis keeps a hash of 3,000 fields in more than one page of the scan."""
+    key = store.key("hash")
+    fields = {f"field-{number}": str(number) for number in range(3000)}
+    await store.admin.hset(key, items=[text for field in fields.items() for text in field])
+
+    assert len([page async for page in store.db.hash_pages(key)]) > 1
+    assert await _hash_items(store.db, key) == {
+        field.encode(): value.encode() for field, value in fields.items()
+    }
+
+
+@requires_redis
+@pytest.mark.asyncio
+async def test_a_hash_or_a_field_redis_lacks_reads_as_none(store: _Store) -> None:
+    key = store.key("hash")
+    assert await store.db.hash_field(key, "a") is None
+    assert await _hash_items(store.db, key) == {}
+
+    assert await store.db.run_script(_SET_FIELD_SCRIPT, key, "a", 1) == 1
+    assert await store.db.hash_field(key, "a") == b"1"
+    assert await store.db.hash_field(key, "b") is None
+
+
 @requires_redis
 @pytest.mark.asyncio
 async def test_the_store_calls_nothing_redis_py_deprecates() -> None:
@@ -235,6 +268,10 @@ async def test_the_store_calls_nothing_redis_py_deprecates() -> None:
             await db.replace_many([(key, b"old", "new")])
             assert [pair async for pair in db.scan(key)] == [(key.encode(), b"new")]
             await db.delete(key)
+            await db.run_script(_SET_FIELD_SCRIPT, key, "field", "value")
+            assert await db.hash_field(key, "field") == b"value"
+            assert await _hash_items(db, key) == {b"field": b"value"}
+            await db.delete(key)
         finally:
             await db.close()
     assert [
@@ -249,6 +286,8 @@ _ANSWERS = {
     b"SCAN": b"*2\r\n$1\r\n0\r\n*1\r\n$3\r\nkey\r\n",
     b"GET": b"$5\r\nvalue\r\n",
     b"EVAL": b":1\r\n",
+    b"HGET": b"$5\r\nvalue\r\n",
+    b"HSCAN": b"*2\r\n$1\r\n0\r\n*2\r\n$5\r\nfield\r\n$5\r\nvalue\r\n",
 }
 
 
@@ -307,14 +346,34 @@ async def test_a_command_and_a_connect_time_out_and_a_connection_has_tcp_keepali
     assert has_keepalive is keepalive
 
 
+async def _scanned(db: RedisDB) -> list[tuple[bytes, bytes | None]]:
+    return [pair async for pair in db.scan("*")]
+
+
 @pytest.mark.parametrize(
-    ("call", "closed_on"),
-    [("get", b"GET"), ("scan", b"GET"), ("set", b"SET"), ("replace_many", b"EVAL")],
-    ids=["get", "scan-pipeline", "set", "replace-many-pipeline"],
+    ("call", "answer", "closed_on"),
+    [
+        (lambda db: db.get("key"), b"value", b"GET"),
+        (_scanned, [(b"key", b"value")], b"GET"),
+        (lambda db: db.set("key", _Record(value="value")), None, b"SET"),
+        (lambda db: db.replace_many([("key", b"old", "new")]), [True], b"EVAL"),
+        (lambda db: db.run_script("script", "key", "argument"), 1, b"EVAL"),
+        (lambda db: db.hash_field("key", "field"), b"value", b"HGET"),
+        (lambda db: _hash_items(db, "key"), {b"field": b"value"}, b"HSCAN"),
+    ],
+    ids=[
+        "get",
+        "scan-pipeline",
+        "set",
+        "replace-many-pipeline",
+        "script",
+        "hash-field",
+        "hash-pages",
+    ],
 )
 @pytest.mark.asyncio
 async def test_a_command_whose_connection_closes_unanswered_is_sent_once_more(
-    call: str, closed_on: bytes
+    call: Callable[[RedisDB], Awaitable[object]], answer: object, closed_on: bytes
 ) -> None:
     """A command whose connection Redis closes unanswered is sent once more, on a new connection.
 
@@ -344,14 +403,7 @@ async def test_a_command_whose_connection_closes_unanswered_is_sent_once_more(
     port = server.sockets[0].getsockname()[1]
     db = RedisDB(f"redis://127.0.0.1:{port}")
     try:
-        if call == "get":
-            assert await db.get("key") == b"value"
-        elif call == "scan":
-            assert [pair async for pair in db.scan("*")] == [(b"key", b"value")]
-        elif call == "set":
-            await db.set("key", _Record(value="value"))
-        else:
-            assert await db.replace_many([("key", b"old", "new")]) == [True]
+        assert await call(db) == answer
     finally:
         await db.close()
         server.close()

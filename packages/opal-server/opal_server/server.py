@@ -60,6 +60,7 @@ from opal_server.scopes.purge import subscribe_worker_purge_handler
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import allowed_hosts
+from opal_server.scopes.token_cutoffs import TokenCutoffs
 from opal_server.security.api import init_security_router
 from opal_server.security.jwks import JwksStaticEndpoint
 from opal_server.startup_checks import (
@@ -115,6 +116,12 @@ def configure_rpc_library_logs() -> None:
     """
     if opal_server_config.NO_RPC_LOGS:
         logging.getLogger(RPC_LIBRARY_LOGGER_NAME).setLevel(logging.INFO)
+
+
+async def _cancelled(task: asyncio.Task[None]) -> None:
+    """Cancel ``task``, and wait until it ended."""
+    task.cancel()
+    await asyncio.wait({task})
 
 
 def _log_statistics_failure(task: asyncio.Task[None]) -> None:
@@ -310,6 +317,9 @@ class OpalServer:
         self.watcher: BasePolicyWatcherTask | None = None
         self.leadership_lock: NamedLock | None = None
 
+        # Only in scopes mode, like the task that keeps this worker's copy current.
+        self._token_cutoffs: TokenCutoffs | None = None
+        self._token_cutoffs_task: asyncio.Task[None] | None = None
         if opal_server_config.SCOPES:
             self._connect_scopes()
 
@@ -408,6 +418,8 @@ class OpalServer:
         """Connect to the scopes repository, and warn of the scopes settings that need it."""
         self._redis_db = RedisDB(opal_server_config.REDIS_URL)
         self._scopes = ScopeRepository(self._redis_db)
+        self._token_cutoffs = TokenCutoffs(self._redis_db)
+        self.signer.set_cutoff_check(self._token_cutoffs.refuses)
         logger.info("OPAL Scopes: server is connected to scopes repository")
         if opal_server_config.SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES and allowed_hosts() is None:
             logger.warning(
@@ -552,7 +564,11 @@ class OpalServer:
             self._scopes_service = scopes_service
             app.include_router(
                 init_scope_router(
-                    self._scopes, authenticator, self.pubsub.endpoint, scopes_service
+                    self._scopes,
+                    authenticator,
+                    self.pubsub.endpoint,
+                    scopes_service,
+                    token_cutoffs=self._token_cutoffs,
                 ),
                 tags=["Scopes"],
                 prefix="/scopes",
@@ -620,10 +636,16 @@ class OpalServer:
 
         all workers will start these tasks:
         - publisher: a client that is used to publish updates to the client.
+        - token cutoffs: in scopes mode, keeps the scopes' token cutoffs as they are stored.
 
         only the leader worker (first to obtain leadership lock) will start these tasks:
         - (repo) watcher: monitors the policy git repository for changes.
         """
+        # First: what follows waits for the broadcaster and the leadership lock. With
+        # authentication off there is no token to refuse.
+        if self._token_cutoffs is not None and self.signer.enabled:
+            self._token_cutoffs_task = asyncio.create_task(self._token_cutoffs.run())
+
         if self.publisher is not None:
             async with self.publisher:
                 if self.broadcast_listening_context is not None:
@@ -724,6 +746,8 @@ class OpalServer:
             tasks.append(asyncio.create_task(self.broadcast_keepalive.stop()))
         if self.opal_statistics is not None:
             tasks.append(asyncio.create_task(self.opal_statistics.stop()))
+        if self._token_cutoffs_task is not None:
+            tasks.append(asyncio.create_task(_cancelled(self._token_cutoffs_task)))
 
         try:
             await asyncio.gather(*tasks)

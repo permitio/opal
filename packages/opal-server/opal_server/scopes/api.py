@@ -33,6 +33,7 @@ from git import InvalidGitRepositoryError, NoSuchPathError
 from opal_common.async_utils import run_sync
 from opal_common.authentication.authz import (
     require_peer_type,
+    require_unscoped_datasource,
     restrict_optional_topics_to_publish,
 )
 from opal_common.authentication.casting import load_private_key_from_text
@@ -88,6 +89,7 @@ from opal_server.scopes.purge import ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.source_url import is_policy_repo_url, source_url_refusal
 from opal_server.scopes.summary import SUMMARY_PAGE_SIZE, summarize
+from opal_server.scopes.token_cutoffs import TokenCutoff, TokenCutoffs, token_cutoff_refusal
 from opal_server.shared_builds import SharedBuilds
 
 if TYPE_CHECKING:
@@ -2009,11 +2011,83 @@ def _require_a_ref_name(fetcher: GitPolicyFetcher, branch: str, scope_id: str) -
         raise BranchHeadNotFoundError(msg)
 
 
+def _add_token_cutoff_routes(
+    router: APIRouter, authenticator: JWTAuthenticator, token_cutoffs: TokenCutoffs
+) -> None:
+    """Add the routes that set and remove a scope's token cutoff.
+
+    Args:
+        router: The router of the /scopes routes.
+        authenticator: Checks a caller's token and gives its claims.
+        token_cutoffs: The store of the cutoffs.
+    """
+
+    def require_unscoped_datasource_token(
+        claims: Annotated[JWTClaims, Depends(authenticator)],
+    ) -> None:
+        try:
+            require_unscoped_datasource(authenticator, claims)
+        except Unauthorized as ex:
+            logger.error("Unauthorized to change a token cutoff: {!r}", ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
+            raise
+
+    @router.put(
+        "/{scope_id}/token-cutoff",
+        response_model=TokenCutoff,
+        dependencies=[Depends(require_unscoped_datasource_token)],
+        responses={
+            422: {
+                "description": "issued_before is missing, is not a whole number of seconds, is "
+                "0 or less, or is more than 60 seconds ahead of the server's clock. Nothing is "
+                "stored"
+            }
+        },
+    )
+    async def put_token_cutoff(
+        scope_id: Annotated[str, Path(description="Scope ID, of a stored scope or not")],
+        cutoff: TokenCutoff,
+    ) -> TokenCutoff:
+        """Refuse the tokens that name the scope and were issued before a time.
+
+        Those are the tokens whose allowed_scopes claim lists the scope and
+        whose iat claim is lower than issued_before, or missing. The answer
+        gives the cutoff now stored, which is a later one if one was. It stays
+        when the scope is deleted or stored again. The other workers and
+        servers of the same Redis apply it within about 10 seconds.
+        """
+        refusal = token_cutoff_refusal(cutoff.issued_before)
+        if refusal is not None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail={"error": refusal},
+            )
+        return TokenCutoff(issued_before=await token_cutoffs.put(scope_id, cutoff.issued_before))
+
+    @router.delete(
+        "/{scope_id}/token-cutoff",
+        status_code=status.HTTP_204_NO_CONTENT,
+        response_model=None,
+        dependencies=[Depends(require_unscoped_datasource_token)],
+    )
+    async def delete_token_cutoff(
+        scope_id: Annotated[str, Path(description="Scope ID, of a stored scope or not")],
+    ) -> Response:
+        """Remove the scope's token cutoff, if it has one.
+
+        The tokens it refused are accepted again, until they expire. The other
+        workers and servers of the same Redis follow within about 10 seconds.
+        """
+        await token_cutoffs.delete(scope_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its routes are closures over its arguments
     scopes: ScopeRepository,
     authenticator: JWTAuthenticator,
     pubsub_endpoint: PubSubEndpoint,
     scopes_service: ScopesService,
+    *,
+    token_cutoffs: TokenCutoffs | None = None,
 ) -> APIRouter:
     """The router of the /scopes routes.
 
@@ -2022,6 +2096,8 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         authenticator: Checks a caller's token and gives its claims.
         pubsub_endpoint: Publishes the scopes' syncs, purges and data updates.
         scopes_service: Deletes scopes.
+        token_cutoffs: The store of the scopes' token cutoffs. Without it the
+            router has no routes that change them.
 
     Returns:
         The router, for the app to include under /scopes.
@@ -3095,5 +3171,8 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         if frozen:
             return {"delivered": False}
         return None
+
+    if token_cutoffs is not None:
+        _add_token_cutoff_routes(router, authenticator, token_cutoffs)
 
     return router

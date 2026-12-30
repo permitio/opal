@@ -36,6 +36,7 @@ from opal_server.scopes import api as opal_server_api
 from opal_server.scopes.purge import confined_clone_path
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.scopes.token_cutoffs import TokenCutoffs
 from opal_server.server import OpalServer
 from opal_server.tests.scope_fakes import FirstOnAll
 from opal_server.tests.scope_fakes import TopicListPubSub as FakePubSubEndpoint
@@ -584,9 +585,13 @@ async def test_shutdown_drains_the_routers_scopes_service(
         authenticator: JWTAuthenticator,
         pubsub_endpoint: PubSubEndpoint,
         scopes_service: ScopesService,
+        *,
+        token_cutoffs: TokenCutoffs | None,
     ) -> APIRouter:
         captured["service"] = scopes_service
-        return real_init(scopes, authenticator, pubsub_endpoint, scopes_service)
+        return real_init(
+            scopes, authenticator, pubsub_endpoint, scopes_service, token_cutoffs=token_cutoffs
+        )
 
     monkeypatch.setattr("opal_server.server.init_scope_router", _capture)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
@@ -594,6 +599,8 @@ async def test_shutdown_drains_the_routers_scopes_service(
 
     server = OpalServer.__new__(OpalServer)
     server._scopes_service = None
+    server._token_cutoffs = None
+    server._token_cutoffs_task = None
     server._scopes = cast(
         ScopeRepository, FakeScopeRepository([_scope("only", "https://git/repo-a.git")])
     )

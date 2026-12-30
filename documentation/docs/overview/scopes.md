@@ -879,13 +879,90 @@ claim to the same list:
 - `GET /pubsub_client_info`, `GET /statistics`, `GET /stats` and
   `GET /internal/git-fetcher-cache-stats`, which show every scope's clients or
   the server's own state, answer the token 401, as they answer any token that
-  is not a `datasource` token.
+  is not a `datasource` token. So do `PUT` and `DELETE` of
+  `/scopes/<scope_id>/token-cutoff`, also for a scope the claim lists (see
+  [Ending a scope's older tokens](#ending-a-scopes-older-tokens)).
 
 Scope ids are compared whole: a claim that lists `acme` does not allow
 `acme:prod`. A claim that is not a list is refused with 403 on every scope
 route. A token without the claim may manage every scope, and with
 authentication off (`OPAL_AUTH_DISABLED=true`, no `OPAL_AUTH_PUBLIC_KEY`) no
 route reads the claim.
+
+### Ending a scope's older tokens
+
+`PUT /scopes/<scope_id>/token-cutoff` makes the server refuse every token that
+names the scope in its `allowed_scopes` claim and was issued before a time you
+give. No key changes, no other scope's tokens are affected, and no server
+restarts:
+
+```bash
+curl --request PUT 'https://opal.yourdomain.com/scopes/internal/token-cutoff' \
+  --header 'Authorization: Bearer <datasource token>' \
+  --header 'Content-Type: application/json' \
+  --data-raw '{"issued_before": 1798600000}'
+```
+
+`issued_before` is in whole seconds since the epoch, as a token's `iat` claim
+is. A token whose `iat` is lower, or that has none, gets 401 on every route and
+403 at the `/ws` handshake; one issued at that very second is accepted. Of a
+token that lists several scopes, the cutoff of any of them counts. A token
+without `allowed_scopes` is not affected.
+
+Set it in this order, so that the new token is never refused:
+
+1. Issue the scope's new token with `POST /token`, and store it where its
+   clients read it.
+2. Read back the token that is stored now, and take the `iat` from its claims.
+   Do not take the time of day, nor the `iat` of the token you think you
+   stored: when a write failed, or something else stored a token since, a
+   cutoff later than the stored token's `iat` locks the scope's clients out.
+3. Give the clients the stored token.
+4. `PUT` the cutoff, with the `iat` of the stored token as `issued_before`.
+
+When an older token leaked, do step 4 before step 3: the clients are then
+refused until they have the new token.
+
+- Both this route and `DELETE /scopes/<scope_id>/token-cutoff` take only a
+  `datasource` token without `allowed_scopes`, and answer any other 401. The
+  scope does not have to be stored.
+- The answer, 200, gives the cutoff that is stored now: a later one that was
+  stored stays, so the same request can be sent again. To move a cutoff back,
+  `DELETE` it (204, also when there is none), and then `PUT` the earlier one.
+  Without a cutoff, the older tokens are accepted again until they expire.
+- A value that is not a whole number of seconds above 0, or is more than 60
+  seconds ahead of the server's clock (one in milliseconds, say), answers 422
+  and stores nothing.
+- The worker that answers applies the cutoff before it answers. The server's
+  other workers, and every other server on the same Redis, apply it within
+  about 10 seconds, with or without a broadcaster.
+- The cutoff stays when the scope is deleted, or stored again with
+  `PUT /scopes`. The cutoffs are stored in a Redis hash of their own,
+  `permit.io/ScopeTokenCutoffs`, and are no part of a scope's record.
+- Every server on that Redis must run 0.10.2 or later: an earlier one answers
+  the two routes 404, and goes on accepting the older tokens.
+- opal-client's own API does not know the cutoffs. To end a `listener` token it
+  takes, list the token in
+  [`OPAL_AUTH_REVOKED_TOKEN_IDS`](/getting-started/configuration#opal_auth_revoked_token_ids)
+  on the client.
+
+A refused token counts `opal_server.auth.verified` with `result:before_cutoff`
+(see [Token verification metric](/tutorials/monitoring_opal#token-verification-metric)),
+and the server logs `Refused a token of scope <scope_id>` at INFO, at most once
+a minute for each scope.
+
+While a worker cannot read Redis, the cutoffs it read before stay in force. It
+logs one WARNING (`Could not read the token cutoffs of the scopes from Redis`)
+and counts `opal_server.scopes.token_cutoff_read_errors`. A worker that has just
+started has no cutoffs until it first reads them, which it tries every second,
+and accepts the older tokens until then.
+
+A Redis that loses its data loses the cutoffs with the scopes. A running worker
+keeps those it read, and logs an ERROR
+(`Redis lost the token cutoffs of the scopes`), until a cutoff is set or removed:
+from then on, only the cutoffs stored since the loss count. A worker that starts
+after the loss has none. So whatever stores the scopes again must also `PUT`
+each cutoff again.
 
 ### Launch OPAL Client with a scope
 

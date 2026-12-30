@@ -99,7 +99,9 @@ opal_common.authentication.verifier:JWTVerifier class ()
 opal_common.authentication.verifier:JWTVerifier.__init__ function (public_key, algorithm, audience, issuer, *, require_exp=..., revoked_token_ids=..., signing_kid=..., verification_keys=...)
 opal_common.authentication.verifier:JWTVerifier.enabled attribute
 opal_common.authentication.verifier:JWTVerifier.get_jwks function ()
+opal_common.authentication.verifier:JWTVerifier.is_before_cutoff function (claims)
 opal_common.authentication.verifier:JWTVerifier.requires_exp attribute
+opal_common.authentication.verifier:JWTVerifier.set_cutoff_check function (check)
 opal_common.authentication.verifier:JWTVerifier.signing_kid attribute
 opal_common.authentication.verifier:JWTVerifier.verify function (token)
 opal_common.authentication.verifier:Unauthorized class (fastapi.HTTPException)

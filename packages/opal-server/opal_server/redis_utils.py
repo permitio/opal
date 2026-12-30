@@ -60,11 +60,11 @@ class RedisDB:
         # once more, at once, on a new connection: after Redis restarts, or
         # closes idle connections, the pool hands out closed connections as
         # open ones, and the first command on each would fail. A Redis that
-        # is down fails the second try too. GET, SET, DEL, SCAN and a
-        # pipeline of GETs can each be sent twice, and so can replace_many()'s
-        # pipeline: a key it stored before its connection was lost is reported
-        # as stored, unless another write changed it in between. set_if_absent()
-        # reports such a key as not stored.
+        # is down fails the second try too. GET, SET, DEL, SCAN, HGET, HSCAN
+        # and a pipeline of GETs can each be sent twice, and so can
+        # replace_many()'s pipeline: a key it stored before its connection was
+        # lost is reported as stored, unless another write changed it in
+        # between. set_if_absent() reports such a key as not stored.
         #
         # RESP2, as every redis-py before 8 spoke, unless the URL's query says
         # protocol=3 (the URL's parameters win). redis-py 8 opens each
@@ -271,3 +271,53 @@ class RedisDB:
 
     def _serialize(self, value: BaseModel) -> str:
         return value.model_dump_json()
+
+    async def hash_field(self, key: str, field: str) -> bytes | None:
+        """Return the value of ``field`` of the hash ``key``, or None when Redis lacks either.
+
+        Args:
+            key: The key of the hash.
+            field: The field to read.
+
+        Returns:
+            The value, or None.
+        """
+        return cast("bytes | None", await self._redis.hget(key, field))
+
+    async def hash_pages(self, key: str) -> AsyncIterator[dict[bytes, bytes]]:
+        """Yield the fields and values of the hash ``key``, about _SCAN_COUNT of them at a time.
+
+        Read with HSCAN, so neither Redis nor the event loop is held for as
+        long as the whole hash takes. A field may come more than once, and one
+        written meanwhile may be missing.
+
+        Args:
+            key: The key of the hash.
+
+        Yields:
+            Some of the fields, each with its value.
+        """
+        cursor = 0
+        while True:
+            cursor, page = await self._redis.hscan(key, cursor, count=_SCAN_COUNT)
+            # redis-py's type also covers a scan without the values (a list), and a client that
+            # decodes its answers to text. Neither is this one.
+            yield cast("dict[bytes, bytes]", cast("object", page))
+            if not cursor:
+                return
+
+    async def run_script(self, script: str, key: str, *args: str | int) -> object:
+        """Run the Lua ``script`` on ``key`` alone, as one step no other command runs within.
+
+        It may be sent twice (see ``__init__``), so running it again with the
+        same arguments must change nothing more.
+
+        Args:
+            script: The script; the key is its KEYS[1].
+            key: The one key it reads and writes.
+            *args: Its ARGV.
+
+        Returns:
+            What the script returns.
+        """
+        return await self._redis.eval(script, 1, key, *args)

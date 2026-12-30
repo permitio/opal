@@ -48,9 +48,9 @@ def require_unscoped_datasource(authenticator: JWTAuthenticator, claims: JWTClai
     """Require a ``datasource`` token without an ``allowed_scopes`` claim.
 
     For routes that show every scope's clients or the server's own
-    state: a datasource token held to some scopes is refused them, as
-    any other token is. With authentication off nothing is checked, as
-    in ``require_peer_type``.
+    state, or that decide which tokens a scope takes: a datasource token
+    held to some scopes is refused them, as any other token is. With
+    authentication off nothing is checked, as in ``require_peer_type``.
 
     Raises:
         Unauthorized: the token is not a datasource token, or it carries an
@@ -61,7 +61,7 @@ def require_unscoped_datasource(authenticator: JWTAuthenticator, claims: JWTClai
         raise Unauthorized(
             description=(
                 "A datasource token with an 'allowed_scopes' claim may not use "
-                "this route: it shows every scope"
+                "this route: it is not limited to the scopes of a token"
             )
         )
 
