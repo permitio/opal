@@ -212,6 +212,11 @@ Fetches and git:
 - **Git sends TCP keepalives over http(s)**, as it does over ssh, so a connection that the git host
   has forgotten ends after about 75 seconds. This needs git 2.50 or later, built with libcurl 8.9 or
   later, which the official images have. With an older libcurl it takes about 150 seconds on Linux.
+- **A scope stored with the branch `HEAD` no longer costs its clone.** `PUT /scopes` refuses
+  `HEAD`, but scopes stored with it earlier are still served. Each sync of such a scope deleted the
+  clone, which other scopes share, and cloned the repository again.
+- **A repack stays inside its clone.** With `OPAL_BASE_DIR` inside another git repository, the
+  repack of a clone that git could no longer read worked on that outer repository.
 - **The orphan sweep removes an unused clone at its second look**, as documented. It could take one
   look more.
 - **A delete or a repoint of a scope on a shared clone reads fewer stored scopes.** It stops at the
