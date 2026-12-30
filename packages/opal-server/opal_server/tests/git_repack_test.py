@@ -6049,28 +6049,42 @@ async def test_a_geometric_repack_that_did_nothing_is_a_failure_with_its_cooldow
     assert len(_repack_tags(emitted)) == 1
 
 
-def test_a_geometric_repack_that_leaves_the_loose_objects_is_a_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.asyncio
+async def test_a_geometric_repack_that_leaves_the_loose_objects_is_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted, records: list[Record]
 ) -> None:
-    """A clone can be due for its loose objects, with few packs: they are checked too.
+    """A clone due for its loose objects alone, far below the pack limit: they are checked too.
 
-    Mutation: checking the packs alone, two here and below the limit, takes
-    the run for a good one, and the clone is due again after every fetch.
+    Git does nothing and exits 0. That is a failed repack, and the fetch
+    after it starts no other.
+
+    Mutation: checking the packs alone, two of 50 here, counts the run as ok,
+    and git runs again after the next fetch.
     """
+    _geometric_at(monkeypatch, 50)
+    scope, _ = await _scope_with_a_large_pack(tmp_path)
     monkeypatch.setattr(git_fetcher, "_LOOSE_OBJECTS_REPACK_LIMIT", 256)
-    clone_path, _ = _clone_with_a_large_pack(tmp_path, fetches=1)
     [content] = _blobs_under_17(1)
-    repo = pygit2.Repository(str(clone_path))
-    repo.create_blob(content)
+    repo = pygit2.Repository(str(scope.clone_path))
+    blob = str(repo.create_blob(content))
     repo.free()
-    _shim_git_repack(tmp_path, monkeypatch, "exit 0\n")
+    assert _loose_objects(scope.clone_path) == [f"17/{blob[2:]}"]
+    runs = tmp_path / "runs"
+    _shim_git_repack(tmp_path, monkeypatch, f'echo run >> "{runs}"\nexit 0\n')
 
-    with pytest.raises(GitRepackIncompleteError) as info:
-        _repack_clone(clone_path, timeout=60, mode=_GEOMETRIC)
+    await scope.push_and_sync()
 
-    assert (info.value.packs, info.value.loose) == (2, 256)
-    assert str(info.value) == ("git repack exited 0 but 2 packs and about 256 loose objects remain")
-    assert git_fetcher._repack_failed_recently(clone_path)
+    assert _count_pack_files(scope.clone_path) == 2
+    assert _repack_tags(emitted) == [{"outcome": "error", "mode": "geometric"}]
+    [warning] = [r for r in records if r["message"].startswith("Geometric repack of scope clone")]
+    assert (
+        "git repack exited 0 but 2 packs and about 256 loose objects remain" in warning["message"]
+    )
+
+    tip = await scope.push_and_sync()
+    assert scope.notified[-1][1] == tip
+    assert runs.read_text().split() == ["run"]
+    assert len(_repack_tags(emitted)) == 1
 
 
 def test_what_lands_during_a_geometric_repack_is_no_failure(
