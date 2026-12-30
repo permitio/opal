@@ -195,8 +195,15 @@ example the time of the change or a row's version in a database:
   script: a Redis user limited by an ACL needs the `EVAL` command for it.
 - Send a `PUT` that failed again with the same number. The server may have stored
   the scope and failed before it told the scope's clients, and the repeat makes
-  up for that. Give each new version a new number: a repeat costs a fetch, and
-  makes the scope's clients load their data again.
+  up for that. Once a newer `PUT` was stored, the repeat is ignored and makes up
+  for nothing: send that newer `PUT` again then, with its own number. Give each
+  new version a new number: a repeat costs a fetch, and makes the scope's clients
+  load their data again.
+- The number decides which scope is stored, not the order of the data updates.
+  When two `PUT`s with different data entries come at the same moment, connected
+  clients can get the entries of the older one last, and keep that data until
+  they connect again. The newer `PUT`, sent again with its number, sends them its
+  entries again.
 - Send the number with every `PUT` of a scope. A `PUT` without one is not
   compared: it replaces the stored scope, however new that is. One that replaces
   a scope without a number, at the same moment as the scope's first `PUT` with
