@@ -286,6 +286,13 @@ Scope routes:
 
 opal-client, tracing and statistics:
 
+- **opal-client is back within a second while the servers are replaced one after the other.** A
+  client can land on a server that is stopped next. In 0.10.1 each connection that ended within a
+  minute made its next wait longer: up to 1 second, then 2, 4 and so on, 120 at most. Now the waits
+  start again after a connection of 5 seconds or more that the server closed in order (code 1000,
+  1001 or 1012). Shorter connections, refusals, errors and lost connections still make the wait
+  longer. The fix is in the client: it needs opal-client 0.10.2, or fastapi-websocket-pubsub 2.0.2
+  beside an opal-client 0.10.1.
 - **opal-client's `/ready` answers 200 with policy updates off.** With
   `OPAL_POLICY_UPDATER_ENABLED=false` it waited for a policy update that never comes. In offline mode
   the same holds for `/healthy`, and both wait for the backup to be loaded, when there is one. With
@@ -320,6 +327,7 @@ Known limit, in earlier releases too:
 
 #### Dependencies and images of 0.10.2
 
+- All three packages require fastapi-websocket-pubsub 2.0.2 or later, below 2.1.
 - `opal-server` requires `pygit2` 1.21.1, which bundles libgit2 1.9.8, a security release of libgit2.
 - The images have `ddtrace` 4.18.0, `fastapi` 0.168.4 and `typer` 0.29.5.
 
