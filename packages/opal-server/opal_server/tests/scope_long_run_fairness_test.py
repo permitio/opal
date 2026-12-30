@@ -7,11 +7,16 @@ clients of all of them were told.
 import asyncio
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Never
 
+import pygit2
 import pytest
+import redis.exceptions
+from opal_common.schemas.policy import PolicyUpdateMessage
+from opal_common.schemas.scopes import Scope
+from opal_common.tests.loop_clock import loop_turns
 from opal_server import git_fetcher
 from opal_server.git_fetcher import GitPolicyFetcher
-from opal_server.scopes.service import _SCOPES_IN_FLIGHT_PER_CLONE
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.scope_fakes import git_scope
 from opal_server.tests.scope_leader import Leader, polled
@@ -19,6 +24,9 @@ from opal_server.tests.scope_policy_clone_wait_test import until
 
 # The notice during which the test asks for something else: the runs are well under way.
 ASKED_DURING = 10
+
+# More scopes on a branch than a fetch has told while a pass of every scope runs (8).
+MANY = 9
 
 
 @pytest.fixture(autouse=True)
@@ -38,9 +46,9 @@ async def _started(leader: Leader) -> None:
 @pytest.mark.parametrize(
     ("a_pass", "owed", "most"),
     [
-        pytest.param(True, False, 8, id="a pass"),
-        pytest.param(False, True, 8, id="a run of what is owed"),
-        pytest.param(True, True, 16, id="both"),
+        pytest.param(True, False, 64, id="a pass"),
+        pytest.param(False, True, 64, id="a run of what is owed"),
+        pytest.param(True, True, 128, id="both"),
     ],
 )
 async def test_a_refresh_of_another_branch_waits_for_the_few_in_line_and_not_for_all(
@@ -56,7 +64,7 @@ async def test_a_refresh_of_another_branch_waits_for_the_few_in_line_and_not_for
 
     With all the scopes in line at once, or told in one turn, the refresh would be the last.
     """
-    shared = [git_scope(f"s{n}", git_origin.url, "master") for n in range(50)]
+    shared = [git_scope(f"s{n}", git_origin.url, "master") for n in range(200)]
     leader = Leader(tmp_path / "base", [*shared, git_scope("own", git_origin.url, "dev")])
     await _started(leader)
     source_id = GitPolicyFetcher.source_id(shared[0].policy)
@@ -79,7 +87,7 @@ async def test_a_refresh_of_another_branch_waits_for_the_few_in_line_and_not_for
     monkeypatch.setattr(leader.clients, "publish", _publish)
     if owed:
         await leader.refresh("s0")
-        assert len(leader.service.owed) == 49
+        assert len(leader.service.owed) == 199
     async with leader.telling_owed_scopes():
         async with asyncio.TaskGroup() as tasks:
             # A task of its own, in no pass, as the sync of a request is.
@@ -90,7 +98,106 @@ async def test_a_refresh_of_another_branch_waits_for_the_few_in_line_and_not_for
 
     notices = leader.clients.notices
     assert notices.index(("own", own)) - ASKED_DURING <= most
-    assert len(notices) == 51, "every scope is told once"
+    assert len(notices) == 201, "every scope is told once"
+
+
+class _InLine:
+    """How many scopes are in line for their clone, and how many read the store at once.
+
+    Counted while one of the first is being told, which has the clone meanwhile.
+    """
+
+    def __init__(self, leader: Leader, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.most_reading = self.in_line = 0
+        self._reading: set[str] = set()
+        self._read = self._told = 0
+        self._get, self._publish = leader.store.get, leader.clients.publish
+        monkeypatch.setattr(leader.store, "get", self._reads)
+        monkeypatch.setattr(leader.clients, "publish", self._tells)
+
+    async def _reads(self, scope_id: str) -> Scope:
+        self._reading.add(scope_id)
+        self.most_reading = max(self.most_reading, len(self._reading))
+        await loop_turns()
+        self._reading.remove(scope_id)
+        self._read += 1
+        return await self._get(scope_id)
+
+    async def _tells(self, topics: list[str], data: object = None) -> None:
+        if self._told == ASKED_DURING:
+            read = -1
+            while self._reading or read != self._read:
+                read = self._read
+                await loop_turns()
+            self.in_line = self._read - self._told
+        await self._publish(topics, data)
+        # Not what a fetch announces to the other servers.
+        self._told += isinstance(data, PolicyUpdateMessage)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("a_pass", [True, False], ids=["a pass", "a run of what is owed"])
+async def test_64_scopes_are_in_line_for_their_clone_and_8_of_them_read_the_store_at_once(
+    *, tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch, a_pass: bool
+) -> None:
+    """A fetch that waits for the clone lets through those in line, and each read has a connection.
+
+    So the first number says how fast a commit reaches a branch's scopes while the clone is
+    fetched again and again.
+    """
+    leader = Leader(
+        tmp_path / "base", [git_scope(f"s{n}", git_origin.url, "master") for n in range(100)]
+    )
+    await _started(leader)
+    git_origin.commit()
+    if not a_pass:
+        await leader.refresh("s0")
+    counted = _InLine(leader, monkeypatch)
+    if a_pass:
+        await leader.runs_pass()
+    async with leader.telling_owed_scopes():
+        await until(lambda: not leader.service.owed)
+
+    assert (counted.in_line, counted.most_reading) == (64, 8)
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_one_owed_scope_began_has_64_in_line_once_many_more_are_owed(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """That one waits for a fetch, which brings the commit of a branch with many scopes."""
+    many = [git_scope(f"s{n}", git_origin.url, "master") for n in range(100)]
+    few = [git_scope(s, git_origin.url, "dev") for s in ("first", "second")]
+    leader = Leader(tmp_path / "base", [*many, *few])
+    await _started(leader)
+    source_id = GitPolicyFetcher.source_id(many[0].policy)
+    git_origin.commit("dev")
+    await leader.refresh("first")
+    assert len(leader.service.owed) == 1
+    git_origin.commit()
+    fetch = GitPolicyFetcher._fetch
+    fetching, go_on = asyncio.Event(), asyncio.Event()
+
+    async def _fetch(
+        fetcher: GitPolicyFetcher, repo: pygit2.Repository, branches: frozenset[str] | None = None
+    ) -> None:
+        fetching.set()
+        await go_on.wait()
+        await fetch(fetcher, repo, branches)
+
+    monkeypatch.setattr(GitPolicyFetcher, "_fetch", _fetch)
+    counted = _InLine(leader, monkeypatch)
+    refresh = asyncio.create_task(leader.refresh("s0"))
+    await asyncio.wait_for(fetching.wait(), timeout=30)
+    async with leader.telling_owed_scopes():
+        # The run has its one scope in line for the clone.
+        await until(lambda: "dev" in GitPolicyFetcher.pending_branches.get(source_id, {}))
+        go_on.set()
+        await refresh
+        await until(lambda: not leader.service.owed)
+
+    assert counted.in_line == 64
+    assert len(leader.clients.notices) == 102
 
 
 @pytest.mark.asyncio
@@ -147,11 +254,11 @@ async def test_a_refresh_during_a_pass_tells_the_few_scopes_on_its_branch_before
 ) -> None:
     """Left to the pass, the other two wait until it is through with another repository.
 
-    A branch with more scopes than a clone syncs at once is left to it, and told by it.
+    A branch with more scopes than a few is left to it, and told by it.
     """
     held_origin = make_origin(tmp_path / "held.git")
     few = ["few0", "few1", "few2"]
-    many = [f"many{n}" for n in range(_SCOPES_IN_FLIGHT_PER_CLONE + 1)]
+    many = [f"many{n}" for n in range(MANY)]
     leader = Leader(
         tmp_path / "base",
         [
@@ -201,7 +308,7 @@ async def test_the_many_scopes_of_a_repository_that_is_new_during_a_pass_are_tol
 ) -> None:
     """They are left to the pass, which read the stored scopes before there were any of them."""
     new_origin = make_origin(tmp_path / "new.git")
-    many = [f"many{n}" for n in range(_SCOPES_IN_FLIGHT_PER_CLONE + 1)]
+    many = [f"many{n}" for n in range(MANY)]
     leader = Leader(tmp_path / "base", [git_scope("held", git_origin.url, "master")])
     await _started(leader)
     git_origin.commit()
@@ -273,3 +380,54 @@ async def test_a_poll_that_brings_a_newer_commit_during_a_pass_reaches_every_sco
     for scope_id in scope_ids:
         told = leader.clients.told(scope_id)
         assert len(set(told)) == len(told), "a commit was told twice"
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_does_not_wait_for_a_fetch_of_each_owed_scope_whose_branch_is_gone(
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The remote has none of their branches, and one fetch asks for those of all in line."""
+    gone = [f"gone{n}" for n in range(70)]
+    leader = Leader(
+        tmp_path / "base",
+        [
+            git_scope("own", git_origin.url, "dev"),
+            *(git_scope(s, git_origin.url, s) for s in gone),
+        ],
+    )
+    await _started(leader)
+    source_id = GitPolicyFetcher.source_id(leader.store.scopes["own"].policy)
+
+    async def _away(_scope_id: str) -> Never:
+        msg = "Redis is away"
+        raise redis.exceptions.ConnectionError(msg)
+
+    with monkeypatch.context() as store_away:
+        store_away.setattr(leader.store, "get", _away)
+        for scope_id in gone:
+            with pytest.raises(redis.exceptions.ConnectionError):
+                await leader.refresh(scope_id, repointed=True)
+    pushed = git_origin.commit("dev")
+    fetch = GitPolicyFetcher._fetch
+    asked: list[frozenset[str] | None] = []
+    first = asyncio.Event()
+
+    async def _fetch(
+        fetcher: GitPolicyFetcher, repo: pygit2.Repository, branches: frozenset[str] | None = None
+    ) -> None:
+        asked.append(branches)
+        if not first.is_set():
+            first.set()
+            # The refresh is in line for the clone, behind the owed scopes.
+            await until(lambda: "dev" in GitPolicyFetcher.pending_branches.get(source_id, {}))
+        await fetch(fetcher, repo, branches)
+
+    monkeypatch.setattr(GitPolicyFetcher, "_fetch", _fetch)
+    async with leader.telling_owed_scopes():
+        await asyncio.wait_for(first.wait(), timeout=30)
+        await leader.refresh("own")
+        # The first one's, one for those that came in line during it, and the refresh's own.
+        assert len(asked) <= 3
+        await until(lambda: not leader.service.owed)
+
+    assert leader.clients.notices == [("own", pushed)]

@@ -7,7 +7,7 @@ import time
 import weakref
 from collections import OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -89,17 +89,29 @@ if TYPE_CHECKING:
     from opal_server.scopes.remote_check import CheckedClone, RemoteCheck
     from opal_server.scopes.source_changes import SourceChanges
 
-# How many of one clone's scopes a sync pass syncs at once, in the clone's one
-# slot: they take its lock_source one at a time, and the next ones read their
-# records from the store meanwhile instead of after it. 8 keeps about as many
-# of them queued at the lock as before, so request syncs on it don't starve
-# the pass. Not a setting: a leader runs at most a poll, a pass of every scope
-# and a run of what is owed (tell_owed_scopes) side by side, so the scopes in
-# flight, and the Redis connections their reads take, stay at about three times
-# this many times SCOPES_GIT_MAX_WORKERS, the setting that bounds them.
-# While a pass of every scope runs, also the most scopes a branch may have for a
-# fetch to have them told next to it (_owe_scopes_behind).
-_SCOPES_IN_FLIGHT_PER_CLONE = 8
+# How many of one clone's scopes a sync pass, or a run of what is owed
+# (tell_owed_scopes), syncs at once, in the clone's one slot. They take its
+# lock_source one at a time, in the order of asking, so a fetch that waits for it
+# lets through those in line before it and no more: while a clone is fetched
+# again and again, this many of its scopes are told between two fetches. And a
+# refresh waits for this many. Not a setting.
+_SCOPES_IN_FLIGHT_PER_CLONE = 64
+
+# How many of those read their records from the store at once. A leader runs at
+# most a poll, a pass of every scope and a run of what is owed side by side, so
+# the Redis connections that these reads take stay at about three times this many
+# times SCOPES_GIT_MAX_WORKERS, the setting that bounds them.
+_RECORDS_READ_AT_ONCE_PER_CLONE = 8
+
+# The most scopes a branch may have for a fetch to have them told next to a pass of
+# every scope that runs (_owe_scopes_behind).
+_FEW_SCOPES = 8
+
+# How many scopes' clients are told at once that there is a copy (_tell_of_copy).
+_COPY_NOTICES_AT_ONCE = 8
+
+# For a read that is not one of many.
+_NO_LIMIT = nullcontext()
 
 # How old the last read of every stored scope is when a periodic pass, which
 # reads only the scopes it polls, makes one again. Every PUT and DELETE reaches
@@ -898,6 +910,7 @@ class ScopesService:
         also_branches: Collection[str] = (),
         counts_in_backoff: bool = True,
         only_tells: bool = False,
+        reads: AbstractAsyncContextManager[object] = _NO_LIMIT,
     ) -> str | None:
         """Sync one scope's policy source.
 
@@ -945,6 +958,9 @@ class ScopesService:
         only a source whose last clone or fetch worked: a failed one is tried
         again for all of the source's scopes at once, by fetch_owed_clones.
 
+        ``reads`` is held while the scope's record is read: a run over many
+        scopes bounds with it how many of them read the store at once.
+
         ``honor_backoff`` marks this call as pass-originated, or as the sync
         a bundle request asked for because the scope's branch was missing from
         its clone, letting the fetcher skip a source that keeps failing (see
@@ -966,7 +982,7 @@ class ScopesService:
         skipped because it moved.
         """
         scope = scope or await self._scope_to_sync(
-            scope_id, owes=not only_tells, repointed=notify_all
+            scope_id, owes=not only_tells, repointed=notify_all, reads=reads
         )
 
         with tracer.trace("scopes_service.sync_scope", resource=scope.scope_id):
@@ -1566,16 +1582,16 @@ class ScopesService:
         """Put the scopes on the owed list whose clients were not told their branch's head.
 
         They are due at once, those on the branches with the fewest scopes first. While a pass of
-        every scope runs, a branch with more scopes than are synced of a clone at once is left to
-        it: the pass is telling them, and looks at every branch at its end. The few scopes of a
-        smaller branch don't wait for that.
+        every scope runs, a branch with more than _FEW_SCOPES is left to it: the pass is telling
+        them, and looks at every branch at its end. The few scopes of a smaller branch don't wait
+        for that.
         """
         tracked = self.branches.on(source_id, asked)
         if self._full_passes:
             small = {
                 branch: scope_ids
                 for branch, scope_ids in tracked.items()
-                if len(scope_ids) <= _SCOPES_IN_FLIGHT_PER_CLONE
+                if len(scope_ids) <= _FEW_SCOPES
             }
             if len(small) < len(tracked):
                 self._left_to_pass[source_id] = url
@@ -1709,17 +1725,26 @@ class ScopesService:
         """One clone's run: sync its due scopes until none is left, or nobody can be told."""
         started = time.monotonic()
         told = 0
+        running = 1
+        reads = asyncio.Semaphore(_RECORDS_READ_AT_ONCE_PER_CLONE)
 
         async def lane() -> None:
-            nonlocal told
+            nonlocal told, running
             while (scope_id := self.owed.next_on(source_id)) is not None:
-                if await self._sync_owed_scope(scope_id, source_id):
+                # As long as there are more: scopes come on the list during the run too, and one
+                # that began with a single scope may have the many of a shared branch to tell.
+                if running < _SCOPES_IN_FLIGHT_PER_CLONE:
+                    running += 1
+                    lanes.create_task(lane())
+                if await self._sync_owed_scope(scope_id, source_id, reads):
                     told += 1
+            running -= 1
 
         frozen = self._freezes_notices()
         try:
             if not frozen:
-                await asyncio.gather(*(lane() for _ in range(_SCOPES_IN_FLIGHT_PER_CLONE)))
+                async with asyncio.TaskGroup() as lanes:
+                    lanes.create_task(lane())
         finally:
             self.owed.run_ended(source_id, nobody_reached=frozen)
         if told:
@@ -1729,14 +1754,23 @@ class ScopesService:
                 seconds=time.monotonic() - started,
             )
 
-    async def _sync_owed_scope(self, scope_id: str, source_id: str) -> bool:
+    async def _sync_owed_scope(
+        self, scope_id: str, source_id: str, reads: asyncio.Semaphore
+    ) -> bool:
         """Sync one scope of a clone's run; whether it is told, and off the list.
 
         On whichever source the scope is stored by now: a repoint's sync may have been the one
-        that did not tell its clients.
+        that did not tell its clients. When the clone lacks the scope's branch, a fetch that
+        asked for it since this sync began stands in for its own: one serves all in line.
         """
         try:
-            await self.sync_scope(scope_id=scope_id, only_tells=True, counts_in_backoff=False)
+            await self.sync_scope(
+                scope_id=scope_id,
+                req_time=dt.datetime.now(dt.UTC),
+                only_tells=True,
+                counts_in_backoff=False,
+                reads=reads,
+            )
         except ScopeNotFoundError:
             self.owed.drop(scope_id)
             self.forget_scope(scope_id)
@@ -1887,7 +1921,7 @@ class ScopesService:
             # Once the branch is back, its head is told as a change of the whole policy.
             self._record_told(scope_id, None)
 
-        for lot in itertools.batched(scope_ids, _SCOPES_IN_FLIGHT_PER_CLONE, strict=False):
+        for lot in itertools.batched(scope_ids, _COPY_NOTICES_AT_ONCE, strict=False):
             await asyncio.gather(*(tell(scope_id) for scope_id in lot))
         if failed is not None:
             logger.log(
@@ -1923,19 +1957,28 @@ class ScopesService:
             policy_topics([Path()])
         )
 
-    async def _scope_to_sync(self, scope_id: str | None, *, owes: bool, repointed: bool) -> Scope:
+    async def _scope_to_sync(
+        self,
+        scope_id: str | None,
+        *,
+        owes: bool,
+        repointed: bool,
+        reads: AbstractAsyncContextManager[object],
+    ) -> Scope:
         """The stored scope ``scope_id`` names, for sync_scope called without a scope.
 
         Args:
             scope_id: The scope's id.
             owes: Nothing else tries the sync again when the store cannot be read now.
             repointed: The sync is a repoint's (sync_scope's ``notify_all``).
+            reads: Held while the record is read.
         """
         if scope_id is None or scope_id == "":
             msg = "scope_id not set for sync_scope"
             raise AssertionError(ValueError(msg))
         try:
-            return await self._scopes.get(scope_id)
+            async with reads:
+                return await self._scopes.get(scope_id)
         except ScopeNotFoundError, ScopeRecordError, ValidationError:
             # The store answered: it says the same the next time.
             raise
@@ -2567,7 +2610,8 @@ class ScopesService:
 
         Sync the groups concurrently, each holding one slot of ``semaphore``
         while it runs and syncing up to _SCOPES_IN_FLIGHT_PER_CLONE of its
-        scopes at once in it. A group is the scopes of one clone. With
+        scopes at once in it, of which _RECORDS_READ_AT_ONCE_PER_CLONE read
+        their records. A group is the scopes of one clone. With
         ``hosts_of``, ``semaphore`` is a HostReserveSemaphore, and a group
         takes its slot for the hosts ``hosts_of`` gives for its first scope.
 
@@ -2580,7 +2624,7 @@ class ScopesService:
         dead scope's repo and re-populating the fetcher caches for it.
         """
 
-        async def _sync_one(scope: Scope) -> None:
+        async def _sync_one(scope: Scope, reads: asyncio.Semaphore) -> None:
             try:
                 await self.sync_scope(
                     scope_id=scope.scope_id,
@@ -2588,6 +2632,7 @@ class ScopesService:
                     notify_on_changes=notify_on_changes,
                     honor_backoff=honor_backoff,
                     expected_source_id=GitPolicyFetcher.source_id(scope.policy),
+                    reads=reads,
                 )
             except ScopeNotFoundError:
                 logger.info("scope {} was deleted while sync was queued, skipping", scope.scope_id)
@@ -2616,10 +2661,11 @@ class ScopesService:
             )
             async with slot:
                 pending = iter(group)
+                reads = asyncio.Semaphore(_RECORDS_READ_AT_ONCE_PER_CLONE)
 
                 async def lane() -> None:
                     for scope in pending:
-                        await _sync_one(scope)
+                        await _sync_one(scope, reads)
 
                 lanes = min(_SCOPES_IN_FLIGHT_PER_CLONE, len(group))
                 await asyncio.gather(*(lane() for _ in range(lanes)))

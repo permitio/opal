@@ -16,6 +16,7 @@ rotated within minutes of a boot. The ERROR line names the scope, remote and
 reason without a traceback; the traceback is logged at DEBUG only.
 """
 
+import asyncio
 from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Never, cast
@@ -83,8 +84,9 @@ async def test_both_passes_bounded_by_the_git_worker_knob(
         notify_on_changes: bool,
         honor_backoff: bool,
         expected_source_id: str,
+        reads: asyncio.Semaphore,
     ) -> None:
-        del notify_on_changes  # accepted as _sync_one passes it; the bounds are what count
+        del notify_on_changes, reads  # as _sync_one passes them; the bounds are what count
         assert honor_backoff is True, "a periodic pass must honour the backoff"
         assert expected_source_id == GitPolicyFetcher.source_id(listed[scope_id].policy), (
             "a pass must name the clone it listed the scope under"

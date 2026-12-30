@@ -8336,10 +8336,12 @@ class GitPolicyFetcher(PolicyFetcher):
         One that failed there is noted in _failed_stand_in_at, so that
         outside a pass this sync fetches once more
         (_sync_after_failed_stand_in): a failure counts only for its own
-        sync.
+        sync. For a sync that only tells the scope's clients it stands in for
+        nothing: that sync leaves its fetch to what tries the source again
+        (_left_to_a_try_again).
         """
         attempt = self._attempt_after(branch, t)
-        if attempt is None:
+        if attempt is None or (self._only_tells and not attempt[1]):
             return False
         if not attempt[1]:
             self._failed_stand_in_at = attempt[0]
