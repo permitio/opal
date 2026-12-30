@@ -213,9 +213,9 @@ example the time of the change or a row's version in a database:
   with `Retry-After: 1`: nothing was stored, so send it again. The step is a
   script: a Redis user limited by an ACL needs the `EVAL` command for it.
 - A `PUT` with a number can also answer `503` with `Retry-After: 5`
-  [after the scope was stored](#a-scopes-data-sources): its data entries reached no
-  client, and the same `PUT` again sends them. A late `PUT` that is ignored can get
-  this answer too, for the entries of the stored scope.
+  [after the scope was stored](#a-scopes-data-sources): its data entries have
+  reached no client yet, and the same `PUT` again sends them. A late `PUT` that is
+  ignored can get this answer too, for the entries of the stored scope.
 - Send a `PUT` that failed again with the same number. The server may have stored
   the scope and failed before it told the scope's clients, and the repeat makes
   up for that, also when a newer `PUT` was stored in between: the repeat is
@@ -346,13 +346,16 @@ finds the data stored and publishes nothing, and the scope's connected clients
 get the new entries when they next connect. A retry with the same `revision`
 publishes them.
 
-While the server that takes a `PUT /scopes` is in a
+While the worker that takes a `PUT /scopes` is in a
 [gap of the broadcaster's backbone](/tutorials/trigger_data_updates#an-update-sent-while-the-broadcaster-is-disconnected),
-it stores the scope and its data update reaches no client. A `PUT` with a
-`revision` then answers 503 with `Retry-After: 5`: send the same `PUT` again until
-it is answered 201 or 200, and that sends the entries again. One without a
-`revision` answers 201 and logs the same WARNING, as its retry would publish
-nothing.
+it stores the scope and its data update reaches no client. Since 0.10.2 the worker
+sends the entries of the stored scope once the gap is over, to the scope's clients
+on every worker. It keeps in memory which scopes wait for that, at most 1,000: at
+that many it logs a WARNING and takes no more, and a worker that restarts in the
+gap forgets them. So a `PUT` with a `revision` answers 503 with `Retry-After: 5`
+meanwhile: send the same `PUT` again until it is answered 201 or 200, and that
+sends the entries too. One without a `revision` answers 201 and logs the same
+WARNING, as its retry would publish nothing.
 
 `POST /scopes/<scope_id>/data/update` publishes its entries with the same
 topics, on those topics.

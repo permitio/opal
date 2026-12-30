@@ -18,15 +18,18 @@ as each topic is sent only its own entries.
 PUT /scopes sends a scope's data entries too. When a gap froze them, the scope
 is stored, and a PUT with a revision answers 503: the same PUT again sends
 them. One without a revision answers 201 as before, as its repeat sends nothing.
+Once the gap is over, the worker sends the stored scope's entries itself, to the
+clients of the workers that had no gap too.
 """
 
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
 
 import httpx
 import pytest
+from broadcaster import Broadcast
 from fastapi import FastAPI
 from fastapi_websocket_pubsub import EventBroadcaster, PubSubEndpoint
 from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
@@ -41,6 +44,7 @@ from opal_server.config import opal_server_config
 from opal_server.data.api import init_data_updates_router
 from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.redis_utils import RedisDB
+from opal_server.scopes import api
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
@@ -60,7 +64,9 @@ from opal_server.tests.scoped_datasource_publish_test import (
     _datasource,
 )
 from opal_server.tests.shared_backbone import CHANNEL, SharedBackbone
+from opal_server.tests.statistics_backbone_gap_test import _Links
 from redis.asyncio import Redis
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 FROZEN_PUBLISHES = "opal_server.broadcast.frozen_publishes"
 SCOPE = "documents"
@@ -118,15 +124,18 @@ def frozen_counts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str] | None
     return counted
 
 
-def _broadcaster(backbone: SharedBackbone, notifier: EventNotifier) -> EventBroadcaster:
+def _broadcaster(
+    broadcast_type: Callable[[str], Broadcast], notifier: EventNotifier
+) -> EventBroadcaster:
     return EventBroadcaster(
         "memory://",
         notifier,
         channel=CHANNEL,
-        broadcast_type=backbone.factory,
+        broadcast_type=broadcast_type,
         backoff_min=0.01,
         backoff_max=0.02,
         operation_timeout=1.0,
+        settle_seconds=0,
     )
 
 
@@ -138,10 +147,11 @@ class _Server:
     request here, so ``received`` is complete when the response is.
     """
 
-    def __init__(self, *, freeze: bool, exempt: Sequence[str]) -> None:
+    def __init__(self, *, freeze: bool, exempt: Sequence[str], shared: SharedBackbone) -> None:
         notifier = EventNotifier()
-        self.backbone = SharedBackbone()
-        self.broadcaster = _broadcaster(self.backbone, notifier)
+        # This worker's connections to the backbone, which it can lose alone.
+        self.links = _Links(shared)
+        self.broadcaster = _broadcaster(self.links, notifier)
         self.endpoint = FreezingPubSubEndpoint(
             broadcaster=self.broadcaster,
             notifier=notifier,
@@ -151,7 +161,7 @@ class _Server:
         self.received: list[Any] = []
 
     async def lose_the_backbone(self) -> None:
-        self.backbone.fault()
+        self.links.cut()
         await until(lambda: self.broadcaster.in_gap)
 
     async def subscribe(self, topic: str) -> None:
@@ -163,19 +173,24 @@ class _Server:
 
 @asynccontextmanager
 async def _serving(
-    *, freeze: bool, backbone: str, exempt: Sequence[str] = ()
+    *,
+    freeze: bool,
+    backbone: str,
+    exempt: Sequence[str] = (),
+    shared: SharedBackbone | None = None,
 ) -> AsyncGenerator[_Server]:
     """A server with its broadcaster's reader running, freezing no publish on ``exempt``.
 
     Its backbone subscription is ``held``, ``lost`` (a gap) or ``never held``
-    (the backbone was down when the reader started).
+    (the backbone was down when the reader started). Servers given the same
+    ``shared`` backbone send each other their publishes, and lose it alone.
     """
     if backbone not in _BACKBONE:
         msg = f"unknown backbone state {backbone!r}: one of {_BACKBONE}"
         raise ValueError(msg)
-    server = _Server(freeze=freeze, exempt=exempt)
+    server = _Server(freeze=freeze, exempt=exempt, shared=shared or SharedBackbone())
     if backbone == "never held":
-        server.backbone.fault()
+        server.links.cut()
     async with server.broadcaster.get_listening_context():
         if backbone == "never held":
             await until(lambda: server.broadcaster.in_gap)
@@ -425,7 +440,7 @@ async def test_a_publisher_over_an_endpoint_without_the_freeze_never_freezes() -
     """
     notifier = EventNotifier()
     backbone = SharedBackbone()
-    broadcaster = _broadcaster(backbone, notifier)
+    broadcaster = _broadcaster(backbone.factory, notifier)
     endpoint = PubSubEndpoint(broadcaster=broadcaster, notifier=notifier)
     backbone.fault()
     async with broadcaster.get_listening_context():
@@ -449,6 +464,21 @@ class _Store:
         self.scopes = ScopeRepository(db)
 
 
+def _api(server: _Server, store: _Store, tmp_path: Path) -> httpx.AsyncClient:
+    """A caller of the scopes API of ``server``."""
+    app = FastAPI()
+    app.include_router(
+        init_scope_router(
+            store.scopes,
+            cast(JWTAuthenticator, _ScopeAuthenticator(None)),
+            server.endpoint,
+            ScopesService(base_dir=tmp_path, scopes=store.scopes, pubsub_endpoint=server.endpoint),
+        ),
+        prefix="/scopes",
+    )
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://opal")
+
+
 async def _put(
     server: _Server, store: _Store, scope: Scope, tmp_path: Path
 ) -> tuple[httpx.Response, list[str], list[object]]:
@@ -469,26 +499,20 @@ async def _put(
 
     await server.endpoint.subscribe(["a:data:users"], on_data)
     await server.endpoint.subscribe([opal_server_config.POLICY_REPO_WEBHOOK_TOPIC], on_sync)
-    app = FastAPI()
-    app.include_router(
-        init_scope_router(
-            store.scopes,
-            cast(JWTAuthenticator, _ScopeAuthenticator(None)),
-            server.endpoint,
-            ScopesService(base_dir=tmp_path, scopes=store.scopes, pubsub_endpoint=server.endpoint),
-        ),
-        prefix="/scopes",
-    )
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://opal") as http:
+    async with _api(server, store, tmp_path) as http:
         response = await http.put("/scopes", json=scope.model_dump(mode="json"))
     return response, data, syncs
 
 
-def _worker(*, backbone: str, freeze: bool = True) -> AbstractAsyncContextManager[_Server]:
+def _worker(
+    *, backbone: str, freeze: bool = True, shared: SharedBackbone | None = None
+) -> AbstractAsyncContextManager[_Server]:
     """A server whose syncs, as in opal-server, are never frozen."""
     return _serving(
-        freeze=freeze, backbone=backbone, exempt=[opal_server_config.POLICY_REPO_WEBHOOK_TOPIC]
+        freeze=freeze,
+        backbone=backbone,
+        exempt=[opal_server_config.POLICY_REPO_WEBHOOK_TOPIC],
+        shared=shared,
     )
 
 
@@ -604,3 +628,237 @@ async def test_a_put_that_a_gap_keeps_no_data_update_from_answers_201(
 
     assert (response.status_code, data) == (201, sent)
     assert len(syncs) == 1
+
+
+# --- the end of the gap ----------------------------------------------------------
+
+_SCOPES = ("a", "b", "c", "d")
+
+
+class _TwoWorkers:
+    """Two workers with their scopes API, one of which loses the backbone alone.
+
+    ``got`` holds each data update that the clients of ``other``, the worker that keeps the
+    backbone, got: the scope, and the header of its entry.
+    """
+
+    def __init__(self, cut_off: _Server, other: _Server, store: _Store) -> None:
+        self.cut_off = cut_off
+        self.other = other
+        self.store = store
+        self.got: list[tuple[str, str]] = []
+        self._ended = 0
+
+    async def start(self) -> None:
+        """Connect the clients, and count the ends of the gaps, after the API's own hook."""
+
+        async def on_data(subscription: Subscription, update: dict[str, Any]) -> None:
+            header = update["entries"][0]["config"]["headers"]["Authorization"]
+            self.got.append((str(subscription.topic).split(":", maxsplit=1)[0], header))
+
+        async def on_gap_over() -> None:
+            self._ended += 1
+
+        for scope_id in _SCOPES:
+            await self.other.endpoint.subscribe([f"{scope_id}:data:users"], on_data)
+        self.cut_off.broadcaster.on_reconnect(on_gap_over)
+
+    async def end_the_gap(self) -> None:
+        """Give the worker its backbone back, and wait for what it sends to arrive.
+
+        A marker, sent last, arrives last: events keep their order.
+        """
+        ended = self._ended
+        self.cut_off.links.restore()
+        await until(lambda: self._ended > ended)
+        if self.cut_off.broadcaster.in_gap:
+            return
+        arrived: list[object] = []
+
+        async def on_marker(_subscription: Subscription, marker: object) -> None:
+            arrived.append(marker)
+
+        await self.other.endpoint.subscribe(["marker"], on_marker)
+        await self.cut_off.endpoint.publish(["marker"], ended)
+        await until(lambda: ended in arrived)
+
+
+@asynccontextmanager
+async def _two_workers(
+    tmp_path: Path, *, backbone: str = "lost"
+) -> AsyncGenerator[tuple[_TwoWorkers, httpx.AsyncClient, httpx.AsyncClient]]:
+    """Two workers, and a caller of each: first of the one that is ``backbone``."""
+    shared, store = SharedBackbone(), _Store()
+    async with (
+        _worker(backbone=backbone, shared=shared) as cut_off,
+        _worker(backbone="held", shared=shared) as other,
+        _api(cut_off, store, tmp_path) as to_cut_off,
+        _api(other, store, tmp_path) as to_other,
+    ):
+        workers = _TwoWorkers(cut_off, other, store)
+        await workers.start()
+        yield workers, to_cut_off, to_other
+
+
+def _named(scope_id: str, header: str, revision: int | None = None) -> Scope:
+    return _numbered_scope(revision, header=header).model_copy(update={"scope_id": scope_id})
+
+
+async def _put_all(http: httpx.AsyncClient, *scopes: Scope) -> list[int]:
+    """PUT each of ``scopes``; the status of each answer."""
+    answers = [await http.put("/scopes", json=scope.model_dump(mode="json")) for scope in scopes]
+    return [answer.status_code for answer in answers]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backbone", ["lost", "never held"])
+@pytest.mark.parametrize(("revision", "status"), [(10, 503), (None, 201)])
+async def test_the_other_workers_clients_get_the_stored_data_when_the_gap_is_over(
+    tmp_path: Path, backbone: str, revision: int | None, status: int
+) -> None:
+    """Nobody sends a PUT again. Two of one scope in the gap: the entries stored last, once."""
+    async with _two_workers(tmp_path, backbone=backbone) as (workers, http, _):
+        answers = await _put_all(
+            http, _named("a", "first", revision), _named("a", "last", revision and revision + 1)
+        )
+        before = list(workers.got)
+        await workers.end_the_gap()
+        after = list(workers.got)
+        await workers.cut_off.lose_the_backbone()
+        await workers.end_the_gap()
+
+    assert answers == [status, status]
+    assert before == []
+    assert after == [("a", "Bearer last")]
+    # Sent once: the next gap froze nothing.
+    assert workers.got == after
+
+
+@pytest.mark.asyncio
+async def test_the_stored_data_of_an_ignored_put_is_sent_when_the_gap_is_over(
+    tmp_path: Path,
+) -> None:
+    async with _two_workers(tmp_path) as (workers, http, _):
+        await workers.store.scopes.put(_named("a", "stored", 11))
+        answers = await _put_all(http, _named("a", "late", 10))
+        await workers.end_the_gap()
+
+    assert answers == [503]
+    assert workers.got == [("a", "Bearer stored")]
+
+
+@pytest.mark.asyncio
+async def test_a_worker_sends_nothing_after_a_gap_that_froze_no_data_of_its_own(
+    tmp_path: Path,
+) -> None:
+    """The PUT went to the worker that had no gap, which sent its data then."""
+    async with _two_workers(tmp_path) as (workers, http, to_other):
+        answers = await _put_all(to_other, _named("a", "new", 10))
+        answers += await _put_all(http, _numbered_scope(10).model_copy(update={"scope_id": "b"}))
+        before = list(workers.got)
+        reads = workers.store.redis.reads
+        await workers.end_the_gap()
+
+    assert answers == [201, 201]
+    assert before == [("a", "Bearer new")]
+    assert workers.got == before
+    assert workers.store.redis.reads == reads
+
+
+@pytest.mark.asyncio
+async def test_what_a_second_gap_freezes_again_is_sent_when_that_one_is_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second gap opens after the first scope was sent, while the second is read."""
+    async with _two_workers(tmp_path) as (workers, http, _):
+        await _put_all(http, _named("a", "a"), _named("b", "b"), _named("c", "c"))
+        read = workers.store.scopes.get
+        gaps = [workers.cut_off.lose_the_backbone]
+        asked_for: list[str] = []
+
+        async def get(scope_id: str) -> Scope:
+            asked_for.append(scope_id)
+            if scope_id == "b" and gaps:
+                await gaps.pop()()
+            return await read(scope_id)
+
+        monkeypatch.setattr(workers.store.scopes, "get", get)
+        await workers.end_the_gap()
+        assert workers.cut_off.broadcaster.in_gap
+        await until(lambda: workers.got)
+        in_the_second_gap = list(workers.got)
+        assert asked_for == ["a", "b"]
+        await workers.end_the_gap()
+
+    assert in_the_second_gap == [("a", "Bearer a")]
+    assert sorted(workers.got) == [("a", "Bearer a"), ("b", "Bearer b"), ("c", "Bearer c")]
+
+
+@pytest.mark.asyncio
+async def test_a_scope_deleted_during_the_gap_is_skipped(tmp_path: Path) -> None:
+    async with _two_workers(tmp_path) as (workers, http, _):
+        await _put_all(http, _named("a", "a"), _named("b", "b"))
+        await workers.store.scopes.delete("a")
+        with capture_records() as logs:
+            await workers.end_the_gap()
+
+    assert workers.got == [("b", "Bearer b")]
+    assert not starting_with(logs.emitted, "Could not")
+
+
+@pytest.mark.asyncio
+async def test_a_scope_that_redis_did_not_give_is_sent_when_the_next_gap_is_over(
+    tmp_path: Path,
+) -> None:
+    """The broadcaster waits for the sending, so it ends there instead of asking for each scope."""
+    async with _two_workers(tmp_path) as (workers, http, _):
+        await _put_all(http, _named("a", "a"), _named("b", "b"))
+        redis = workers.store.redis
+        redis.read_error = RedisConnectionError("down")
+        reads = redis.reads
+        with capture_records() as logs:
+            await workers.end_the_gap()
+        reads = redis.reads - reads
+        before = list(workers.got)
+        redis.read_error = None
+        await workers.cut_off.lose_the_backbone()
+        await workers.end_the_gap()
+
+    [line] = starting_with(logs.deployed, "Could not read scope a to send its data entries")
+    assert line["level"].name == "WARNING"
+    assert "2 scope(s) wait" in line["message"]
+    assert reads == 2
+    assert before == []
+    assert sorted(workers.got) == [("a", "Bearer a"), ("b", "Bearer b")]
+
+
+@pytest.mark.asyncio
+async def test_a_scope_that_cannot_be_opened_keeps_no_other_from_being_sent(
+    tmp_path: Path,
+) -> None:
+    async with _two_workers(tmp_path) as (workers, http, _):
+        await _put_all(http, _named("a", "a"), _named("b", "b"))
+        workers.store.redis.values["permit.io/Scope:a"] = b"{"
+        with capture_records() as logs:
+            await workers.end_the_gap()
+
+    [line] = starting_with(logs.deployed, "Could not send the data entries of scope a")
+    assert line["level"].name == "WARNING"
+    assert workers.got == [("b", "Bearer b")]
+
+
+@pytest.mark.asyncio
+async def test_a_gap_that_freezes_the_data_of_too_many_scopes_logs_one_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scope that waits already takes no second place."""
+    monkeypatch.setattr(api, "_MAX_FROZEN_DATA_SCOPES", 2)
+    async with _two_workers(tmp_path) as (workers, http, _):
+        with capture_records() as logs:
+            await _put_all(http, *(_named(scope_id, "old") for scope_id in _SCOPES))
+            await _put_all(http, _named("b", "new"))
+        await workers.end_the_gap()
+
+    [line] = starting_with(logs.deployed, "2 scopes wait for the end of the broadcaster's")
+    assert line["level"].name == "WARNING"
+    assert workers.got == [("a", "Bearer old"), ("b", "Bearer new")]

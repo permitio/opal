@@ -57,6 +57,7 @@ from opal_common.schemas.scopes import Scope, ScopeSummaryPage
 from opal_common.schemas.security import PeerType
 from opal_common.schemas.store import JSONPatchAction
 from opal_common.topics.publisher import ServerSideTopicPublisher
+from opal_server.backbone import FreezingPubSubEndpoint
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import (
     DataUpdatePublisher,
@@ -126,6 +127,10 @@ _RETRY_AFTER_CLONE_IN_PROGRESS = "30"
 _RETRY_AFTER_SOURCE_REFUSED = "60"
 _RETRY_AFTER_SCOPE_BUSY = "1"
 _RETRY_AFTER_BACKBONE_GAP = "5"
+
+# The most scopes whose data entries a worker sends at the end of a backbone gap that
+# froze them. Each has its scope's clients fetch their data, all at about the same time.
+_MAX_FROZEN_DATA_SCOPES = 1_000
 
 # How often a PUT reads the stored record and tries to store over it, when it
 # has a revision, replaces a scope that has one, or finds no scope stored. A
@@ -2206,7 +2211,7 @@ async def _previous_record(scopes: ScopeRepository, scope_in: Scope) -> _Previou
     """
     scope_id = scope_in.scope_id
     if scope_in.revision is None:
-        previous = await _replaced_by(scope_in, _read_for_a_put(scopes, scope_id))
+        previous = await _replaced_by(scope_in, _read_scope(scopes, scope_id))
         if previous.revision is None:
             return previous
     record = await scopes.read_record(scope_id)
@@ -2214,7 +2219,7 @@ async def _previous_record(scopes: ScopeRepository, scope_in: Scope) -> _Previou
     return replace(previous, record=record)
 
 
-async def _read_for_a_put(scopes: ScopeRepository, scope_id: str) -> Scope:
+async def _read_scope(scopes: ScopeRepository, scope_id: str) -> Scope:
     """The stored scope ``scope_id``, read once more when Redis failed the first read.
 
     A PUT without a revision that cannot read the scope drops the stored
@@ -2226,7 +2231,7 @@ async def _read_for_a_put(scopes: ScopeRepository, scope_id: str) -> Scope:
         return await scopes.get(scope_id)
     except (RedisError, OSError) as e:
         logger.info(
-            "Could not read scope {scope_id} before storing it, reading it once more: {err}",
+            "Could not read scope {scope_id}, reading it once more: {err}",
             scope_id=scope_id,
             err=describe_error(e),
         )
@@ -2380,10 +2385,11 @@ def _warn_of_what_a_retry_loses(scope_id: str, *, repointed: bool, unpublished: 
         logger.warning(
             "The data update of scope {scope_id} was not published: the "
             "request failed before or while publishing it, or a gap of the "
-            "broadcaster's backbone froze it. If the record "
-            "was stored, a retry will not publish it either: the scope's "
-            "connected clients get its new data entries when they next "
-            "connect",
+            "broadcaster's backbone froze it. Once a gap is over, this server "
+            "sends the scope's data entries. If the request failed and the "
+            "record was stored, a retry will not publish it either: the "
+            "scope's connected clients get its new data entries when they "
+            "next connect",
             scope_id=scope_id,
         )
 
@@ -2396,9 +2402,10 @@ def _data_reached_no_client(scope_id: str) -> HTTPException:
     """
     return HTTPException(
         status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail=f"Scope {scope_id} is stored, but its data update reached no client: this server "
-        "has lost the broadcaster's backbone. Send the same PUT again: it sends the data "
-        "entries again",
+        detail=f"Scope {scope_id} is stored, but its data update has reached no client: this "
+        "server has lost the broadcaster's backbone. Send the same PUT again: it sends the data "
+        "entries again. Unless it restarts first, this server also does once the backbone is "
+        "back",
         headers={"Retry-After": _RETRY_AFTER_BACKBONE_GAP},
     )
 
@@ -2666,8 +2673,9 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             status.HTTP_503_SERVICE_UNAVAILABLE: {
                 "description": "Send the same PUT again. Either nothing was stored, as "
                 "other requests changed the scope at each try to store it, or, for a PUT with "
-                "a revision, the scope is stored and its data update reached no client, as "
-                "the server has lost the broadcaster's backbone"
+                "a revision, the scope is stored and its data update has reached no client, "
+                "as the server has lost the broadcaster's backbone. The server sends the "
+                "data entries once the backbone is back, unless it restarts before that"
             },
         },
     )
@@ -2731,18 +2739,88 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             },
         )
 
-    async def _send_data(data_update: DataUpdate) -> bool:
-        """Send a scope's connected clients its data entries.
+    # The scopes whose data entries a gap of the backbone froze on this worker, until it
+    # sends them. Only in memory: a worker that restarts in the gap forgets them.
+    frozen_data: dict[str, None] = {}
+
+    def _send_after_the_gap(scope_id: str) -> None:
+        """Have ``_send_frozen_data`` send the data entries of ``scope_id``."""
+        if scope_id in frozen_data or len(frozen_data) >= _MAX_FROZEN_DATA_SCOPES:
+            return
+        frozen_data[scope_id] = None
+        if len(frozen_data) == _MAX_FROZEN_DATA_SCOPES:
+            logger.warning(
+                "{count} scopes wait for the end of the broadcaster's backbone gap to have "
+                "their data entries sent, the most this server keeps. It will not send "
+                "those of any other scope: its connected clients get them when its PUT "
+                "comes again with its revision, or when they next connect",
+                count=len(frozen_data),
+            )
+
+    async def _send_data(scope_id: str, data_update: DataUpdate) -> bool:
+        """Send the connected clients of ``scope_id`` its data entries.
 
         Returns:
             False when a gap of the broadcaster's backbone froze the update: no
-            client got it. It is the one failure that is known without waiting
-            for the clients to take the update.
+            client got it, and the entries stored by then are sent once the gap
+            is over. It is the one failure that is known without waiting for the
+            clients to take the update.
         """
         publisher = DataUpdatePublisher(ServerSideTopicPublisher(pubsub_endpoint))
         frozen = publisher.would_freeze(data_update)
+        if frozen:
+            # Before anything is awaited: the gap can't be over yet.
+            _send_after_the_gap(scope_id)
         await publisher.publish_data_updates(data_update)
         return not frozen
+
+    async def _send_frozen_data() -> None:
+        """Send the data entries that a gap of the backbone froze, now that it is over.
+
+        The broadcaster calls it after the resync of this worker's clients. The
+        clients of a worker that kept its backbone are not resynced, and get the
+        entries from here.
+
+        The broadcaster waits for it, and until then sends nothing that a new gap has
+        it hold. So it ends when a new gap freezes the entries again, or when Redis
+        does not answer: the scopes left are sent at the end of the next gap.
+        """
+        for scope_id in list(frozen_data):
+            # Before the read: a PUT frozen from here on puts it back.
+            del frozen_data[scope_id]
+            try:
+                scope = await _read_scope(scopes, scope_id)
+                data_update = _data_update_of(scope_id, _scoped_data_config(scope_id, scope.data))
+                publish_data = _can_publish(scope_id, data_update)
+                if publish_data and not await _send_data(scope_id, data_update):
+                    return
+            except ScopeNotFoundError:
+                continue
+            except (RedisError, OSError) as e:
+                _send_after_the_gap(scope_id)
+                logger.warning(
+                    "Could not read scope {scope_id} to send its data entries after a gap of "
+                    "the broadcaster's backbone: {count} scope(s) wait for the end of the next "
+                    "gap. Their connected clients get the entries before that when a PUT "
+                    "comes again with its revision, or when they next connect: {err}",
+                    scope_id=scope_id,
+                    count=len(frozen_data),
+                    err=describe_error(e),
+                )
+                return
+            except Exception as e:  # noqa: BLE001  # one scope must not keep the others' data back
+                logger.warning(
+                    "Could not send the data entries of scope {scope_id} after a gap of the "
+                    "broadcaster's backbone: {err}",
+                    scope_id=scope_id,
+                    err=describe_error(e),
+                )
+
+    if (
+        isinstance(pubsub_endpoint, FreezingPubSubEndpoint)
+        and pubsub_endpoint.broadcaster is not None
+    ):
+        pubsub_endpoint.broadcaster.on_reconnect(_send_frozen_data)
 
     async def _ignore_put(scope_in: Scope, stored: _PreviousRecord) -> Response:
         """Answer a PUT whose revision is lower than the ``stored`` scope's, which stays as it is.
@@ -2777,7 +2855,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             # Logged. These are the stored scope's entries: the size of another
             # PUT's is no reason to refuse this one.
             publish_data = False
-        data_published = publish_data and await _send_data(data_update)
+        data_published = publish_data and await _send_data(scope_in.scope_id, data_update)
         await _request_sync(scope_in.scope_id, force_fetch=True, repointed=True)
         if publish_data and not data_published:
             raise _data_reached_no_client(scope_in.scope_id)
@@ -2847,7 +2925,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             # that fails after this point, finds the data stored and publishes
             # nothing.
             if publish_data:
-                data_published = await _send_data(data_update)
+                data_published = await _send_data(scope_in.scope_id, data_update)
 
             # All server replicas (leaders) should sync the scope. A repoint (the
             # source, its branch or its filters changed, or there was no readable
