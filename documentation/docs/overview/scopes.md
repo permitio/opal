@@ -893,8 +893,8 @@ route reads the claim.
 
 `PUT /scopes/<scope_id>/token-cutoff` makes the server refuse every token that
 names the scope in its `allowed_scopes` claim and was issued before a time you
-give. No key changes, no other scope's tokens are affected, and no server
-restarts:
+give, and close the `/ws` connections opened with one. No key changes, no other
+scope's tokens are affected, and no server restarts:
 
 ```bash
 curl --request PUT 'https://opal.yourdomain.com/scopes/internal/token-cutoff' \
@@ -936,6 +936,10 @@ refused until they have the new token.
 - The worker that answers applies the cutoff before it answers. The server's
   other workers, and every other server on the same Redis, apply it within
   about 10 seconds, with or without a broadcaster.
+- Each worker that applies it then closes its open `/ws` connections whose token
+  the cutoff refuses, with code 1008 and the reason `token cutoff`, up to 0.2
+  seconds apart. The client connects again, which needs a token the cutoff
+  accepts.
 - The cutoff stays when the scope is deleted, or stored again with
   `PUT /scopes`. The cutoffs are stored in a Redis hash of their own,
   `permit.io/ScopeTokenCutoffs`, and are no part of a scope's record.
@@ -949,13 +953,15 @@ refused until they have the new token.
 A refused token counts `opal_server.auth.verified` with `result:before_cutoff`
 (see [Token verification metric](/tutorials/monitoring_opal#token-verification-metric)),
 and the server logs `Refused a token of scope <scope_id>` at INFO, at most once
-a minute for each scope.
+a minute for each scope. Each connection it closes logs
+`Closed a /ws connection from <address>` at INFO.
 
 While a worker cannot read Redis, the cutoffs it read before stay in force. It
 logs one WARNING (`Could not read the token cutoffs of the scopes from Redis`)
 and counts `opal_server.scopes.token_cutoff_read_errors`. A worker that has just
 started has no cutoffs until it first reads them, which it tries every second,
-and accepts the older tokens until then.
+and accepts the older tokens until then. That read closes the connections opened
+with them meanwhile.
 
 A Redis that loses its data loses the cutoffs with the scopes. A running worker
 keeps those it read, and logs an ERROR

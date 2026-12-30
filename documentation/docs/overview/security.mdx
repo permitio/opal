@@ -185,7 +185,7 @@ and each fetch to the sources it is meant for.
   [`OPAL_AUTH_REVOKED_TOKEN_IDS`](/getting-started/configuration#opal_auth_revoked_token_ids).
 - **A scope's tokens can be ended by their age**: once `PUT /scopes/<scope_id>/token-cutoff`
   sets a time, the server refuses every token that names the scope and was issued before it,
-  without a restart. See
+  and closes the `/ws` connections opened with one, without a restart. See
   [Ending a scope's older tokens](/overview/scopes#ending-a-scopes-older-tokens).
 - **A public key that cannot verify tokens of
   [`OPAL_AUTH_JWT_ALGORITHM`](/getting-started/configuration#opal_auth_jwt_algorithm)** stops

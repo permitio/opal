@@ -426,6 +426,35 @@ async def test_a_cutoff_ahead_of_this_clock_comes_into_force_when_the_clock_gets
     assert store.calls.count("fields") == 1
 
 
+@pytest.mark.asyncio
+async def test_each_change_of_the_cutoffs_in_force_is_told_once_it_applies(
+    clock: ManualTime,
+) -> None:
+    """What is told of it, the worker's open connections, asks which tokens are refused now."""
+    store = CutoffHash()
+    told: list[bool] = []
+    worker = cutoffs_of(store, on_change=lambda: told.append(worker.refuses(OLD)))
+    await worker.refresh()
+    assert told == []
+
+    await worker.put("a", CUTOFF)
+    await worker.refresh()
+    assert told == [True]
+
+    await worker.delete("a")
+    assert told == [True, False]
+
+    store.write({"a": NOW + 61})
+    await worker.refresh()
+    clock.now += 1
+    await worker.refresh()
+    assert told[2:] == [False, True]
+
+    store.fields.clear()
+    await worker.refresh()
+    assert len(told) == 4
+
+
 # --- Redis that cannot be read, or that lost its data ---------------------------
 
 

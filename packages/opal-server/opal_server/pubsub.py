@@ -85,8 +85,8 @@ NOTIFY_CHANNEL_CLOSED_METRIC = "opal_server.pubsub.notify_channel_closed"
 
 # The close code of a resync after a backbone gap: "service restart", connect again.
 _CLOSE_SERVICE_RESTART = 1012
-# The longest wait between two of the closes of a resync, so that clients do not all
-# reconnect at once.
+# The longest wait between two of the closes of a resync, or of close_refused_peers, so that
+# clients do not all reconnect at once.
 _RESYNC_CLOSE_INTERVAL_SECONDS = 0.2
 
 # Reasons that more than one check gives (see _RefusedError).
@@ -1042,6 +1042,20 @@ async def _close_when_expired(websocket: WebSocket, expires_at: float) -> None:
     await _close_unless_gone(websocket, code=1008, reason="token expired")
 
 
+async def _close_refused(websocket: WebSocket, after: float = 0) -> None:
+    """Close a ``/ws`` connection with code 1008 ``after`` that many seconds.
+
+    Its token was accepted when the peer connected, and is refused since for when it was issued.
+    """
+    await asyncio.sleep(after)
+    if await _close_unless_gone(websocket, code=1008, reason="token cutoff"):
+        logger.info(
+            "Closed a /ws connection from {address}: its token was issued before the token "
+            "cutoff of its scope",
+            address=_address(websocket),
+        )
+
+
 def _expiry_of(claims: JWTClaims) -> int | None:
     """The token's ``exp`` as the verifier reads it, ``int(exp)``.
 
@@ -1152,6 +1166,11 @@ class PubSub:
         # See PeerRefusals.of_peers: this worker's connections share it.
         self._refusals_of_peers: dict[tuple[str, str], float] = {}
         limit_library_refusal_lines()
+        self._signer = signer
+        # The claims of this worker's peers, for close_refused_peers.
+        self._peers: dict[WebSocket, JWTClaims] = {}
+        # Held, so that none is collected while it runs.
+        self._closes_of_refused: set[asyncio.Task[None]] = set()
         # Pub/Sub Internals
         authenticator = WebsocketPeerAuthenticator(signer)
         self.notifier = _PeerNotifier(
@@ -1306,6 +1325,25 @@ class PubSub:
             closed += await _close_unless_gone(websocket, code=_CLOSE_SERVICE_RESTART)
         logger.info("Resynced this worker's clients: closed {closed} connection(s)", closed=closed)
 
+    def close_refused_peers(self) -> None:
+        """Close the connections of this worker's peers whose token was issued before a cutoff.
+
+        For when the cutoffs changed: a peer's token is checked only when it connects. Each is
+        closed with 1008, in the background and in a task of its own, so that a peer that does
+        not read holds up no other. The closes start one after the other, as in
+        ``_resync_clients``.
+        """
+        after = 0.0
+        for websocket, claims in list(self._peers.items()):
+            if not self._signer.is_before_cutoff(claims):
+                continue
+            # Closed once, also when the cutoffs change again meanwhile.
+            del self._peers[websocket]
+            closing = asyncio.create_task(_close_refused(websocket, after))
+            self._closes_of_refused.add(closing)
+            closing.add_done_callback(self._closes_of_refused.discard)
+            after += random.uniform(0, _RESYNC_CLOSE_INTERVAL_SECONDS)  # noqa: S311  # a jitter, no secret
+
     def _add_routes(self, signer: JWTSigner, authenticator: WebsocketPeerAuthenticator) -> None:
         """Add ``/pubsub_client_info`` to ``api_router`` and ``/ws`` to ``pubsub_router``."""
         http_authenticator = JWTAuthenticator(signer)
@@ -1376,7 +1414,21 @@ class PubSub:
         expires_at = _expiry_of(claims)
         if not await _accept_unless_gone(websocket):
             return
+        # Checked again: a cutoff that came since the handshake did not find this peer in _peers.
+        # One that comes later does, as nothing is awaited from here until the peer is in it.
+        if self._signer.is_before_cutoff(claims):
+            await _close_refused(websocket)
+            return
+        self._peers[websocket] = claims
+        try:
+            await self._serve_accepted_peer(websocket, claims, expires_at)
+        finally:
+            self._peers.pop(websocket, None)
 
+    async def _serve_accepted_peer(
+        self, websocket: WebSocket, claims: JWTClaims, expires_at: int | None
+    ) -> None:
+        """Serve a ``/ws`` peer's connection until it ends, at ``expires_at`` at the latest."""
         source_host = None
         source_port = None
         if websocket.client is not None:

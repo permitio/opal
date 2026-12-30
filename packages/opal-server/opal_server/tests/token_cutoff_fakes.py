@@ -93,6 +93,6 @@ class CutoffHash:
         return cutoff
 
 
-def cutoffs_of(store: CutoffHash) -> TokenCutoffs:
+def cutoffs_of(store: CutoffHash, on_change: Callable[[], None] = lambda: None) -> TokenCutoffs:
     """The cutoffs of a worker whose Redis is ``store``."""
-    return TokenCutoffs(cast(RedisDB, store))
+    return TokenCutoffs(cast(RedisDB, store), on_change)

@@ -14,10 +14,10 @@ from pathlib import Path
 from typing import Any, Self, cast
 from uuid import uuid4
 
+import httpx2
 import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
-from httpx2 import Response
 from opal_common.config import opal_common_config
 from opal_common.utils import get_authorization_header
 from opal_server.config import opal_server_config
@@ -33,9 +33,13 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
     ISSUER,
     PRIVATE_KEY,
+    TIMEOUT,
+    _serving,
     _token,
+    _wait_for,
 )
 from opal_server.tests.token_cutoff_fakes import NOW, CutoffHash, ManualTime
+from opal_server.tests.ws_token_expiry_test import _connect, _connections
 
 # Issued long before the test, and refused by a cutoff that is before the test too.
 OLD = int(time.time()) - 1000
@@ -89,14 +93,16 @@ class _Server:
         cutoffs._redis_db = cast(RedisDB, store)
         self.client = TestClient(self.server.app, raise_server_exceptions=False)
 
-    def put(self, scope_id: str, body: object, headers: dict[str, str] | None = None) -> Response:
+    def put(
+        self, scope_id: str, body: object, headers: dict[str, str] | None = None
+    ) -> httpx2.Response:
         return self.client.put(
             f"/scopes/{scope_id}/token-cutoff",
             json=body,
             headers=_operator() if headers is None else headers,
         )
 
-    def delete(self, scope_id: str, headers: dict[str, str] | None = None) -> Response:
+    def delete(self, scope_id: str, headers: dict[str, str] | None = None) -> httpx2.Response:
         return self.client.delete(
             f"/scopes/{scope_id}/token-cutoff",
             headers=_operator() if headers is None else headers,
@@ -156,7 +162,7 @@ _WITHOUT_A_TOKEN = {
 }
 
 
-def _error(response: Response) -> tuple[int, object]:
+def _error(response: httpx2.Response) -> tuple[int, object]:
     body = response.json()
     detail = body.get("detail") if isinstance(body, dict) else None
     return response.status_code, detail.get("error") if isinstance(detail, dict) else detail
@@ -194,6 +200,23 @@ def test_another_server_on_the_same_redis_refuses_them_at_its_next_look(
     assert other.takes(old)
     asyncio.run(other.cutoffs.refresh())
     assert not other.takes(old)
+
+
+@pytest.mark.asyncio
+async def test_setting_a_cutoff_closes_the_connections_it_refuses(worker: _Server) -> None:
+    """On the server's own app: its cutoffs tell its pub/sub of each change."""
+    async with (
+        _serving(worker.server.app) as host,
+        await _connect(host, _client_token(OLD, "a")) as peer,
+        httpx2.AsyncClient(base_url=f"http://{host}") as http,
+    ):
+        await _wait_for(lambda: _connections(worker.server.pubsub) == 1)
+        answer = await http.put(
+            "/scopes/a/token-cutoff", json={"issued_before": CUTOFF}, headers=_operator()
+        )
+        assert answer.status_code == 200
+        await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
+    assert (peer.close_code, peer.close_reason) == (1008, "token cutoff")
 
 
 # --- what the routes refuse -----------------------------------------------------

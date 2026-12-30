@@ -23,6 +23,8 @@ from opal_server.ws_refusals import is_new_to
 from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from opal_common.authentication.types import JWTClaims
     from opal_server.redis_utils import RedisDB
 
@@ -130,8 +132,16 @@ class TokenCutoffs:
     that is down keep out every client, also where nobody set a cutoff.
     """
 
-    def __init__(self, redis_db: RedisDB) -> None:
+    def __init__(self, redis_db: RedisDB, on_change: Callable[[], None] = lambda: None) -> None:
+        """Hold no cutoffs until the first ``refresh``.
+
+        Args:
+            redis_db: The Redis the cutoffs are stored in.
+            on_change: Called on the event loop each time this worker's cutoffs changed, once
+                ``refuses`` goes by the new ones.
+        """
         self._redis_db = redis_db
+        self._on_change = on_change
         # The cutoffs in force, by scope id. Replaced as a whole and never changed in place: the
         # threads that check the tokens of HTTP requests read it while the event loop replaces it.
         self._cutoffs: dict[str, int] = {}
@@ -228,6 +238,7 @@ class TokenCutoffs:
         in force.
         """
         async with self._reading:
+            held = self._cutoffs
             # Before the fields: a write while they are read leaves another version stored, so
             # the next look reads them again.
             version = await self._redis_db.hash_field(_KEY, _VERSION_FIELD)
@@ -240,6 +251,8 @@ class TokenCutoffs:
                     self._version = version
             self._take_in_the_due()
             self._was_read = True
+            if self._cutoffs is not held:
+                self._on_change()
 
     async def run(self) -> None:
         """Keep this worker's cutoffs as the stored ones are, until cancelled."""

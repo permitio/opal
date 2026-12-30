@@ -418,7 +418,9 @@ class OpalServer:
         """Connect to the scopes repository, and warn of the scopes settings that need it."""
         self._redis_db = RedisDB(opal_server_config.REDIS_URL)
         self._scopes = ScopeRepository(self._redis_db)
-        self._token_cutoffs = TokenCutoffs(self._redis_db)
+        self._token_cutoffs = TokenCutoffs(
+            self._redis_db, on_change=self.pubsub.close_refused_peers
+        )
         self.signer.set_cutoff_check(self._token_cutoffs.refuses)
         logger.info("OPAL Scopes: server is connected to scopes repository")
         if opal_server_config.SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES and allowed_hosts() is None:

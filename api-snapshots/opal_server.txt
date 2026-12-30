@@ -518,6 +518,7 @@ opal_server.pubsub:PubSub.client_max_topics attribute
 opal_server.pubsub:PubSub.client_max_topics_per_subscribe attribute
 opal_server.pubsub:PubSub.client_reply_timeout attribute
 opal_server.pubsub:PubSub.client_tracker attribute
+opal_server.pubsub:PubSub.close_refused_peers function ()
 opal_server.pubsub:PubSub.connection_manager attribute
 opal_server.pubsub:PubSub.endpoint attribute
 opal_server.pubsub:PubSub.notifier attribute
@@ -734,7 +735,7 @@ opal_server.scopes.token_cutoffs:READ_ERRORS_METRIC attribute
 opal_server.scopes.token_cutoffs:TokenCutoff class (pydantic.BaseModel)
 opal_server.scopes.token_cutoffs:TokenCutoff.issued_before attribute required
 opal_server.scopes.token_cutoffs:TokenCutoffs class ()
-opal_server.scopes.token_cutoffs:TokenCutoffs.__init__ function (redis_db)
+opal_server.scopes.token_cutoffs:TokenCutoffs.__init__ function (redis_db, on_change=...)
 opal_server.scopes.token_cutoffs:TokenCutoffs.delete async function (scope_id)
 opal_server.scopes.token_cutoffs:TokenCutoffs.put async function (scope_id, issued_before)
 opal_server.scopes.token_cutoffs:TokenCutoffs.refresh async function ()
