@@ -140,6 +140,9 @@ class _ExplodingFetcher:
         # at ERROR on every sync.
         return False
 
+    def failures_note(self) -> str:
+        return "(repo:src-1)"
+
 
 @pytest.fixture
 def captured_logs() -> Iterator[list[Record]]:

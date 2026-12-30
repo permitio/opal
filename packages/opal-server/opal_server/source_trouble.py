@@ -8,7 +8,7 @@ in use) says nothing about its repository, and is not noted here. The remote che
 too when this server cannot run its git, as on a full disk, which is so for a fetch then as
 well. And it ends a trouble, when the repository answers it.
 
-Used on the event loop only.
+Used on the event loop only, but for level_of_a_try, which only reads.
 """
 
 import datetime as dt
@@ -60,6 +60,16 @@ def kind_of(source_id: str) -> TroubleKind | None:
     """What keeps a source from being fetched; None when its last clone or fetch worked."""
     trouble = troubles.get(source_id)
     return None if trouble is None else trouble.kind
+
+
+def level_of_a_try(source_id: str, level: str) -> str:
+    """The level of a line that every clone or fetch of a source logs, whatever its outcome.
+
+    Returns:
+        ``level``, or DEBUG when the source's last clone or fetch failed: one that keeps
+        failing would log the line at each of its tries.
+    """
+    return level if kind_of(source_id) is None else "DEBUG"
 
 
 def required_failing() -> dict[str, dt.datetime]:

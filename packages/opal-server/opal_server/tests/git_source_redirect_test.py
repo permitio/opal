@@ -429,7 +429,7 @@ async def test_a_refused_redirect_s_log_line_says_what_can_fix_it(
 
     [line] = [r["message"] for r in logs.emitted if r["message"].startswith("Refused to clone ")]
     if lifted_by is None:
-        assert line.endswith(" Only a change to the scope's source fixes this.")
+        assert " Only a change to the scope's source fixes this. (repo:" in line
     else:
         assert lifted_by in line
         assert "Only a change" not in line

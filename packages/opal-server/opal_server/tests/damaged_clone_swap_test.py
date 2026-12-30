@@ -156,7 +156,7 @@ async def test_its_other_branches_are_served_until_the_host_is_back(
     assert not server.has_its_first_clone()
     assert server.clones_beside() == []
     assert _tags(emitted, _DELETIONS) == [{"reason": "missing_object"}]
-    assert len(starting_with(logs.deployed, f"Replacing invalid repo: {server.clone} ")) == 1
+    assert len(starting_with(logs.emitted, f"Replacing invalid repo: {server.clone} ")) == 1
     assert _warnings(logs) == []
 
 

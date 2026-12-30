@@ -696,18 +696,19 @@ def _log_failed_sync(scope: Scope, fetcher: GitPolicyFetcher, err: Exception) ->
     the boot markers were gone before anyone could read them, and those
     tracebacks were the bulk of the server's log output. The traceback is
     still there at DEBUG for anyone chasing a specific source; the source,
-    scope and reason are in the line. At ERROR, but at DEBUG for a failed
-    fetch of a source whose failure was logged at ERROR already for the same
-    reason and that has not worked since: opal_server.scopes.git_op_failures
-    counts every one.
+    scope and reason are in the line, and what the source's metrics call it.
+    At ERROR, but at DEBUG for a failed fetch of a source whose failure was
+    logged at ERROR less than an hour ago for the same reason and that has not
+    worked since: opal_server.scopes.git_op_failures counts every one.
     """
     logger.log(
         "DEBUG" if fetcher.repeats_logged_failure(err) else "ERROR",
-        "Could not fetch policy for scope {scope_id} (remote: {url}): {etype}: {err}",
+        "Could not fetch policy for scope {scope_id} (remote: {url}): {etype}: {err} {note}",
         scope_id=scope.scope_id,
         url=redact_url(scope.policy.url),
         etype=type(err).__name__,
         err=err,
+        note=fetcher.failures_note(),
     )
     logger.opt(exception=True).debug(
         "traceback for the failed sync of scope {scope_id}",
@@ -1191,8 +1192,8 @@ class ScopesService:
         host = source_host(url) or source_id
         if wanted and self.fetches.failed(source_id, host, wanted, refreshed=refreshed):
             logger.info(
-                "Could not fetch {url}, trying again until it works; each further failure for "
-                "the same reason is logged at DEBUG",
+                "Could not fetch {url}, trying again until it works; further failures for the "
+                "same reason are logged at DEBUG, and at ERROR once an hour",
                 url=redact_url(url),
             )
 
@@ -1203,7 +1204,8 @@ class ScopesService:
             return
         host = source_host(source.url) or source_id
         if self.fetches.want(source_id, host, WantedCommit(source.branch, commit, state.head)):
-            logger.info(
+            logger.log(
+                source_trouble.level_of_a_try(source_id, "INFO"),
                 "Commit {commit} of branch {branch} is not on {url} yet, looking for it again "
                 "for {minutes:.0f} minutes",
                 commit=commit,
@@ -1452,7 +1454,8 @@ class ScopesService:
             wanted |= dict.fromkeys(self._branches_owed_a_move(source_id), True)
         host = source_host(clone.source.url) or source_id
         if self.fetches.behind(source_id, host, wanted, due_now=again) and behind:
-            logger.info(
+            logger.log(
+                source_trouble.level_of_a_try(source_id, "INFO"),
                 "The remote of {url} has other commits than this server's clone on {count} of "
                 "the branches that stored scopes name: fetching them",
                 url=redact_url(clone.source.url),
@@ -1530,7 +1533,8 @@ class ScopesService:
         finally:
             wait = GitPolicyFetcher.backoff_left(source_id) if counts else 0.0
             for given_up in self.fetches.run_ended(source_id, wait=wait):
-                logger.info(
+                logger.log(
+                    source_trouble.level_of_a_try(source_id, "INFO"),
                     "Not looking for commit {commit} of branch {branch} any more: no fetch of "
                     "clone {source_id} brought it in {minutes:.0f} minutes",
                     commit=given_up.commit,

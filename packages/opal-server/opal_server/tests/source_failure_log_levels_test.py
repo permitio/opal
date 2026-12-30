@@ -1,10 +1,12 @@
-"""A policy source that keeps failing logs one ERROR, then its recovery; a metric counts each try.
+"""A policy source that keeps failing logs one ERROR an hour; a metric counts each try.
 
 A scope's clone or fetch that fails at the remote (a git error or a timeout)
-logs at ERROR the first time since the source last worked, then at DEBUG until
-it fails for another reason, which logs at ERROR again, and the next success
-logs one INFO line. opal_server.scopes.git_op_failures counts every failure, a
-git error tagged with its ``cause``. A repository that readiness waits for
+logs at ERROR the first time since the source last worked, then once an hour
+while it goes on, and when it fails for another reason; every other failure,
+and what each of its tries logs, is at DEBUG. The next success logs one INFO
+line. The failure line names the repository as its metrics do (``repo``).
+opal_server.scopes.git_op_failures counts every failure, a git error tagged
+with its ``cause``. A repository that readiness waits for
 (SCOPES_READY_REQUIRED_REPOS) logs every failure at ERROR. A branch the remote
 lacks is counted in opal_server.scopes.missing_branches, and logged the same
 way: an ERROR once, DEBUG while it stays missing, and INFO when a sync finds it
@@ -12,6 +14,7 @@ again.
 """
 
 import datetime as dt
+import hashlib
 import shutil
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -20,6 +23,7 @@ from typing import Any, cast
 import pygit2
 import pytest
 from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records, starting_with
@@ -35,12 +39,15 @@ from opal_server.git_cli import (
     OnGone,
 )
 from opal_server.git_fetcher import GitPolicyFetcher, _git_error_cause
+from opal_server.health import emit_repo_fetch_metrics
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import ScopeSourceRefusedError
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import (
+    ManualClock,
     RecordedUpdates,
+    TimeWith,
     fresh_fetcher_state,
     git_op_failures,
     updates_of,
@@ -503,6 +510,282 @@ async def test_a_fetch_that_fails_for_another_reason_logs_another_error(
 
     assert _levels(logs.emitted, _TIMEOUT_LINE) == ["ERROR"]
     assert _levels(logs.emitted, _FETCH_LINE) == ["ERROR", "DEBUG"]
+
+
+# --- a source that keeps failing for hours ------------------------------------------
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """What the fetcher reads as the time: of its backoff, and of the last ERROR of a source."""
+    manual = ManualClock()
+    monkeypatch.setattr(git_fetcher, "time", TimeWith(manual))
+    return manual
+
+
+def _service(tmp_path: Path, *sources: GitPolicyScopeSource) -> ScopesService:
+    """A service with a scope on each source: s1, s2 and so on."""
+    scopes = [Scope(scope_id=f"s{n}", policy=policy) for n, policy in enumerate(sources, start=1)]
+    return ScopesService(
+        base_dir=tmp_path / "opal",
+        scopes=cast(ScopeRepository, ReadOnlyScopeStore(scopes)),
+        pubsub_endpoint=cast(PubSubEndpoint, RecordingPubSub()),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op", "error", "prefix"),
+    [
+        ("cli_clone", GitCliError(128, _KEY_REJECTED), _CLONE_LINE),
+        ("cli_clone", GitCliTimeoutError("git clone exceeded 60s"), _CLONE_LINE),
+        ("cli_fetch", GitCliError(128, _KEY_REJECTED), _FETCH_LINE),
+        ("cli_fetch", GitCliTimeoutError("git fetch exceeded 60s"), _TIMEOUT_LINE),
+    ],
+    ids=["clone-error", "clone-timeout", "fetch-error", "fetch-timeout"],
+)
+async def test_a_failure_that_goes_on_is_an_error_again_once_an_hour(
+    *,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_origin: GitOrigin,
+    clock: ManualClock,
+    op: str,
+    error: Exception,
+    prefix: str,
+) -> None:
+    """The source stays in the logs of its outage, with how long it has been failing by then.
+
+    Mutation: leaving out how long ago the last ERROR was logs one ERROR in
+    all; counting the hour from the last failure, and not from the last ERROR,
+    does too; leaving out the note leaves the line without the count.
+    """
+    service = _service(tmp_path, _source(git_origin.url))
+    if op == "cli_fetch":
+        await service.sync_scope(scope_id="s1")  # clones
+    minutes = (0, 30, 59, 60, 119, 120)
+    monkeypatch.setattr(git_fetcher, op, _failing_with(*[error] * len(minutes)))
+    start = clock.now
+
+    with capture_records() as logs:
+        for minute in minutes:
+            clock.now = start + 60 * minute
+            await service.sync_scope(scope_id="s1", force_fetch=True)
+
+    failed = starting_with(logs.emitted, prefix)
+    assert [r["level"].name for r in failed] == [
+        "ERROR",
+        "DEBUG",
+        "DEBUG",
+        "ERROR",
+        "DEBUG",
+        "ERROR",
+    ]
+    repo = GitPolicyFetcher.repo_hash(git_origin.url)[:12]
+    assert [r["message"].rpartition(" (")[2] for r in failed] == [
+        f"repo:{repo}; failures in a row: {n})" for n in range(1, 7)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_local_failure_of_the_leaders_own_tries_is_an_error_once_an_hour(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    """The leader tries a failed refresh again each minute: a full disk is no ERROR each time.
+
+    Mutation: leaving out how long ago the last ERROR was logs one ERROR.
+    """
+    no_disk = GitCliLocalError(128, "fatal: no space left on device")
+    monkeypatch.setattr(git_fetcher, "cli_clone", _failing_with(no_disk, no_disk, no_disk))
+    source = _source(f"file://{tmp_path / 'origin.git'}")
+    fetcher = GitPolicyFetcher(tmp_path / "base", "scope-1", source, counts_in_backoff=False)
+    start = clock.now
+
+    with capture_records() as logs:
+        for minute in (0, 59, 60):
+            clock.now = start + 60 * minute
+            await fetcher.fetch_and_notify_on_changes()
+
+    assert _levels(logs.emitted, "Could not clone ") == ["ERROR", "DEBUG", "ERROR"]
+
+
+_HEAD = "refs/remotes/origin/master"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asked", "broken", "line"),
+    [
+        ({"scope_id": "s1"}, None, "Repo not found at "),
+        ({"scope_id": "s1", "hinted_hash": "f" * 40}, {}, "Hinted commit hash was not found "),
+        ({"scope_id": "s2"}, {}, "Target branch was not found "),
+        ({"scope_id": "s1", "fresh_within": 55.0, "force_fetch": True}, {}, "Cold-start fetching "),
+        ({"scope_id": "s1"}, {_HEAD: "1" * 40}, "Repo at "),
+        ({"scope_id": "s1"}, {_HEAD: "no commit"}, "Invalid repo at "),
+    ],
+    ids=[
+        "no clone",
+        "a commit it lacks",
+        "a branch it lacks",
+        "a waiting client",
+        "a clone without its head",
+        "a corrupt clone",
+    ],
+)
+async def test_the_tries_of_a_source_that_keeps_failing_log_nothing_above_debug(
+    *,
+    tmp_path: Path,
+    git_origin: GitOrigin,
+    clock: ManualClock,
+    asked: dict[str, Any],
+    broken: dict[str, str] | None,
+    line: str,
+) -> None:
+    """For the hour after its ERROR, whatever each sync fetches or clones the source for.
+
+    ``asked`` is what the syncs are asked for, ``broken`` what the clone's git directory
+    holds instead (None: there is no clone), and ``line`` what a try logs besides its failure.
+
+    Mutation: leaving any of the lines of a try at INFO or WARNING, such as
+    "Cloning repo at", logs it for each of them.
+    """
+    service = _service(tmp_path, _source(git_origin.url), _source(git_origin.url, "later"))
+    if broken is not None:
+        await service.sync_scope(scope_id="s1")  # clones
+        [clone] = (tmp_path / "opal" / "git_sources").glob("*-0")
+        for name, content in broken.items():
+            (clone / ".git" / name).parent.mkdir(parents=True, exist_ok=True)
+            (clone / ".git" / name).write_text(content + "\n")
+    git_origin.path.rename(tmp_path / "away")
+
+    with capture_records() as first:
+        await service.sync_scope(**asked)
+    start = clock.now
+    with capture_records() as logs:
+        for minute in (1, 30, 59):
+            clock.now = start + 60 * minute
+            await service.sync_scope(**asked)
+
+    assert len(starting_with(first.deployed, line)) == 1
+    assert "ERROR" in [r["level"].name for r in first.deployed]
+    source_id = GitPolicyFetcher.source_id(_source(git_origin.url))
+    assert GitPolicyFetcher.fetch_failures == {source_id: 4}
+    assert [r["message"] for r in logs.deployed] == []
+
+
+@pytest.mark.asyncio
+async def test_a_clone_is_announced_at_info_unless_the_last_try_failed(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    """INFO, DEBUG until a clone works, then INFO again.
+
+    Mutation: deciding it by the failure's level, which is an ERROR again
+    after an hour, or never going back to INFO after the success.
+    """
+    service = _service(tmp_path, _source(git_origin.url))
+    away = git_origin.path.rename(tmp_path / "away")
+
+    with capture_records() as logs:
+        await service.sync_scope(scope_id="s1")
+        await service.sync_scope(scope_id="s1")
+        away.rename(git_origin.path)
+        await service.sync_scope(scope_id="s1")
+        [clone] = (tmp_path / "opal" / "git_sources").glob("*-0")
+        shutil.rmtree(clone)
+        await service.sync_scope(scope_id="s1")
+
+    assert _levels(logs.emitted, "Cloning repo at ") == ["INFO", "DEBUG", "DEBUG", "INFO"]
+
+
+# --- the repository a failure line names ---------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        GitCliTimeoutError("git clone exceeded 60s"),
+        GitCliError(128, _KEY_REJECTED),
+        CloneTooLargeError("the clone takes 2 bytes"),
+        GitCliHostKeyError(128, "Host key verification failed."),
+        GitCliRefusedSourceError(128, "fatal: the host resolves to no address"),
+        ScopeSourceRefusedError("the settings refuse the source"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+async def test_a_failure_line_names_the_repository_as_its_metric_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Who sees repo_fetch_failures rise finds the URL by the ``repo`` tag, whatever the reason.
+
+    Mutation: leaving the note out of one of the lines; a ``repo`` that is not
+    the start of the source id.
+    """
+    sent: list[tuple[str, float, dict[str, str]]] = []
+
+    def gauge(metric: str, value: float, tags: dict[str, str] | None = None) -> None:
+        sent.append((metric, value, tags or {}))
+
+    monkeypatch.setattr(metrics, "gauge", gauge)
+    monkeypatch.setattr(git_fetcher, "cli_clone", _failing_with(error, error))
+    url = f"file://{tmp_path / 'origin.git'}"
+    fetcher = _fetcher(tmp_path / "base", _source(url))
+
+    with capture_records() as logs:
+        await fetcher.fetch_and_notify_on_changes()
+        await fetcher.fetch_and_notify_on_changes()
+    emit_repo_fetch_metrics(tmp_path / "base")
+
+    [(failures, tags)] = [
+        (value, tags) for metric, value, tags in sent if metric.endswith(".repo_fetch_failures")
+    ]
+    assert failures == 2
+    named = [r["message"] for r in logs.emitted if "failures in a row" in r["message"]]
+    assert [url in message for message in named] == [True, True]
+    assert [message.rpartition(" (")[2] for message in named] == [
+        f"repo:{tags['repo']}; failures in a row: {n})" for n in (1, 2)
+    ]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://git.example.com/org/policy.git",
+        "ssh://git@git.example.com/org/policy.git",
+        "git@git.example.com:org/policy.git",
+    ],
+)
+def test_a_url_without_a_credential_is_named_by_its_sha256(tmp_path: Path, url: str) -> None:
+    """As the monitoring docs say it is: a user of SSH is no credential."""
+    tag = hashlib.sha256(url.encode()).hexdigest()[:12]
+    assert _fetcher(tmp_path, _source(url)).failures_note() == f"(repo:{tag})"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://user:password@git.example.com/org/policy.git",
+        "https://token@git.example.com/org/policy.git",
+        "https://token:@git.example.com/org/policy.git",
+        "ssh://git:password@git.example.com/org/policy.git",
+        "https://git.example.com/org/policy.git?access_token=token",
+    ],
+    ids=[
+        "password",
+        "token as the user",
+        "token and no password",
+        "ssh password",
+        "token in the query",
+    ],
+)
+def test_a_url_that_holds_a_credential_is_not_named_by_its_hash(tmp_path: Path, url: str) -> None:
+    """The tag is made from the URL. Mutation: naming the ``repo`` of every source."""
+    fetcher = _fetcher(tmp_path, _source(url))
+
+    note = fetcher.failures_note()
+
+    assert note == "(repo: not shown, as the URL holds a credential)"
+    assert fetcher.clone_source_id[:12] not in note
 
 
 @pytest.mark.asyncio

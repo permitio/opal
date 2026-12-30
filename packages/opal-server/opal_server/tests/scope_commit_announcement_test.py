@@ -22,6 +22,7 @@ from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import health
 from opal_server.config import opal_server_config
+from opal_server.git_cli import GitCliTimeoutError
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.owed import retry_delay
 from opal_server.scopes.owed_fetches import SEARCH_PACE, SEARCH_TIME
@@ -499,6 +500,32 @@ async def test_the_search_is_given_up_after_10_minutes(
 
     [line] = starting_with(logs.deployed, "Not looking for commit ")
     assert "in 10 minutes" in line["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_search_in_a_clone_that_cannot_be_fetched_is_no_news(
+    tmp_path: Path, git_origin: GitOrigin, host: GitHost
+) -> None:
+    """Its failure was logged, and each refresh that names a commit begins a search again.
+
+    Mutation: leaving the line that begins a search, or the one that gives it
+    up, at INFO.
+    """
+    clock = LoopClock()
+    server = Leader(tmp_path / "base", _on(git_origin, "master", "s"))
+    await server.service.sync_scopes()
+    host.fails = GitCliTimeoutError("git fetch exceeded 60s")
+
+    with capture_records() as logs:
+        await server.refresh("s", hinted_hash="1" * 40)
+        async with server.trying_again():
+            await loop_turns()
+            clock.advance(SEARCH_TIME)
+            await until(lambda: starting_with(logs.emitted, "Not looking for commit "))
+
+    assert len(starting_with(logs.emitted, "Commit ")) == 1
+    assert starting_with(logs.deployed, "Commit ") == []
+    assert starting_with(logs.deployed, "Not looking for commit ") == []
 
 
 @pytest.mark.asyncio

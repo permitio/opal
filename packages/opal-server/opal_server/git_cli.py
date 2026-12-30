@@ -131,6 +131,7 @@ from opal_server.scopes.source_url import (
     local_source_allowed,
     pinned_http_addresses,
 )
+from opal_server.source_trouble import level_of_a_try
 
 
 class RepackMode(StrEnum):
@@ -2278,7 +2279,9 @@ async def cli_fetch(
 
     def _clean_up(status: int | None) -> bool:
         if killed_by_signal(status):
-            complete = remove_kill_leftovers(repo_path)
+            complete = remove_kill_leftovers(
+                repo_path, level=level_of_a_try(repo_path.name, "INFO")
+            )
         else:
             # git's own error exit (a full disk, a cut connection) rolls back
             # its locks, not the temp files of what it was downloading, which
@@ -2586,6 +2589,7 @@ async def cli_list_branches(
         on_gone,
         clean_up=lambda _status: listed.close(),
         on_unstarted=listed.close,
+        quiet_stop=True,
     )
 
     def _make_file() -> None:
@@ -3227,11 +3231,19 @@ class _Op:
     # A file for git's stdout, MAX_BRANCH_LIST_BYTES at most (_list_script);
     # None: git's stdout goes to /dev/null.
     stdout_fd: int | None = None
+    # Whether how its git was stopped is no news: whoever runs the op tries it again
+    # and again, and logs what came of it (cli_list_branches).
+    quiet_stop: bool = False
     lock_fd: int | None = None
     _done: bool = False
     # The work before git starts, on its thread, which not_started waits for.
     _starting: asyncio.Future[Any] | None = None
     left_behind: bool = False
+
+    def level(self, level: str) -> str:
+        """Return ``level`` for a line about the op's stop, or DEBUG where it would repeat."""
+        # A scope clone's directory is named by its source's id.
+        return "DEBUG" if self.quiet_stop else level_of_a_try(self.repo_path.name, level)
 
     async def start(self) -> None:
         """Take the clone's lock, and record the op in it.
@@ -3755,7 +3767,11 @@ def _remove_new_pack_leftovers(repo_path: Path, before: frozenset[Path]) -> bool
             )
             complete = False
             continue
-        logger.info("Removed {path}, left by a git fetch that failed", path=path)
+        logger.log(
+            level_of_a_try(repo_path.name, "INFO"),
+            "Removed {path}, left by a git fetch that failed",
+            path=path,
+        )
     return complete
 
 
@@ -4868,7 +4884,8 @@ async def _run_git(
         if await wait(group, limit=first_try, start_over=True):
             await _end_git_op(group, op, redact)
             return
-        logger.info(
+        logger.log(
+            op.level("INFO"),
             "git {what} was not done after {first_try:g}s, its first try: stopped, and starting "
             "over on a new connection, with {timeout:g}s",
             what=op.what,
@@ -5420,7 +5437,7 @@ async def _left_to_start_over(op: _Op) -> bool:
 
 async def _stop_then_finish(group: _Group, op: _Op, stopped: asyncio.Future[bool]) -> None:
     try:
-        gone = await _stop(group, op.what, kill_grace_seconds())
+        gone = await _stop(group, op, kill_grace_seconds())
         if gone and await _left_to_start_over(op):
             stopped.set_result(True)
             return
@@ -5454,7 +5471,7 @@ async def _stop_then_finish(group: _Group, op: _Op, stopped: asyncio.Future[bool
                 stopped.set_result(False)
 
 
-async def _stop(group: _Group, what: str, grace: float) -> bool:
+async def _stop(group: _Group, op: _Op, grace: float) -> bool:
     """SIGTERM the group, then SIGKILL it if it is still there after ``grace`` seconds.
 
     SIGTERM the group, then SIGKILL it if it is still there after ``grace``
@@ -5464,26 +5481,33 @@ async def _stop(group: _Group, what: str, grace: float) -> bool:
     if grace > 0:
         group.signal(signal.SIGTERM)
         if await group.wait(grace):
-            logger.info(
+            logger.log(
+                op.level("INFO"),
                 "Stopped git {what} (pid {pid}): SIGTERM was enough",
-                what=what,
+                what=op.what,
                 pid=group.pid,
             )
             return True
-        logger.warning(
+        logger.log(
+            op.level("WARNING"),
             "git {what} (pid {pid}) still running {grace}s after SIGTERM; sending SIGKILL",
-            what=what,
+            what=op.what,
             pid=group.pid,
             grace=grace,
         )
     group.signal(signal.SIGKILL)
     if await group.wait(KILL_WAIT_SECONDS):
-        logger.info("Stopped git {what} (pid {pid}) with SIGKILL", what=what, pid=group.pid)
+        logger.log(
+            op.level("INFO"),
+            "Stopped git {what} (pid {pid}) with SIGKILL",
+            what=op.what,
+            pid=group.pid,
+        )
         return True
     logger.error(
         "git {what} (pid {pid}) still running {secs}s after SIGKILL (stuck in "
         "uninterruptible I/O?); its clone is left alone until it exits",
-        what=what,
+        what=op.what,
         pid=group.pid,
         secs=KILL_WAIT_SECONDS,
     )

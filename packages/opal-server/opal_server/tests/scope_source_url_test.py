@@ -767,7 +767,7 @@ async def test_a_default_scope_stored_with_an_empty_url_is_refused(
     assert git_ops == []
     assert failures == [{"op": "clone", "reason": "source_refused"}]
     [error] = _errors(logs)
-    assert error.endswith("for scope default: the source's URL is empty")
+    assert "for scope default: the source's URL is empty (repo:" in error
 
 
 # --- the git command line's transports and redirects ------------------------

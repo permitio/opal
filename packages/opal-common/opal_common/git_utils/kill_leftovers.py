@@ -67,7 +67,7 @@ def killed_by_signal(status: int | None) -> bool:
     return _SH_SIGNAL_BASE < status <= _SH_SIGNAL_BASE + _MAX_SIGNAL
 
 
-def remove_kill_leftovers(repo_path: Path) -> bool:
+def remove_kill_leftovers(repo_path: Path, *, level: str = "INFO") -> bool:
     """Remove what a git op killed by a signal can leave in a clone.
 
     Remove what a git fetch, a git gc, or a repack's git config or git
@@ -95,6 +95,10 @@ def remove_kill_leftovers(repo_path: Path) -> bool:
     out again (a container restart in the same pod keeps the host name),
     and a host name can be another pod's (a volume of clones mounted by a
     new one), so neither says whether the fetch is alive; the lock does.
+
+    Args:
+        repo_path: The clone.
+        level: The level of the line that each removed file logs.
     """
     git_dir = repo_path / ".git"
     ref_locks, complete = _lock_files(git_dir / "refs", git_dir / "logs")
@@ -116,7 +120,7 @@ def remove_kill_leftovers(repo_path: Path) -> bool:
             )
             complete = False
             continue
-        logger.info("Removed {path}, left by a git op that was killed", path=path)
+        logger.log(level, "Removed {path}, left by a git op that was killed", path=path)
     return complete
 
 

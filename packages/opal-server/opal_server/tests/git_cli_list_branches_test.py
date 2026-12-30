@@ -22,6 +22,7 @@ from typing import Any
 import pygit2
 import pytest
 from opal_common.schemas.policy_source import GitHubTokenAuthData, GitPolicyScopeSource
+from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
@@ -229,7 +230,13 @@ async def test_a_list_that_reaches_the_limit_is_an_error_though_git_ended_well(
 async def test_a_remote_that_never_answers_is_stopped_at_the_timeout(
     blackhole: int, lane: Path
 ) -> None:
-    """Nothing is left of the op: no git, no lock, no file in the clones' directory, no fd."""
+    """Nothing is left of the op: no git, no lock, no file in the clones' directory, no fd.
+
+    The remote check asks a host that is down each half minute, and logs what
+    came of it: that git was stopped is no line of a deployed server.
+
+    Mutation: logging the stop as that of a fetch, at INFO.
+    """
     open_before = open_pipes_and_files()
     clock = LoopClock()
     started: list[bool] = []
@@ -239,12 +246,15 @@ async def test_a_remote_that_never_answers_is_stopped_at_the_timeout(
     await _until(lambda: started or task.done())
     assert not task.done(), "the list ended before its timeout"
     clock.advance(_AN_HOUR)
-    with pytest.raises(
-        GitCliTimeoutError, match=f"list of the branches of {re.escape(source.url)}"
+    with (
+        capture_records() as logs,
+        pytest.raises(GitCliTimeoutError, match=f"list of the branches of {re.escape(source.url)}"),
     ):
         async with asyncio.timeout(30):
             await task
 
+    [stop] = starting_with(logs.emitted, "Stopped git list of the branches ")
+    assert stop["level"].name == "DEBUG"
     assert _nothing_left_of(lane)
     assert open_pipes_and_files() <= open_before
 

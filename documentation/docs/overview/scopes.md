@@ -716,8 +716,8 @@ A scope's `policy.auth` says how the server signs in to its repository:
   left it: each sync's fetch fails (counted in
   `opal_server.scopes.git_op_failures` with reason `git_error` and cause
   `key_rejected`, or `repo_not_found` from a host that answers so for a
-  repository the credentials may not read; an ERROR the first time, DEBUG
-  until a fetch succeeds) and
+  repository the credentials may not read; an ERROR the first time and once
+  an hour, DEBUG between, until a fetch succeeds) and
   backs the source off, but
   `GET /scopes/<scope_id>/policy` keeps serving the policy the clone holds,
   without updates. Revoking the credentials stops new fetches, not what the

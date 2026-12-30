@@ -319,6 +319,7 @@ opal_server.git_fetcher:GitPolicyFetcher.compared_heads attribute
 opal_server.git_fetcher:GitPolicyFetcher.current_pass_started staticmethod function ()
 opal_server.git_fetcher:GitPolicyFetcher.ended_trouble attribute
 opal_server.git_fetcher:GitPolicyFetcher.failures_logged attribute
+opal_server.git_fetcher:GitPolicyFetcher.failures_note function ()
 opal_server.git_fetcher:GitPolicyFetcher.fetch_and_notify_on_changes async function (hinted_hash=..., *, force_fetch=..., req_time=..., honor_backoff=..., fresh_within=...)
 opal_server.git_fetcher:GitPolicyFetcher.fetch_failed attribute
 opal_server.git_fetcher:GitPolicyFetcher.fetch_failures attribute
@@ -1087,6 +1088,7 @@ opal_server.source_trouble:TroubleKind.NO_ACCESS attribute
 opal_server.source_trouble:TroubleKind.UNREACHABLE attribute
 opal_server.source_trouble:clear function (source_id)
 opal_server.source_trouble:kind_of function (source_id)
+opal_server.source_trouble:level_of_a_try function (source_id, level)
 opal_server.source_trouble:note_failure function (source_id, kind, *, required=...)
 opal_server.source_trouble:required_failing function ()
 opal_server.source_trouble:troubles attribute
