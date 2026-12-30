@@ -32,6 +32,7 @@ import pytest
 import pytest_asyncio
 import redis as sync_redis
 import redis.asyncio as redis
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from opal_common import logger as opal_common_logger
 from opal_common.logger import logger
 from opal_common.schemas.data import DataSourceConfig, DataSourceEntry
@@ -53,7 +54,7 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes import scope_repository as scope_repository_module
 from opal_server.scopes.loader import load_scopes
-from opal_server.scopes.record_encryption import RecordKeys, ScopeRecordError
+from opal_server.scopes.record_encryption import RecordKeys, ScopeRecordError, SealedKind
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.startup_checks import check_scopes_settings
 from opal_server.tests.conftest import GitOrigin, Sshd
@@ -396,6 +397,81 @@ def test_a_key_setting_that_cannot_work_is_refused_by_name(
         material = spec.partition(":")[2]
         if material:
             assert material not in str(info.value)
+
+
+# --- other values sealed with the same keys -----------------------------------
+
+_NOTE = SealedKind(b"opal/test-note/v1\x00", "note", "team")
+
+
+def test_a_record_sealed_by_an_earlier_release_opens() -> None:
+    """What a record is bound to is part of what is stored.
+
+    Mutation: another prefix for scope records leaves every stored one unreadable.
+    """
+    key = secrets.token_bytes(32)
+    nonce = secrets.token_bytes(12)
+    record = _scope("a", _auth("userpass", _secret())).model_dump_json().encode()
+    sealed = AESGCM(key).encrypt(nonce, record, b"opal/scope-record/v1\x00a")
+    stored = json.dumps(
+        {
+            "v": 1,
+            "kid": "k1",
+            "nonce": base64.b64encode(nonce).decode(),
+            "ct": base64.b64encode(sealed).decode(),
+        }
+    )
+    keys = RecordKeys(f"k1:{base64.b64encode(key).decode()}", [])
+
+    assert keys.open("a", stored) == record
+
+
+def test_a_sealed_value_opens_only_as_the_kind_it_was_sealed_as() -> None:
+    """The kind's prefix is part of what a value is bound to.
+
+    Mutation: one prefix for every kind opens a scope's record as a note, and a note as a record.
+    """
+    keys = RecordKeys(_key("k1"), [])
+    note = keys.seal("a", b"\x00 any \xff bytes", kind=_NOTE)
+    record = keys.seal("a", b"{}")
+
+    assert keys.open_sealed("a", note, kind=_NOTE) == b"\x00 any \xff bytes"
+    with pytest.raises(ScopeRecordError, match="does not belong to scope 'a'"):
+        keys.open("a", note)
+    with pytest.raises(ScopeRecordError, match="does not belong to team 'a'") as refused:
+        keys.open_sealed("a", record, kind=_NOTE)
+    assert str(refused.value).startswith("The stored note of team 'a' ")
+    assert "scope" not in str(refused.value)
+
+
+@pytest.mark.parametrize("plain", [b"", b"{}", '{"scope_id": "a"}', b"\x1f\x8b\x08\x00"])
+def test_a_value_that_is_never_stored_plain_is_refused_when_it_is(plain: bytes | str) -> None:
+    """Whoever can write to Redis can write a plain value; only a server can write a sealed one.
+
+    Mutation: returning a plain value as it is, as for a scope record, takes it for the server's.
+    """
+    keys = RecordKeys(_key("k1"), [])
+
+    with pytest.raises(ScopeRecordError, match="The stored note of team 'a' is not sealed"):
+        keys.open_sealed("a", plain, kind=_NOTE)
+
+
+def test_a_value_of_another_kind_names_its_owner_and_never_a_scope_when_it_does_not_open() -> None:
+    keys = RecordKeys(_key("k1"), [])
+    other = RecordKeys(_key("k9"), []).seal("a", b"text", kind=_NOTE)
+
+    for stored, reason in (
+        (other, "is sealed with key 'k9'"),
+        ('{"v": 1}', "is not a sealed note"),
+        ('{"v": 2, "kid": "k1", "nonce": "", "ct": ""}', "is sealed in envelope version 2"),
+        ('{"v": 1, "kid": " ", "nonce": "", "ct": ""}', "has a key id that is not"),
+        ('{"v": 1, "kid": "k1", "nonce": "-", "ct": ""}', "has a nonce that is not base64"),
+        ('{"v": 1, "kid": "k1", "nonce": "", "ct": ""}', "has a nonce that is not 12 bytes"),
+    ):
+        with pytest.raises(ScopeRecordError, match=reason) as refused:
+            keys.open_sealed("a", stored, kind=_NOTE)
+        assert str(refused.value).startswith("The stored note of team 'a' "), reason
+        assert "scope" not in str(refused.value), reason
 
 
 # --- at start: every record rewritten into the form the settings ask for -----

@@ -752,13 +752,20 @@ opal_server.scopes.record_encryption:RecordKeys class ()
 opal_server.scopes.record_encryption:RecordKeys.__init__ function (key, old_keys)
 opal_server.scopes.record_encryption:RecordKeys.from_settings classmethod function ()
 opal_server.scopes.record_encryption:RecordKeys.open function (scope_id, stored)
+opal_server.scopes.record_encryption:RecordKeys.open_sealed function (owner_id, stored, *, kind)
 opal_server.scopes.record_encryption:RecordKeys.rewrite function (scope_id, stored)
-opal_server.scopes.record_encryption:RecordKeys.seal function (scope_id, record)
+opal_server.scopes.record_encryption:RecordKeys.seal function (scope_id, record, *, kind=...)
 opal_server.scopes.record_encryption:RecordKeys.sealing_key_id attribute
+opal_server.scopes.record_encryption:SCOPE_RECORD attribute
 opal_server.scopes.record_encryption:ScopeRecordError class (Exception)
-opal_server.scopes.record_encryption:ScopeRecordError.__init__ function (scope_id, key_id, reason)
+opal_server.scopes.record_encryption:ScopeRecordError.__init__ function (scope_id, key_id, reason, *, kind=...)
 opal_server.scopes.record_encryption:ScopeRecordError.key_id attribute
 opal_server.scopes.record_encryption:ScopeRecordError.scope_id attribute
+opal_server.scopes.record_encryption:SealedKind class (typing.NamedTuple)
+opal_server.scopes.record_encryption:SealedKind.bound_data function (owner_id)
+opal_server.scopes.record_encryption:SealedKind.owner attribute required
+opal_server.scopes.record_encryption:SealedKind.prefix attribute required
+opal_server.scopes.record_encryption:SealedKind.value attribute required
 opal_server.scopes.record_encryption:StoredValue attribute
 opal_server.scopes.record_encryption:UnknownRecordKeyError class (opal_server.scopes.record_encryption.ScopeRecordError)
 opal_server.scopes.record_encryption:validate_record_key_settings function ()
