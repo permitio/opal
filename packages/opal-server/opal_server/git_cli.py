@@ -131,7 +131,7 @@ from opal_server.scopes.source_url import (
     local_source_allowed,
     pinned_http_addresses,
 )
-from opal_server.source_trouble import level_of_a_try
+from opal_server.source_trouble import level_of_a_try, level_once_an_hour
 
 
 class RepackMode(StrEnum):
@@ -5489,7 +5489,9 @@ async def _stop(group: _Group, op: _Op, grace: float) -> bool:
             )
             return True
         logger.log(
-            op.level("WARNING"),
+            "DEBUG"
+            if op.quiet_stop
+            else level_once_an_hour(op.repo_path.name, "SIGKILL", "WARNING"),
             "git {what} (pid {pid}) still running {grace}s after SIGTERM; sending SIGKILL",
             what=op.what,
             pid=group.pid,

@@ -717,6 +717,32 @@ async def test_a_source_that_does_not_answer_is_asked_every_30_s(
     assert len(_warnings(captured)) == 1, "the same failure is one WARNING"
 
 
+@pytest.mark.asyncio
+async def test_a_source_that_fails_for_two_reasons_in_turn_is_one_warning_for_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Until it gives a list again. Mutation: a WARNING whenever the reason changes."""
+    _every(monkeypatch, 100_000)
+    broken, other = _Repo("r0"), _Repo("r1")
+    no_answer = GitCliError(128, "fatal: the remote end hung up unexpectedly")
+    refused = GitCliError(128, "remote: Repository not found.")
+    broken.error = no_answer
+    async with _Kit(_Server(broken, other)).running() as kit:
+        with capture_records() as first:
+            await kit.hurry("r0")
+            for error in (refused, no_answer, refused, no_answer):
+                broken.error = error
+                await kit.asked_again_after(broken, 30)
+        broken.error = None
+        await kit.advance(30)
+        broken.error = no_answer
+        with capture_records() as later:
+            await kit.hurry("r0")
+
+    assert len(_warnings(first)) == 2
+    assert len(_warnings(later)) == 1
+
+
 @pytest.mark.parametrize(
     "error",
     [

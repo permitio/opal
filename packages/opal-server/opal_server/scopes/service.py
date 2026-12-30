@@ -1191,7 +1191,8 @@ class ScopesService:
         wanted = [branch for branch in branches if GitPolicyFetcher.can_be_fetched(branch)]
         host = source_host(url) or source_id
         if wanted and self.fetches.failed(source_id, host, wanted, refreshed=refreshed):
-            logger.info(
+            logger.log(
+                source_trouble.level_once_an_hour(source_id, "tried again", "INFO"),
                 "Could not fetch {url}, trying again until it works; further failures for the "
                 "same reason are logged at DEBUG, and at ERROR once an hour",
                 url=redact_url(url),

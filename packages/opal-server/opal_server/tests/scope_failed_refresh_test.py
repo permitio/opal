@@ -117,6 +117,25 @@ async def test_a_refresh_that_failed_is_tried_until_it_works_and_tells_every_sco
 
 
 @pytest.mark.asyncio
+async def test_a_refresh_that_fails_in_two_ways_in_turn_is_announced_to_be_tried_again_once(
+    tmp_path: Path, git_origin: GitOrigin, host: GitHost
+) -> None:
+    """A refused key ends the tries, and the next refresh that gets no answer starts them again.
+
+    Mutation: logging at INFO that the clone is tried again whenever its tries start.
+    """
+    leader = await _leader(tmp_path, git_scope("s0", git_origin.url, "master"))
+
+    with capture_records() as logs:
+        for failure in (NO_ANSWER, KEY_REJECTED, NO_ANSWER, KEY_REJECTED, NO_ANSWER):
+            host.fails = failure
+            await leader.refresh("s0")
+    said = [r["level"].name for r in logs.emitted if "trying again until it works" in r["message"]]
+
+    assert said == ["INFO", "DEBUG", "DEBUG"]
+
+
+@pytest.mark.asyncio
 async def test_without_the_remote_check_failed_fetches_say_that_a_required_repository_fails(
     tmp_path: Path, git_origin: GitOrigin, host: GitHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:

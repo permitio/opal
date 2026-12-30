@@ -1029,10 +1029,6 @@ def _git_error_cause(err: BaseException) -> str:
 # The reason of a failure on this server's own side in GitPolicyFetcher.failures_logged.
 _LOCAL_FAILURE = "local"
 
-# A source that keeps failing for one reason has its failure logged at ERROR again
-# this long after the last time (GitPolicyFetcher._level_of_failure).
-_FAILURE_LOGGED_AGAIN_AFTER = 3600.0
-
 # The user of an SSH URL, which redact_url masks as it does every user of a URL.
 _SSH_USER_RE = re.compile(r"\A((?:git\+)?ssh://)[^/@:?#]*@", re.IGNORECASE)
 
@@ -5366,7 +5362,7 @@ class GitPolicyFetcher(PolicyFetcher):
         """
         reasons = GitPolicyFetcher.failures_logged.setdefault(self._source_id, {})
         now = time.monotonic()
-        lately = now - reasons.get(reason, -math.inf) < _FAILURE_LOGGED_AGAIN_AFTER
+        lately = now - reasons.get(reason, -math.inf) < source_trouble.LOGGED_AGAIN_AFTER
         if lately and not every_time:
             return "DEBUG"
         reasons[reason] = now
@@ -5395,9 +5391,17 @@ class GitPolicyFetcher(PolicyFetcher):
         )
         return f"({repo}; failures in a row: {failures})" if failures else f"({repo})"
 
-    def _level_of_a_try(self, level: str = "INFO") -> str:
-        """Return ``level`` for a line each try logs, DEBUG when the last one failed."""
-        return source_trouble.level_of_a_try(self._source_id, level)
+    def _level_of_a_try(self) -> str:
+        """Return INFO for a line each try logs, DEBUG when the last one failed."""
+        return source_trouble.level_of_a_try(self._source_id, "INFO")
+
+    def _level_of_damage(self) -> str:
+        """Return the level of the line that says that the clone is damaged.
+
+        WARNING, but once an hour while the source fails: the clone then stays
+        until its host is back, and the failure line says nothing of it.
+        """
+        return source_trouble.level_once_an_hour(self._source_id, "damaged", "WARNING")
 
     def repeats_logged_failure(self, error: BaseException) -> bool:
         """Return whether ``error`` repeats a failure logged at ERROR less than an hour ago.
@@ -8241,7 +8245,7 @@ class GitPolicyFetcher(PolicyFetcher):
                     return repo
                 if probe.get(ref.target) is None and self._head_object_missing(ref.target):
                     logger.log(
-                        self._level_of_a_try("WARNING"),
+                        self._level_of_damage(),
                         "Repo at {path} has refs but an unreadable object "
                         "store (missing head object) — treating as invalid",
                         path=self._repo_path,
@@ -8253,7 +8257,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 probe.free()
         except pygit2.GitError as e:
             logger.log(
-                self._level_of_a_try("WARNING"),
+                self._level_of_damage(),
                 "Invalid repo at {path}: {err}",
                 path=self._repo_path,
                 err=repr(e),
@@ -9194,6 +9198,7 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher.told_heads.clear()
         GitPolicyFetcher.compared_heads.clear()
         source_trouble.troubles.clear()
+        source_trouble.logged.clear()
 
 
 # --- the server user's known_hosts, for the log of a refused host key ----------

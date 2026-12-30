@@ -8,15 +8,21 @@ in use) says nothing about its repository, and is not noted here. The remote che
 too when this server cannot run its git, as on a full disk, which is so for a fetch then as
 well. And it ends a trouble, when the repository answers it.
 
-Used on the event loop only, but for level_of_a_try, which only reads.
+Used on the event loop only, but for the levels of log lines, which a thread that works on a
+clone asks for too: one at a time for each clone, whose lock its sync holds.
 """
 
 import datetime as dt
 import enum
+import math
+import time
 from dataclasses import dataclass
 
 # A repository counts as failing from this failure in a row on: a single one may be a hiccup.
 FAILURES_THAT_COUNT = 2
+
+# Seconds until a source that keeps failing has the same thing logged above DEBUG again.
+LOGGED_AGAIN_AFTER = 3600.0
 
 
 class TroubleKind(enum.Enum):
@@ -45,6 +51,10 @@ class SourceTrouble:
 # Source id -> its trouble, until a clone or fetch of it works, or the remote check ends it.
 troubles: dict[str, SourceTrouble] = {}
 
+# Source id -> what level_once_an_hour had logged above DEBUG of it, each with when
+# (time.monotonic()). Dropped with its trouble.
+logged: dict[str, dict[str, float]] = {}
+
 
 def note_failure(source_id: str, kind: TroubleKind, *, required: bool = False) -> None:
     """Note one more failed clone or fetch of a source."""
@@ -72,6 +82,26 @@ def level_of_a_try(source_id: str, level: str) -> str:
     return level if kind_of(source_id) is None else "DEBUG"
 
 
+def level_once_an_hour(source_id: str, what: str, level: str) -> str:
+    """The level of a line about a try of a source that says what none of its others says.
+
+    Args:
+        source_id: The source's.
+        what: What the line says, in a word.
+        level: The level it is worth.
+
+    Returns:
+        ``level``; DEBUG when the source's last clone or fetch failed, and the same was logged
+        at ``level`` less than an hour ago.
+    """
+    lines, now = logged.setdefault(source_id, {}), time.monotonic()
+    lately = now - lines.get(what, -math.inf) < LOGGED_AGAIN_AFTER
+    if lately and kind_of(source_id) is not None:
+        return "DEBUG"
+    lines[what] = now
+    return level
+
+
 def required_failing() -> dict[str, dt.datetime]:
     """The clones of required repositories whose clones or fetches failed twice in a row or more.
 
@@ -88,3 +118,4 @@ def required_failing() -> dict[str, dt.datetime]:
 def clear(source_id: str) -> None:
     """Forget a source's trouble: its repository works again, or no scope uses it any more."""
     troubles.pop(source_id, None)
+    logged.pop(source_id, None)

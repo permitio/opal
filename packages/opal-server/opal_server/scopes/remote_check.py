@@ -316,6 +316,9 @@ class _Source:
     awaited: bool = False
     # Why the remote gave no list the last time it was asked; None after a good one.
     failure: _Failure | None = None
+    # Its reasons since the last good list: each is one WARNING, and none while the host
+    # is silent, which has a WARNING of its own.
+    warned: set[_Failure] = field(default_factory=set)
     # Checks in a row that the remote did not answer or refused, those of them
     # that it refused, in a row, and when the first of them ended.
     failures: int = 0
@@ -747,6 +750,7 @@ class RemoteCheckTask:
                 failures=source.failures,
             )
         source.failure, source.failures, source.refusals = None, 0, 0
+        source.warned.clear()
         source.failed_since = None
         source.cut_off = source.awaited = False
         self._host_answered(source)
@@ -774,7 +778,7 @@ class RemoteCheckTask:
             wait = min(_RETRY_PACE * 2 ** min(source.refusals - 1, 16), _LONGEST_WAIT)
         self._put_off(source, _now() + wait)
         logger.log(
-            "DEBUG" if failure is source.failure or source.host.silent else "WARNING",
+            "DEBUG" if failure in source.warned or source.host.silent else "WARNING",
             "Could not list the branches of {url}, which says nothing about them: {err}. "
             "Trying again in {wait:.0f}s",
             url=source.url,
@@ -782,6 +786,7 @@ class RemoteCheckTask:
             wait=wait,
         )
         source.failure = failure
+        source.warned.add(failure)
         if failure is _Failure.NO_ANSWER:
             self._host_did_not_answer(source)
         elif not isinstance(error, (GitCliRefusedSourceError, ScopeSourceRefusedError)):

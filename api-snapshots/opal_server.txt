@@ -1077,6 +1077,7 @@ opal_server.shared_builds:SharedBuilds.__init__ function (what)
 opal_server.shared_builds:SharedBuilds.run async function (key, build)
 opal_server.source_trouble module
 opal_server.source_trouble:FAILURES_THAT_COUNT attribute
+opal_server.source_trouble:LOGGED_AGAIN_AFTER attribute
 opal_server.source_trouble:SourceTrouble class ()
 opal_server.source_trouble:SourceTrouble.__init__ function (kind, since, failures=..., required=...)
 opal_server.source_trouble:SourceTrouble.failures attribute
@@ -1089,6 +1090,8 @@ opal_server.source_trouble:TroubleKind.UNREACHABLE attribute
 opal_server.source_trouble:clear function (source_id)
 opal_server.source_trouble:kind_of function (source_id)
 opal_server.source_trouble:level_of_a_try function (source_id, level)
+opal_server.source_trouble:level_once_an_hour function (source_id, what, level)
+opal_server.source_trouble:logged attribute
 opal_server.source_trouble:note_failure function (source_id, kind, *, required=...)
 opal_server.source_trouble:required_failing function ()
 opal_server.source_trouble:troubles attribute
