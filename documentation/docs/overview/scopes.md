@@ -434,9 +434,13 @@ to the token it expects. A worker that sees a missing scope POSTs
 with `Authorization: Bearer` and the token, at most once per scope per 5
 minutes, in the background, with a 5-second timeout. It does not retry a POST
 that did not get a 2xx answer, but posts the scope again at the first request
-for it that comes 10 seconds or more after that POST began: a client that got
-a 404 for its data asks again by itself. Each POST
-is counted in `opal_server.scopes.missing_scope_webhook` by outcome. Of the
+for it that comes 10 seconds or more after that POST began. With `not_found`,
+or with `OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND` on, a client of the scope
+gets a 404 for its data and asks again by itself, as described above. With
+neither, its data request is answered, and it may not ask again before it
+reconnects or fetches its policy. An endpoint that will not store the scope
+should answer 2xx too, or it gets the scope again at each such request. Each
+POST is counted in `opal_server.scopes.missing_scope_webhook` by outcome. Of the
 URL, the server logs only its scheme, host and port. A
 `PUT /scopes` of the scope then stores it again and syncs it, and its clients
 are told to fetch its policy and data.
