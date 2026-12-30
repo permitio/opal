@@ -40,7 +40,7 @@ new setting is off by default.
   `PUT /scopes` that creates or moves a scope or changes its filters, and a `DELETE`, fail and
   change nothing. With `OPAL_SCOPES_KEEP_LAST_POLICY=redis` it also needs the keys
   `permit.io/PolicyCopy:*`, `permit.io/PolicyCopies` and `permit.io/PolicyCopiesWanted`, and the
-  commands `EXPIRE` and `HINCRBY`.
+  commands `EXISTS`, `EXPIRE`, `GETRANGE` and `HINCRBY`.
 - **`OPAL_ENABLE_DATADOG_APM=true` together with `DD_TRACE_ENABLED=false`.** OPAL sent traces with
   these two until now, and no longer does. Unset `DD_TRACE_ENABLED` to keep them.
 - **opal-client with `OPAL_POLICY_UPDATER_ENABLED=false` and a readiness probe on `/ready`.** The
@@ -80,9 +80,10 @@ Use these three once every server runs 0.10.2.
 
 - **A new server can serve a branch that its repository lost.** With
   `OPAL_SCOPES_KEEP_LAST_POLICY=redis`, which also does what `disk` does, the servers whose clone
-  has such a branch keep an encrypted copy of its policy in Redis for those without. A copy goes
-  when the repository has the branch again, and otherwise 7 days after the last check that found
-  it gone. It needs `OPAL_SCOPES_SECRETS_KEY` and the regular check below. All copies together take
+  has such a branch keep an encrypted copy of its policy in Redis for those without. A client that
+  holds another commit than the copy's gets a 503 and keeps the policy it has. A copy goes when the
+  repository has the branch again, and otherwise 7 days after the last check that found it gone. It
+  needs `OPAL_SCOPES_SECRETS_KEY` and the regular check below. All copies together take
   at most `OPAL_SCOPES_KEEP_LAST_POLICY_MAX_MB` (200 by default). It does not cover a new server
   with an empty disk while the git host is down. See
   [Copies of lost branches' policies in Redis](/overview/scopes#policy-copies).
