@@ -1282,10 +1282,11 @@ class DataUpdater:
             if not fetch.done():
                 await fetch_lock.aclose()
             fetched = await fetch
-        finally:
-            if not fetch.done():
-                fetch.cancel()
-                await asyncio.gather(fetch, return_exceptions=True)
+        except asyncio.CancelledError:
+            fetch.cancel()
+            # it may have failed just now, and asyncio logs an error that nobody takes
+            await asyncio.gather(fetch, return_exceptions=True)
+            raise
         self._pending.end_fetch(item)
         return fetched
 

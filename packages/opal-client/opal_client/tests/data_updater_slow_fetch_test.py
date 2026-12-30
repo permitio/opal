@@ -10,6 +10,7 @@ reported as saved only once the store has its data, or newer data.
 """
 
 import asyncio
+import gc
 import random
 from collections import defaultdict
 from collections.abc import AsyncIterator, Iterable
@@ -740,6 +741,29 @@ async def test_a_stop_ends_a_fetch_that_hangs(client: _HeldClient, clock: LoopCl
 
     assert fetch.answered.cancelled()
     assert _versions(client.store.history) == [2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_a_stop_as_a_fetch_fails_leaves_no_error_behind(client: _HeldClient) -> None:
+    """The log would have an error that nobody took from its task, once that is forgotten."""
+    unhandled: list[dict[str, Any]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, what: unhandled.append(what))
+    await client.send(_entry(ALICE, "/users/alice"))
+    fetch = await client.sources.begun(ALICE)
+
+    async def cancel_as_it_fails() -> None:
+        [update] = client.updater._tasks._tasks
+        [task] = client.updater._fetches
+        task.add_done_callback(lambda _: update.cancel())
+        fetch.fail()
+        await asyncio.wait({update})
+        assert update.cancelled()
+
+    await cancel_as_it_fails()
+    gc.collect()
+
+    assert not unhandled
 
 
 @pytest.mark.asyncio
