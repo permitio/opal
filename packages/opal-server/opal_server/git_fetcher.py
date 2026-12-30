@@ -69,6 +69,7 @@ from opal_server.git_cli import (
     RepackMode,
     cli_clone,
     cli_fetch,
+    cli_list_branches,
     clone_id_problem,
     clone_timeout,
     git_dir_bytes,
@@ -2035,8 +2036,8 @@ async def check_source_off_loop(
         return await check, timeout
     ran_out = SourceLookupTimeoutError(
         "checking the source's URL, resolving its host name included, took "
-        f"longer than SCOPES_GIT_FETCH_TIMEOUT ({timeout}s), so nothing was "
-        "fetched; check the server's DNS resolver"
+        f"longer than its limit ({timeout}s), SCOPES_GIT_FETCH_TIMEOUT at most, so "
+        "nothing was fetched; check the server's DNS resolver"
     )
     try:
         resolved = await asyncio.wait_for(check, timeout)
@@ -2207,8 +2208,8 @@ def cli_ops_past_bound(now: float | None = None) -> int:
     return sum(1 for deadline in _cli_ops_awaited.values() if deadline < now)
 
 
-async def run_git_cli_op(
-    op: Callable[..., Awaitable[None]],
+async def run_git_cli_op[T](
+    op: Callable[..., Awaitable[T]],
     *,
     timeout: float,  # noqa: ASYNC109  # git's, which the op stops it at; tests pass timeout=
     busy_key: str,
@@ -2217,12 +2218,12 @@ async def run_git_cli_op(
     hosts: Sequence[str] = (),
     scope: str | None = None,
     slot_timeout: float | None = None,
-) -> None:
-    """Run a git op within the limits on the scopes' git ops.
+) -> T:
+    """Run a git op within the limits on the scopes' git ops, and return what it returns.
 
-    Run a git op (``git_cli.cli_fetch`` or ``cli_clone``, given every
-    argument but ``on_gone`` and ``on_started``) within the limits on the
-    scopes' git ops.
+    Run a git op (``git_cli.cli_fetch``, ``cli_clone`` or
+    ``cli_list_branches``, given every argument but ``on_gone`` and
+    ``on_started``) within the limits on the scopes' git ops.
 
     The op stops git itself at ``timeout``, which must be the timeout it
     was given, counted from git's start, as the op reports it through
@@ -2286,7 +2287,7 @@ async def run_git_cli_op(
             slot_timer = loop.call_later(slot_timeout, _past_slot_timeout)
         host_op.start()
         _mark_git_op_started(busy_key, bound)
-        await _await_cli_op(
+        return await _await_cli_op(
             op, host_op=host_op, hung=hung, busy_key=busy_key, op_timeout=timeout, bound=bound
         )
     finally:
@@ -2339,16 +2340,16 @@ class _CliOpClock:
         _cli_ops_awaited.pop(self._token, None)
 
 
-async def _await_cli_op(
-    op: Callable[..., Awaitable[None]],
+async def _await_cli_op[T](
+    op: Callable[..., Awaitable[T]],
     *,
     host_op: _HostOp,
     hung: _HungOpMarker,
     busy_key: str,
     op_timeout: float,
     bound: float,
-) -> None:
-    """Await a git op that run_git_cli_op admitted and gave a slot to, until it returns.
+) -> T:
+    """Await a git op that run_git_cli_op admitted and gave a slot to, and return its result.
 
     Arms the op's timeout each time git starts, and counts the op's outcome for
     its hosts (``host_op``), its hung-op marker (``hung``) and its busy key.
@@ -2368,7 +2369,7 @@ async def _await_cli_op(
             hung.returned(succeeded=how)
 
     try:
-        await op(on_gone=_gone, on_started=clock.git_started)
+        result = await op(on_gone=_gone, on_started=clock.git_started)
     except TimeoutError:
         # Before the timer, when a first try's git outlived its stop.
         _timed_out()
@@ -2381,6 +2382,31 @@ async def _await_cli_op(
     finally:
         clock.returned()
     host_op.answered()
+    return result
+
+
+# The most a list of a remote's branches gets (branch_list_timeout). A fetch's timeout is for
+# what a fetch downloads, and a list is small. While one hangs, nothing else finds out whether
+# its remote answers again.
+_BRANCH_LIST_SECONDS = 60.0
+
+
+def branch_list_timeout() -> float:
+    """Return how long a list of a remote's branches may take, its host's lookup included.
+
+    SCOPES_GIT_FETCH_TIMEOUT, but no more than _BRANCH_LIST_SECONDS, also when that setting
+    is no limit (0 or less, or not finite).
+    """
+    fetch_timeout = _finite_positive_or_zero(opal_server_config.SCOPES_GIT_FETCH_TIMEOUT)
+    return min(fetch_timeout or _BRANCH_LIST_SECONDS, _BRANCH_LIST_SECONDS)
+
+
+def branch_list_key(lane: int) -> str:
+    """What a list of a remote's branches in ``lane`` counts as in flight under.
+
+    Also the name of its lock in the clones' directory; no source id is one.
+    """
+    return f"remote-check-{lane}"
 
 
 # --- scope clone repack -------------------------------------------------------
@@ -7184,7 +7210,9 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher.forget_repo(due.repo_path)
         return False
 
-    async def _check_source_allowed(self) -> tuple[ResolvedHosts, float]:
+    async def _check_source_allowed(
+        self, *, for_a_list: bool = False
+    ) -> tuple[ResolvedHosts, float]:
         """Check the source before a clone or fetch, within SCOPES_GIT_FETCH_TIMEOUT.
 
         Before a clone or fetch: refuse a source whose host has taken its
@@ -7194,8 +7222,14 @@ class GitPolicyFetcher(PolicyFetcher):
         What it resolved, for git to connect to, and what is left of the
         timeout, for the op itself.
 
+        Args:
+            for_a_list: Whether the op is a list of the remote's branches. It has a
+                limit of its own (branch_list_timeout), and is none of the scope's ops,
+                of which it may have one alive.
+
         Raises:
             GitHostShareExceededError: the source's host has taken its share.
+            GitScopeOpInFlightError: the scope has another op alive.
             LowDiskSpaceError: the clones' filesystem has less free space
                 than SCOPES_GIT_MIN_FREE_BYTES.
             ScopeSourceRefusedError: the source's URL is refused.
@@ -7204,11 +7238,14 @@ class GitPolicyFetcher(PolicyFetcher):
             SourceLookupTimeoutError: the check ran past the timeout.
         """
         name = self._network_host()
-        refuse_if_limited((name,) if name is not None else (), self._scope_id)
+        refuse_if_limited(
+            (name,) if name is not None else (), None if for_a_list else self._scope_id
+        )
+        fetch_timeout = opal_server_config.SCOPES_GIT_FETCH_TIMEOUT
         try:
             return await check_source_off_loop(
                 self._source.url,
-                timeout=opal_server_config.SCOPES_GIT_FETCH_TIMEOUT,
+                timeout=branch_list_timeout() if for_a_list else fetch_timeout,
                 clones_dir=self._repo_path.parent,
             )
         except HostLookupError as e:
@@ -7361,6 +7398,45 @@ class GitPolicyFetcher(PolicyFetcher):
             start=branch[:64],
             err=type(err).__name__,
         )
+
+    async def list_remote_branches(self, lane: int) -> dict[str, str]:
+        """Ask the source's remote for its branches: the commit of each (cli_list_branches).
+
+        Within branch_list_timeout, in one try, and within the limits a fetch
+        has, but beside any op on the source's clone, whose lock it does not
+        take, and whatever other op the scope has alive. It changes nothing of
+        the source's: neither its backoff nor what is counted or logged of its
+        failures.
+
+        Args:
+            lane: Which of the lists that may run at once this one is.
+
+        Raises:
+            GitCliError: as cli_list_branches says, GitCliTimeoutError (a
+                TimeoutError) included.
+            GitConcurrencyLimitExceededError: too many git ops of this process
+                are past their timeout and still running.
+            GitHostShareExceededError: the source's host has taken its share.
+            LowDiskSpaceError: as _check_source_allowed says.
+            ScopeSourceRefusedError: the source's URL is refused.
+            SourceLookupTimeoutError: its host name was not looked up in time.
+        """
+        resolved, timeout = await self._check_source_allowed(for_a_list=True)
+        key = branch_list_key(lane)
+        async with self._noting_a_recorded_host_key():
+            return await run_git_cli_op(
+                partial(
+                    cli_list_branches,
+                    self._source,
+                    self._repo_path.parent / key,
+                    timeout=timeout,
+                    resolved=resolved,
+                    check_hop=partial(check_source_off_loop, redirected=True),
+                ),
+                timeout=timeout,
+                busy_key=key,
+                hosts=self._network_hosts(resolved),
+            )
 
     async def _clone_measured(self) -> Repository:
         """Clone the source with git, then measure it; return a handle on the clone.

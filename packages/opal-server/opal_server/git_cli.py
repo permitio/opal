@@ -11,6 +11,9 @@ Past it, git is stopped as at the timeout, and the op, which keeps its clone's
 lock, runs git once more, with the whole timeout: a connection that crawls
 stays slow until it ends, and a new one is almost always fast.
 
+``git ls-remote`` runs the same way (cli_list_branches), but once and in no clone: its
+lock is one of its own, and what it lists goes to a file without a name.
+
 Each op holds an flock on its clone (a lock file beside it), which git and the
 git processes it starts inherit: while any of them is alive, in this process
 or in one whose worker died, no other op, repack or cleanup touches that
@@ -47,6 +50,7 @@ import errno
 import fcntl
 import functools
 import hashlib
+import io
 import ipaddress
 import itertools
 import json
@@ -70,6 +74,7 @@ from collections.abc import (
     Container,
     Coroutine,
     Generator,
+    Iterable,
     Sequence,
 )
 from contextlib import contextmanager, suppress
@@ -200,6 +205,14 @@ class GitCliRefusedSourceError(GitCliLocalError):
     """
 
 
+class UnusableBranchListError(GitCliError):
+    """Raised when a remote answered a request for its branches with no list that can be used.
+
+    The list is over MAX_BRANCH_LIST_BYTES, breaks off in the middle of a line,
+    or holds a line that is no branch. It says nothing of any branch.
+    """
+
+
 class _OpHeldError(GitCliError):
     """git ended with the status its op is held at (_Op.held_at): the op is not finished."""
 
@@ -263,6 +276,16 @@ _STDERR_TAIL_CHARS = 2000
 MIN_GIT_VERSION = (2, 32)
 # http.curloptResolve needs 2.37; an older git takes the key and ignores it.
 PIN_GIT_VERSION = (2, 37)
+# TCP keepalives for git's http(s) connections, as ssh has its own (_SSH_OPTIONS): one that
+# the host has forgotten (it restarted, or a firewall between dropped it) ends after about 75
+# seconds, with git's own error rather than at the op's timeout. A host that is alive and says
+# nothing answers them, so only the timeout ends that. They need 2.50; an older git takes the
+# keys and ignores them.
+_HTTP_KEEPALIVE = (
+    ("http.keepAliveIdle", "15"),
+    ("http.keepAliveInterval", "15"),
+    ("http.keepAliveCount", "4"),
+)
 # git repack --geometric is older (2.32). This is the last release that fixed
 # what a scope clone's repack depends on: 2.37 no longer corrupts a repository
 # with a pack size limit, 2.39 no longer deletes a pack marked .keep when an
@@ -299,11 +322,14 @@ _REMOTE_PROTOCOLS = "http:https:ssh:git"
 # the scope preload runs in the gunicorn master, whose SIGCHLD handler reaps
 # every child with waitpid(-1), and subprocess reads 0 for a child that
 # handler reaped first (_Reaper).
-# git's own stdout goes to /dev/null, so the status is all that sh's stdout
-# carries, and no status at all means sh was killed before git's came back.
-_STATUS_SCRIPT = WATCHDOG_SCRIPT + (
-    '"$@" >/dev/null; s=$?; kill -KILL "$w" 2>/dev/null; wait "$w" 2>/dev/null; echo "$s"'
-)
+# git's own stdout goes to /dev/null, or to a file for an op that reads it
+# (_list_script), so the status is all that sh's stdout carries, and no status
+# at all means sh was killed before git's came back.
+_REPORT_STATUS = '; s=$?; kill -KILL "$w" 2>/dev/null; wait "$w" 2>/dev/null; echo "$s"'
+_STATUS_SCRIPT = WATCHDOG_SCRIPT + '"$@" >/dev/null' + _REPORT_STATUS
+# The most a remote's list of its branches may take, a multiple of 512: about
+# 100 bytes a branch.
+MAX_BRANCH_LIST_BYTES = 64 * 1024 * 1024
 # fetch.unpackLimit=1 keeps every object a fetch brings in a pack, which the
 # repack trigger counts (SCOPES_GIT_REPACK_PACK_LIMIT). It holds for the smart
 # transports only: over git's dumb HTTP transport a fetch writes each object it
@@ -337,6 +363,12 @@ _FETCH_ARGS = (
     "--no-auto-maintenance",
     "--no-show-forced-updates",
 )
+# --heads asks for the branches alone, which a remote that speaks protocol v2
+# then sends alone; --refs leaves out the names git makes up for what an
+# annotated tag points at (<name>^{}).
+_LIST_BRANCHES_ARGS = ("ls-remote", "--heads", "--refs")
+# A line of what it prints.
+_LISTED_BRANCH = re.compile(rb"([0-9a-f]{40}|[0-9a-f]{64})\trefs/heads/(.+)\n")
 # git clone writes the remote's refs into packed-refs in one go, where a fetch
 # into a new repository writes one file per ref (half a minute for 60,000
 # branches). core.logAllRefUpdates=false, kept in the clone's config: no
@@ -2327,6 +2359,176 @@ async def cli_clone(
     )
 
 
+class _ListFile:
+    """The file git writes a remote's branches to.
+
+    It has no name, so nothing is left of it once it is closed and git is gone,
+    whatever ended either. Used off the event loop.
+    """
+
+    def __init__(self, directory: Path) -> None:
+        self._directory = directory
+        self._file: io.FileIO | None = None
+        # Whether the file had reached its limit when it was closed.
+        self.full = False
+
+    def open(self) -> int:
+        """Make the file and return its fd, which git gets as its stdout (_list_script).
+
+        Raises:
+            OSError: it cannot be made.
+        """
+        with tempfile.TemporaryFile(dir=self._directory, buffering=0) as made:
+            # Not one of the low numbers, which sh uses itself.
+            fd = fcntl.fcntl(made.fileno(), fcntl.F_DUPFD_CLOEXEC, _LOCK_FD_MIN)
+        self._file = io.FileIO(fd, "r+b")
+        return fd
+
+    def close(self) -> bool:
+        """Close the file; True, as nothing of it is left."""
+        if self._file is not None and not self._file.closed:
+            self.full = self._size(self._file) >= MAX_BRANCH_LIST_BYTES
+            self._file.close()
+        return True
+
+    def _size(self, file: io.FileIO) -> int:
+        return os.fstat(file.fileno()).st_size
+
+    def read(self) -> dict[str, str]:
+        """Return the commit of each branch git listed, and close the file.
+
+        Raises:
+            UnusableBranchListError: as that class says.
+            OSError: the file cannot be read.
+        """
+        if self._file is None:
+            msg = "a list of branches was read before git was given a file to write it to"
+            raise AssertionError(msg)
+        try:
+            if self._size(self._file) >= MAX_BRANCH_LIST_BYTES:
+                raise _too_many_branches(0)
+            self._file.seek(0)
+            return _listed_branches(io.BufferedReader(self._file))
+        finally:
+            self.close()
+
+
+def _too_many_branches(status: int) -> UnusableBranchListError:
+    return UnusableBranchListError(
+        status, f"fatal: the remote lists more than {MAX_BRANCH_LIST_BYTES} bytes of branches"
+    )
+
+
+def _listed_branches(lines: Iterable[bytes]) -> dict[str, str]:
+    """Return the commit of each branch in the ``lines`` git ls-remote printed.
+
+    Raises:
+        UnusableBranchListError: a line is no branch, or is not whole.
+    """
+    branches: dict[str, str] = {}
+    for line in lines:
+        listed = _LISTED_BRANCH.fullmatch(line)
+        if listed is None:
+            raise UnusableBranchListError(
+                0,
+                "fatal: the list of the remote's branches breaks off or holds a line that is "
+                f"no branch, after {len(branches)} branches",
+            )
+        commit, name = listed.groups()
+        branches[name.decode("utf-8", "surrogateescape")] = commit.decode("ascii")
+    return branches
+
+
+async def cli_list_branches(
+    source: GitPolicyScopeSource,
+    lane: Path,
+    *,
+    timeout: float,  # noqa: ASYNC109  # git is stopped at it (SIGTERM, then SIGKILL)
+    on_gone: OnGone | None = None,
+    resolved: ResolvedHosts | None = None,
+    check_hop: CheckHop | None = None,
+    on_started: Callable[[], None] | None = None,
+) -> dict[str, str]:
+    """Return the branches of ``source``'s remote and the commit of each, asked with git.
+
+    It needs no clone, and takes no clone's lock: a fetch, a clone or a repack
+    of the same source can run beside it. Only a list that git finished (exit
+    status 0) and that was read to its end is returned, so a branch that is not
+    in it is not on the remote; an empty one is a remote without branches.
+
+    Args:
+        source: The scope source, for its URL and credentials.
+        lane: A path in the clones' directory where nothing is: the op holds the
+            lock a clone there would have. Lists with different ones can run
+            beside each other.
+        timeout: As for cli_fetch, but git runs once: a first try that hangs would only
+            put off the answer that the remote gives none.
+        on_gone: As for cli_fetch.
+        resolved: As for cli_fetch.
+        check_hop: As for cli_fetch.
+        on_started: As for cli_fetch.
+
+    Raises:
+        GitCliTimeoutError: git ran past ``timeout`` and was stopped. A
+            TimeoutError.
+        GitCliBusyError: another op holds the lane's lock.
+        GitCliLocalError: the op failed locally (see that class).
+        UnusableBranchListError: the remote answered with no list that can be
+            used (see that class).
+        GitCliError: git exited non-zero.
+    """
+    listed = _ListFile(lane.parent)
+    op = _Op(
+        f"list of the branches of {redact_url(source.url)}",
+        lane,
+        on_gone,
+        clean_up=lambda _status: listed.close(),
+        on_unstarted=listed.close,
+    )
+
+    def _make_file() -> None:
+        op.stdout_fd = listed.open()
+
+    try:
+        remote_for_git = _remote_for_git(source.url, source)
+        await _run_local(_make_parent, lane)
+        await op.start()
+        await op.make_ready(_make_file)
+    except BaseException:
+        await op.not_started()
+        raise
+    args = [
+        "-C",
+        os.fspath(lane.parent),
+        *_GIT_CONFIG_ARGS,
+        *_LIST_BRANCHES_ARGS,
+        "--",
+        remote_for_git.url,
+    ]
+    try:
+        await _run_op(
+            op,
+            args,
+            source,
+            remote_for_git,
+            timeout,
+            resolved=resolved,
+            check_hop=check_hop,
+            on_started=on_started,
+        )
+    except GitCliError as e:
+        if type(e) is GitCliError and listed.full:
+            raise _too_many_branches(e.returncode) from None
+        raise
+    branches: dict[str, str] = {}
+
+    def _read() -> None:
+        branches.update(listed.read())
+
+    await op.finish(succeeded=True, then=_read)
+    return branches
+
+
 def _off_loop[T](func: Callable[..., T], *args: Any) -> asyncio.Future[T]:
     """Run ``func(*args)`` on the event loop's executor, or on its thread once that is shut down.
 
@@ -2912,6 +3114,9 @@ class _Op:
     starting_over: bool = False
     # How long the first git got, once another runs after it.
     first_try: float | None = None
+    # A file for git's stdout, MAX_BRANCH_LIST_BYTES at most (_list_script);
+    # None: git's stdout goes to /dev/null.
+    stdout_fd: int | None = None
     lock_fd: int | None = None
     _done: bool = False
     # The work before git starts, on its thread, which not_started waits for.
@@ -3965,6 +4170,9 @@ def _git_env(
     """
     env = _isolated_env()
     env["GIT_ALLOW_PROTOCOL"] = _allowed_protocols(source)
+    # A git that runs in no clone (cli_list_branches) would read the config of a
+    # repository around the clones' directory.
+    env["GIT_CEILING_DIRECTORIES"] = os.fspath(repo_path.parent.parent.absolute())
     config = _git_config(source, remote, pinned, redirects_followed=redirects_followed)
     if remote.credential is not None:
         env.update(zip(CREDENTIAL_ENV, remote.credential, strict=False))
@@ -4016,6 +4224,7 @@ def _git_config(
         ("credential.helper", ""),
         ("credential.useHttpPath", "false"),
         ("core.hooksPath", os.devnull),
+        *_HTTP_KEEPALIVE,
     ]
     config += [("safe.directory", path) for path in _safe_directories()]
     if redirects_followed or follow_no_redirects(source.url):
@@ -4547,6 +4756,21 @@ def _sh_pipes() -> list[int]:
     return fds
 
 
+def _list_script(fd: int) -> str:
+    """_STATUS_SCRIPT with git's stdout going to ``fd``, a file sh is handed.
+
+    /dev/fd, as sh takes no fd over 9 after ``>&``. git's write past
+    MAX_BRANCH_LIST_BYTES fails, and git with it: ulimit sets the limit, and the
+    ignored SIGXFSZ keeps it from killing git with a core dump, whose memory
+    holds the credentials. A shell whose ulimit counts in blocks of 1024 bytes
+    allows twice as much, which the reader refuses (_ListFile.read).
+    """
+    return (
+        f"{WATCHDOG_SCRIPT}trap '' XFSZ; ulimit -f {MAX_BRANCH_LIST_BYTES // 512}; "
+        f'"$@" >/dev/fd/{fd}{_REPORT_STATUS}'
+    )
+
+
 async def _start_group(
     command: list[str],
     *,
@@ -4557,7 +4781,8 @@ async def _start_group(
 ) -> _Group:
     """Start ``command`` (git and its args) under sh, in a process group of its own (_run_git).
 
-    sh is handed ``lock_fd``, the op's clone lock. A start that fails before
+    sh is handed ``lock_fd``, the op's clone lock, and the op's file for git's
+    stdout if it has one. A start that fails before
     sh runs tells the op it never started; one that fails once sh may run
     finishes the op once the lock is free (_Op.finish_once_unlocked).
 
@@ -4572,6 +4797,9 @@ async def _start_group(
         await op.not_started()
         raise GitCliLocalError(127, f"could not start git: {e}") from None
     watched, watching, status_read, status_write, stderr_read, stderr_write = fds
+    script, handed = _STATUS_SCRIPT, (lock_fd,)
+    if op.stdout_fd is not None:
+        script, handed = _list_script(op.stdout_fd), (lock_fd, op.stdout_fd)
     # sh's pipes are read from before sh starts: nothing is left to fail
     # between its start and its group's stop.
     try:
@@ -4599,13 +4827,13 @@ async def _start_group(
     proc: subprocess.Popen[bytes] | None = None
     try:
         proc = subprocess.Popen(  # noqa: ASYNC220, S603  # on purpose, see above; no shell
-            [SH, "-c", _STATUS_SCRIPT, "sh", *command],
+            [SH, "-c", script, "sh", *command],
             stdin=watched,
             stdout=status_write,
             stderr=stderr_write,
             env=env,
             start_new_session=True,
-            pass_fds=(lock_fd,),
+            pass_fds=handed,
         )
         reaper = _Reaper(proc)
     except BaseException as e:

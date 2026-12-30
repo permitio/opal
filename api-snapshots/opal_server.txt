@@ -215,6 +215,7 @@ opal_server.git_cli:LowDiskSpaceError class (opal_server.git_cli.GitCliLocalErro
 opal_server.git_cli:LowDiskSpaceError.__init__ function (problem)
 opal_server.git_cli:LowDiskSpaceError.returncode attribute
 opal_server.git_cli:LowDiskSpaceError.stderr_tail attribute
+opal_server.git_cli:MAX_BRANCH_LIST_BYTES attribute
 opal_server.git_cli:MAX_REDIRECTS attribute
 opal_server.git_cli:MIN_GIT_VERSION attribute
 opal_server.git_cli:OnGone attribute
@@ -223,9 +224,11 @@ opal_server.git_cli:REFLOGS_SET_ASIDE attribute
 opal_server.git_cli:RepackMode class (enum.StrEnum)
 opal_server.git_cli:RepackMode.full attribute
 opal_server.git_cli:RepackMode.geometric attribute
+opal_server.git_cli:UnusableBranchListError class (opal_server.git_cli.GitCliError)
 opal_server.git_cli:background_ops function ()
 opal_server.git_cli:cli_clone async function (url, repo_path, source, *, remote, timeout, on_gone=..., resolved=..., check_hop=..., on_started=...)
 opal_server.git_cli:cli_fetch async function (repo_path, remote, source, *, prune, timeout, on_gone=..., resolved=..., check_hop=..., refspecs=..., negotiation_tips=..., on_started=...)
+opal_server.git_cli:cli_list_branches async function (source, lane, *, timeout, on_gone=..., resolved=..., check_hop=..., on_started=...)
 opal_server.git_cli:clone_id_problem function (repo_path)
 opal_server.git_cli:clone_lock_path function (repo_path)
 opal_server.git_cli:clone_timeout function ()
@@ -315,6 +318,7 @@ opal_server.git_fetcher:GitPolicyFetcher.forget_source_backoff staticmethod func
 opal_server.git_fetcher:GitPolicyFetcher.has_branch_ref function ()
 opal_server.git_fetcher:GitPolicyFetcher.hint_unmet attribute
 opal_server.git_fetcher:GitPolicyFetcher.history_checked attribute
+opal_server.git_fetcher:GitPolicyFetcher.list_remote_branches async function (lane)
 opal_server.git_fetcher:GitPolicyFetcher.local_branch_name attribute
 opal_server.git_fetcher:GitPolicyFetcher.lock_source async staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.make_bundle function (base_hash=..., *, head=...)
@@ -377,6 +381,8 @@ opal_server.git_fetcher:SourceBackoff.last_error attribute
 opal_server.git_fetcher:SourceBackoff.next_attempt_at attribute
 opal_server.git_fetcher:SourceLookupTimeoutError class (TimeoutError)
 opal_server.git_fetcher:base_hash_not_reached function (repo, base_hash, head)
+opal_server.git_fetcher:branch_list_key function (lane)
+opal_server.git_fetcher:branch_list_timeout function ()
 opal_server.git_fetcher:carry_over_libgit2_host_keys function (clones_dir, host, port)
 opal_server.git_fetcher:check_source_off_loop async function (url, *, timeout, clones_dir=..., redirected=...)
 opal_server.git_fetcher:clear_hung_markers function (markers)
