@@ -5,14 +5,16 @@ import secrets
 import shutil
 import subprocess
 import threading
-from collections.abc import Generator, Iterator
+from collections.abc import Generator, Iterable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 from typing import cast, override
 
 import pytest
 from git import Actor, Repo
 from git.objects import Commit, Tree
+from gitdb import IStream
 from opal_common.git_utils.commit_viewer import (
     CommitViewer,
     VersionedDirectory,
@@ -87,6 +89,27 @@ class Helpers:
         author = Actor("John doe", "john@doe.com")
         repo.index.move([filename, new_filename])
         repo.index.commit(commit_msg, author=author)
+
+    @staticmethod
+    def commit_through_index(
+        repo: Repo, files: dict[bytes, bytes], deleted: Iterable[bytes] = ()
+    ) -> Commit:
+        """A commit on the last one with ``files`` (path: contents) and without ``deleted``.
+
+        Through the index alone: not every file system can hold a name that is not UTF-8.
+        """
+        for name, contents in files.items():
+            blob = repo.odb.store(IStream("blob", len(contents), BytesIO(contents)))
+            entry = f"100644,{blob.hexsha.decode()},{os.fsdecode(name)}"
+            repo.git.update_index("--add", "--cacheinfo", entry)
+        for name in deleted:
+            repo.git.update_index("--force-remove", os.fsdecode(name))
+        author = Actor("John doe", "john@doe.com")
+        commit = Commit.create_from_tree(
+            repo, repo.git.write_tree(), "change", head=True, author=author, committer=author
+        )
+        # Read again: the tree of a commit that was just made has no path to walk it by.
+        return repo.commit(commit.hexsha)
 
     @staticmethod
     def files_holding(git_dir: Path, secret: str) -> list[str]:

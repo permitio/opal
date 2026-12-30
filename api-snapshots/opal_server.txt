@@ -541,6 +541,13 @@ opal_server.policy.webhook.deps:extracted_git_changes async function (request)
 opal_server.policy.webhook.deps:signed_delivery function (request)
 opal_server.policy.webhook.deps:validate_git_secret_or_throw attribute
 opal_server.policy.webhook.deps:validate_git_secret_or_throw_factory function (webhook_secret=..., webhook_params=..., failures_per_address=..., failures_total=..., clock=...)
+opal_server.policy_refusals module
+opal_server.policy_refusals:REFUSAL_LOG_INTERVAL_SECONDS attribute
+opal_server.policy_refusals:RefusalLog class ()
+opal_server.policy_refusals:RefusalLog.__init__ function ()
+opal_server.policy_refusals:RefusalLog.counted function (refused)
+opal_server.policy_refusals:RefusalLog.due function (key)
+opal_server.policy_refusals:file_not_utf8_refusal function (error, refusals, key, policy)
 opal_server.publisher module
 opal_server.publisher:password_decodes_to_control_characters function (uri)
 opal_server.publisher:pulsar_uri_for_the_broadcaster function (uri)

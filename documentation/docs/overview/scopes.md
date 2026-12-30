@@ -159,6 +159,22 @@ The server reads a scope's branch from the clone's remote-tracking branch of
 that name and nothing else: a tag named like it (`origin/<branch>`, fetched
 with the repository or not) is never served in its place.
 
+### A policy file that is not UTF-8 {#not-utf8}
+
+A policy is sent as JSON, which holds only UTF-8 text. When the last commit of a
+scope's branch has a policy file (one that the scope serves) whose path or contents
+are not UTF-8, `GET /scopes/<scope_id>/policy` answers 409 and names the commit. The
+server logs which file it is at ERROR, at most once in 10 minutes for a scope on each
+worker, with the bytes that are not UTF-8 written as `\xe9`. It never serves the policy
+without that file, since a rule in it may be one that denies.
+
+The scope's clients keep the policy they have, and a new one has none. They are told to
+fetch the policy when a commit fixes, renames or deletes the file, or when a `PUT`
+leaves it out of the [files the scope serves](#scope-filters). Without scopes,
+`GET /policy` answers the same way for the policy repo.
+
+### Reading scopes
+
 `GET /scopes` and `GET /scopes/<scope_id>` return scopes without their git
 `auth`, with any credentials in the policy URL and in each data entry's URL
 masked (`https://***@git.example.com/...`, `?token=***`), and every string value

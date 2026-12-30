@@ -41,6 +41,7 @@ from opal_common.authentication.casting import load_private_key_from_text
 from opal_common.authentication.deps import JWTAuthenticator, get_token_from_header
 from opal_common.authentication.types import EncryptionKeyFormat, JWTClaims
 from opal_common.authentication.verifier import Unauthorized
+from opal_common.git_utils.bundle_maker import PolicyFileNotUtf8Error
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
@@ -81,6 +82,11 @@ from opal_server.git_fetcher import (
     _can_be_a_branch,
     clone_landed,
     fetch_mark_after,
+)
+from opal_server.policy_refusals import (
+    REFUSAL_LOG_INTERVAL_SECONDS,
+    RefusalLog,
+    file_not_utf8_refusal,
 )
 from opal_server.pubsub import foreign_topics_for_log
 from opal_server.scopes.missing_scope import (
@@ -127,58 +133,6 @@ _RETRY_AFTER_BACKBONE_GAP = "5"
 # when Redis's reply to this one was lost, so this many in a row is a burst of
 # writes, which the caller's own retry spreads out.
 _PUT_TRIES = 5
-
-# How often, at most, a worker logs one scope's refused policy requests at
-# ERROR (its source refused, its branch missing): clients poll the route, and
-# a line per request would flood the log. Each line counts the requests it
-# stands for.
-_REFUSAL_LOG_INTERVAL_SECONDS = 600.0
-
-
-class _RefusalLog:
-    """Which refused policy requests to log, per key.
-
-    Which refused policy requests to log: per key, the first, then at most
-    one per interval, each with the count of refusals since the line before,
-    itself included.
-
-    Event-loop only. A key names a stored scope, or is one key for a kind of
-    refusal of any requested id, never a requested id: any caller can send
-    endless ids. One whose last line is older than the interval, with no
-    refusal since, is dropped when another line is due.
-    """
-
-    def __init__(self, interval: float) -> None:
-        self._interval = interval
-        # key -> (when its last line was logged, refusals since that line)
-        self._keys: dict[Hashable, tuple[float, int]] = {}
-
-    def due(self, key: Hashable) -> int | None:
-        """Count a refusal of ``key``, and say whether a line is due now.
-
-        Count a refusal of ``key``: the refusals since its last line, this
-        one included, when a line is due now; None when it is not.
-        """
-        now = time.monotonic()
-        logged_at, since = self._keys.get(key, (None, 0))
-        if logged_at is not None and now - logged_at < self._interval:
-            self._keys[key] = (logged_at, since + 1)
-            return None
-        self._keys = {
-            other: entry
-            for other, entry in self._keys.items()
-            if entry[1] or now - entry[0] < self._interval
-        }
-        self._keys[key] = (now, 0)
-        return since + 1
-
-    def counted(self, refused: int) -> str:
-        """The note a line carries of the requests it stands for."""
-        return (
-            f"refused requests since the last such line: {refused}; logged at "
-            f"most every {self._interval:.0f}s"
-        )
-
 
 # How often the clone wait re-checks the clone. A module constant rather than a
 # second config key: the operator-visible quantity is the total hold
@@ -1296,7 +1250,7 @@ async def _warn_of_an_unfetched_move(
     *,
     scope_id: str,
     fresh: str | None,
-    refusals: _RefusalLog,
+    refusals: RefusalLog,
 ) -> None:
     """Log that a scope is served its new branch as this server had it before the move.
 
@@ -1321,7 +1275,7 @@ async def _warn_of_an_unfetched_move(
         scope_id=scope_id,
         outcome=fresh or "not_waited",
         requests=requests,
-        interval=_REFUSAL_LOG_INTERVAL_SECONDS,
+        interval=REFUSAL_LOG_INTERVAL_SECONDS,
     )
 
 
@@ -2037,7 +1991,7 @@ def verify_branch_or_throw(scope_in: Scope) -> None:
         )
 
 
-def _refuse_a_refused_source(scope_id: str, scope: Scope, refusals: _RefusalLog) -> None:
+def _refuse_a_refused_source(scope_id: str, scope: Scope, refusals: RefusalLog) -> None:
     """Refuse to serve ``scope``'s policy when this server's settings refuse its source.
 
     Refuse to serve ``scope``'s policy, asked for as scope ``scope_id``,
@@ -2560,7 +2514,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
     """
     router = APIRouter()
     # This router's, so that each app (a worker's, a test's) counts its own.
-    refusals = _RefusalLog(_REFUSAL_LOG_INTERVAL_SECONDS)
+    refusals = RefusalLog()
     refusal_notes = RefusalNotes(pubsub_endpoint)
 
     def _token_allowed_scopes(claims: JWTClaims, *, level: str = "WARNING") -> list[Any] | None:
@@ -3515,6 +3469,18 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                     "(check the configured branch); not retryable"
                 ),
             ) from exc
+        except PolicyFileNotUtf8Error as exc:
+            # Ahead of the tuple below, as it is a ValueError: no retry helps,
+            # only a commit that fixes the file, or a PUT that leaves it out.
+            # The clients are told of either.
+            metrics.event(
+                "ScopePolicyUnavailable",
+                message=f"Scope {scope_id} policy 409 (policy file not UTF-8)",
+                tags={"scope_id": scope_id, "status": "409", "retryable": "false"},
+            )
+            raise file_not_utf8_refusal(
+                exc, refusals, ("file", scope_id), f"The policy of scope {scope_id}"
+            ) from exc
         except (
             InvalidGitRepositoryError,
             # A concurrent delete/recovery can rmtree the clone dir before
@@ -3644,6 +3610,14 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                     f"Policy clone for scope {scope_id} is temporarily unavailable, retry shortly"
                 ),
                 headers={"Retry-After": _RETRY_AFTER_CLONE_UNAVAILABLE},
+            ) from exc
+        except PolicyFileNotUtf8Error as exc:
+            # One key for every requested id, as above.
+            raise file_not_utf8_refusal(
+                exc,
+                refusals,
+                ("default-file",),
+                f"The default scope's policy, asked for as scope {scope_id},",
             ) from exc
         except (
             InvalidGitRepositoryError,

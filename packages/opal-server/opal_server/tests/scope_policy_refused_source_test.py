@@ -11,9 +11,10 @@ for an unknown scope id. POLICY_REPO_URL is not checked, as a sync does not chec
 reads the URL alone: no host name is resolved on the request path.
 
 Clients poll the route, so the ERROR is logged at most once per scope per
-_REFUSAL_LOG_INTERVAL_SECONDS on a worker, with the count of requests
+REFUSAL_LOG_INTERVAL_SECONDS on a worker, with the count of requests
 refused since the line before; so is the ERROR of a 409 for a branch the
-clone lacks. Every request still gets its answer and its metrics event.
+clone lacks, or for a policy file that is not UTF-8. Every request still
+gets its answer and its metrics event.
 """
 
 import socket
@@ -29,9 +30,11 @@ from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import CapturedRecords, capture_records
+from opal_server import policy_refusals
 from opal_server.config import opal_server_config
 from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.policy_refusals import REFUSAL_LOG_INTERVAL_SECONDS
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeRepository
@@ -255,9 +258,9 @@ def test_no_host_name_is_resolved_on_the_request_path(
 
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
-    """The clock the route counts _REFUSAL_LOG_INTERVAL_SECONDS on, which the test moves on."""
+    """The clock the route counts REFUSAL_LOG_INTERVAL_SECONDS on, which the test moves on."""
     clock = ManualClock()
-    monkeypatch.setattr(scopes_api, "time", TimeWith(clock))
+    monkeypatch.setattr(policy_refusals, "time", TimeWith(clock))
     return clock
 
 
@@ -286,7 +289,7 @@ def test_a_refused_source_is_logged_once_per_interval_with_the_count(
 
     with capture_records() as logs:
         first = [http.get("/scopes/s/policy").status_code for _ in range(3)]
-        clock.now += scopes_api._REFUSAL_LOG_INTERVAL_SECONDS
+        clock.now += REFUSAL_LOG_INTERVAL_SECONDS
         later = [http.get("/scopes/s/policy").status_code for _ in range(2)]
 
     assert first + later == [503] * 5
@@ -296,10 +299,7 @@ def test_a_refused_source_is_logged_once_per_interval_with_the_count(
     assert all(LOCAL_SOURCES in line for line in lines), lines
 
 
-def test_each_scope_s_refusals_are_logged_on_their_own(
-    origin: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(scopes_api, "_REFUSAL_LOG_INTERVAL_SECONDS", 600.0)
+def test_each_scope_s_refusals_are_logged_on_their_own(origin: Path) -> None:
     http = _client(
         _stored_with_clone("a", str(origin), origin),
         _stored_with_clone("b", f"file://{origin}", origin),
@@ -336,13 +336,54 @@ def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(
 
     with capture_records() as logs:
         first = [http.get("/scopes/s/policy").status_code for _ in range(3)]
-        clock.now += scopes_api._REFUSAL_LOG_INTERVAL_SECONDS
+        clock.now += REFUSAL_LOG_INTERVAL_SECONDS
         later = [http.get("/scopes/s/policy").status_code for _ in range(2)]
 
     assert first + later == [409] * 5
     assert len(events) == 5
     lines = [e for e in _errors(logs) if "non-retryable" in e]
     assert _refused_counts(lines) == [1, 3], lines
+
+
+@pytest.mark.parametrize(
+    ("stored", "asked", "event_count"),
+    [
+        pytest.param("s", ["s"] * 5, 5, id="its own scope"),
+        pytest.param("default", [f"unknown-{n}" for n in range(5)], 0, id="the default scope"),
+    ],
+)
+def test_a_file_that_is_not_utf8_is_a_409_logged_once_per_interval_with_the_count(
+    origin: Path,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    stored: str,
+    asked: list[str],
+    event_count: int,
+) -> None:
+    """Only the log names the file. The answer is no 503: the same commit gets it again.
+
+    Mutation: without its own arm, the error is a ValueError as any other, a 503 with a WARNING
+    for every request; keyed by the requested id, the default scope's refusals log a line each.
+    """
+    events = _events(monkeypatch)
+    (origin / "latin.rego").write_bytes(b"package latin\n# name-\xe9\n")
+    _git("add", ".", cwd=origin)
+    _git("commit", "-q", "-m", "latin", cwd=origin)
+    http = _client(_stored_with_clone(stored, "https://git.example.test/org/policy.git", origin))
+
+    with capture_records() as logs:
+        answers = [http.get(f"/scopes/{scope_id}/policy") for scope_id in asked[:3]]
+        clock.now += REFUSAL_LOG_INTERVAL_SECONDS
+        answers += [http.get(f"/scopes/{scope_id}/policy") for scope_id in asked[3:]]
+
+    assert [answer.status_code for answer in answers] == [409] * 5
+    assert not [answer.text for answer in answers if "latin.rego" in answer.text]
+    lines = _errors(logs)
+    assert _refused_counts(lines) == [1, 3], lines
+    assert all("'latin.rego'" in line and "(line 2)" in line for line in lines), lines
+    statuses = [tags["status"] for tags in events if tags is not None and "status" in tags]
+    assert statuses == ["409"] * event_count
 
 
 def test_the_default_scope_s_missing_branch_is_logged_once_per_interval_for_all_ids(
@@ -369,7 +410,7 @@ def test_the_default_scope_s_missing_branch_is_logged_once_per_interval_for_all_
 
     with capture_records() as logs:
         first = [http.get(f"/scopes/unknown-{n}/policy") for n in range(3)]
-        clock.now += scopes_api._REFUSAL_LOG_INTERVAL_SECONDS
+        clock.now += REFUSAL_LOG_INTERVAL_SECONDS
         later = [http.get(f"/scopes/other-{n}/policy") for n in range(2)]
 
     answers = [(r.status_code, r.headers.get("retry-after")) for r in first + later]

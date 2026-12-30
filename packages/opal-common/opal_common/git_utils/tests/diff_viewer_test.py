@@ -1,11 +1,11 @@
-import os
 from pathlib import Path
 
 import pytest
-from git import Actor, Diff, Repo
+from git import Diff, Repo
 from git.objects import Commit
-from opal_common.git_utils.commit_viewer import VersionedFile
+from opal_common.git_utils.commit_viewer import CommitViewer, VersionedFile
 from opal_common.git_utils.diff_viewer import DiffViewer
+from opal_common.git_utils.tests.conftest import Helpers
 
 
 def diff_paths(diffs: list[Diff]) -> list[Path]:
@@ -141,20 +141,20 @@ def test_diff_viewer_returns_the_files_of_each_change_type(
 def test_diff_viewer_reads_every_change_whatever_the_file_names(
     local_repo: Repo, name: bytes, shown: str
 ) -> None:
-    """A name takes neither its own change nor the others' out of the diff."""
+    """A name takes neither its own change nor the others' out of the diff.
+
+    A file has the path that it has in its commit's tree. The affected paths, which are sent to
+    the clients, are text.
+    """
     old = local_repo.head.commit
-    author = Actor("John doe", "john@doe.com")
-    # Through the index: not every file system can hold such a name.
-    blob = old.tree["other/data.json"].hexsha
-    local_repo.git.update_index("--add", "--cacheinfo", f"100644,{blob},{os.fsdecode(name)}")
-    local_repo.git.update_index("--force-remove", "mylist.txt")
-    local_repo.git.update_index("--add", "--cacheinfo", f"100644,{blob},rbac.rego")
-    new = Commit.create_from_tree(
-        local_repo, local_repo.git.write_tree(), "change", [old], author=author, committer=author
+    new = Helpers.commit_through_index(
+        local_repo, {name: b"notes", b"rbac.rego": b"package app\n"}, deleted=[b"mylist.txt"]
     )
 
     with DiffViewer(old, new) as viewer:
-        assert file_paths(list(viewer.added_files())) == [Path(shown)]
+        [added] = viewer.added_files()
+        assert added.path == Path(name.decode(errors="surrogateescape"))
+        assert added.path in {file.path for file in CommitViewer(new).files()}
         assert file_paths(list(viewer.modified_files())) == [Path("rbac.rego")]
         assert file_paths(list(viewer.deleted_files())) == [Path("mylist.txt")]
         assert viewer.affected_paths() == {Path(shown), Path("rbac.rego"), Path("mylist.txt")}

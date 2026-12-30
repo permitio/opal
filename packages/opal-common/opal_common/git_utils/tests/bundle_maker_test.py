@@ -7,7 +7,7 @@ import pytest
 from git import Actor, Repo
 from git.objects import Commit
 from opal_common.git_utils import bundle_maker
-from opal_common.git_utils.bundle_maker import BundleMaker
+from opal_common.git_utils.bundle_maker import BundleMaker, PolicyFileNotUtf8Error
 from opal_common.git_utils.commit_viewer import CommitViewer
 from opal_common.git_utils.tests.conftest import Helpers, WalkPerLookupViewer
 from opal_common.schemas.policy import PolicyBundle
@@ -446,6 +446,118 @@ def test_after_the_diff_of_a_rename_a_client_holds_what_the_full_bundle_has(
         maker.make_bundle(after), NOTHING
     )
     assert len(diff.manifest) == len(set(diff.manifest))
+
+
+@dataclass(frozen=True)
+class NotUtf8Case:
+    """A file that is not UTF-8, which a commit adds to ``local_repo``, and how a log shows it."""
+
+    name: bytes
+    contents: bytes
+    shown: str
+    reason: str
+
+
+NOT_UTF8_CASES = {
+    "a policy's contents": NotUtf8Case(
+        b"other/latin.rego",
+        b"package app.latin\n# name-\xe9\n",
+        "other/latin.rego",
+        "its contents are not UTF-8 (line 2)",
+    ),
+    "a data file's contents": NotUtf8Case(
+        b"latin/data.json",
+        b'{"name": "name-\xe9"}',
+        "latin/data.json",
+        "its contents are not UTF-8 (line 1)",
+    ),
+    "a policy's name": NotUtf8Case(
+        b"name-\xe9\n.rego",
+        b"package app.latin\n",
+        r"name-\xe9\n.rego",
+        "its path is not UTF-8",
+    ),
+    "a data file's folder": NotUtf8Case(
+        b"name-\xe9/data.json", b"{}", r"name-\xe9/data.json", "its path is not UTF-8"
+    ),
+}
+
+
+@pytest.mark.parametrize("is_diff", [False, True], ids=["full", "diff"])
+@pytest.mark.parametrize("case", NOT_UTF8_CASES.values(), ids=NOT_UTF8_CASES)
+def test_a_bundle_is_refused_for_a_file_that_is_not_utf8(
+    local_repo: Repo, case: NotUtf8Case, *, is_diff: bool
+) -> None:
+    """It names the commit and the file, in text that any log can take."""
+    before = local_repo.head.commit
+    after = Helpers.commit_through_index(local_repo, {case.name: case.contents})
+    maker = BundleMaker(local_repo, in_directories={Path()}, extensions=OPA_FILE_EXTENSIONS)
+
+    with pytest.raises(PolicyFileNotUtf8Error) as refused:
+        _ = maker.make_diff_bundle(before, after) if is_diff else maker.make_bundle(after)
+
+    assert str(refused.value) == f"'{case.shown}' in commit {after.hexsha}: {case.reason}"
+    assert refused.value.commit == after.hexsha
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(b"notes.txt", id="another extension"),
+        pytest.param(b"some.json", id="JSON that is no data.json"),
+        pytest.param(b"off/latin.rego", id="ignored"),
+        pytest.param(b"off/name-\xe9.rego", id="ignored, with such a name"),
+        pytest.param(b"elsewhere/latin.rego", id="outside the directories"),
+    ],
+)
+def test_a_file_that_is_in_no_bundle_may_have_any_encoding(local_repo: Repo, name: bytes) -> None:
+    before = local_repo.head.commit
+    after = Helpers.commit_through_index(
+        local_repo, {name: b"name-\xe9", b"other/new.rego": b"package app.new\n"}
+    )
+    maker = BundleMaker(
+        local_repo,
+        in_directories={Path("other"), Path("off")} if name.startswith(b"else") else {Path()},
+        extensions=OPA_FILE_EXTENSIONS,
+        bundle_ignore=["off/**"],
+    )
+
+    full, diff = maker.make_bundle(after), maker.make_diff_bundle(before, after)
+
+    assert "other/new.rego" in full.manifest
+    assert diff.manifest == ["other/new.rego"]
+
+
+@pytest.mark.parametrize(
+    ("bad", "fixed"),
+    [
+        pytest.param(b"name-\xe9.rego", b"name-e.rego", id="its name"),
+        pytest.param(b"name-\xe9.rego", None, id="its name, by its deletion"),
+        pytest.param(b"name-e.rego", b"name-e.rego", id="its contents"),
+    ],
+)
+def test_a_diff_is_made_again_once_the_file_is_fixed(
+    local_repo: Repo, bad: bytes, fixed: bytes | None
+) -> None:
+    """From the commit with the file too, which a client can have from an earlier release.
+
+    The diff does not name the file's old path: no bundle had it, and no JSON could.
+    """
+    good = local_repo.head.commit
+    broken = Helpers.commit_through_index(local_repo, {bad: b"package app.name\n# name-\xe9\n"})
+    repaired = Helpers.commit_through_index(
+        local_repo,
+        {} if fixed is None else {fixed: b"package app.name\n# name-e\n"},
+        deleted=[] if fixed == bad else [bad],
+    )
+    maker = BundleMaker(local_repo, in_directories={Path()}, extensions=OPA_FILE_EXTENSIONS)
+
+    for held in (good, broken):
+        diff = maker.make_diff_bundle(held, repaired)
+
+        assert diff.manifest == ([] if fixed is None else [fixed.decode()])
+        assert diff.deleted_files is None
+        assert PolicyBundle.model_validate_json(diff.model_dump_json()) == diff
 
 
 def test_bundle_maker_sorts_according_to_explicit_manifest(

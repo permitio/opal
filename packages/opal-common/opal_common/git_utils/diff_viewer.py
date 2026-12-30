@@ -47,25 +47,28 @@ def _changes_between(old: Commit, new: Commit) -> DiffIndex[Diff]:
         old_path = next(fields)
         added, deleted, renamed = kind == "A", kind == "D", kind == "R"
         new_path = next(fields) if renamed else old_path
-        changes.append(
-            Diff(
-                repo=old.repo,
-                a_rawpath=old_path,
-                b_rawpath=new_path,
-                a_blob_id=None if added else old_blob,
-                b_blob_id=None if deleted else new_blob,
-                a_mode=old_mode,
-                b_mode=new_mode,
-                new_file=added,
-                deleted_file=deleted,
-                copied_file=False,
-                raw_rename_from=old_path if renamed else None,
-                raw_rename_to=new_path if renamed else None,
-                diff="",
-                change_type=cast("Lit_change_type", kind),
-                score=int(score) if score else None,
-            )
+        diff = Diff(
+            repo=old.repo,
+            a_rawpath=old_path,
+            b_rawpath=new_path,
+            a_blob_id=None if added else old_blob,
+            b_blob_id=None if deleted else new_blob,
+            a_mode=old_mode,
+            b_mode=new_mode,
+            new_file=added,
+            deleted_file=deleted,
+            copied_file=False,
+            raw_rename_from=old_path if renamed else None,
+            raw_rename_to=new_path if renamed else None,
+            diff="",
+            change_type=cast("Lit_change_type", kind),
+            score=int(score) if score else None,
         )
+        for blob, path in ((diff.a_blob, old_path), (diff.b_blob, new_path)):
+            if blob is not None:
+                # As a commit's tree gives it. Diff put U+FFFD for each byte that is not UTF-8.
+                blob.path = path.decode(errors="surrogateescape")
+        changes.append(diff)
     return changes
 
 

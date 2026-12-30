@@ -552,6 +552,12 @@ opal_common.git_utils.bundle_maker:BundleMaker class ()
 opal_common.git_utils.bundle_maker:BundleMaker.__init__ function (repo, in_directories, extensions=..., root_manifest_path=..., bundle_ignore=...)
 opal_common.git_utils.bundle_maker:BundleMaker.make_bundle function (commit)
 opal_common.git_utils.bundle_maker:BundleMaker.make_diff_bundle function (old_commit, new_commit)
+opal_common.git_utils.bundle_maker:PolicyFileNotUtf8Error class (ValueError)
+opal_common.git_utils.bundle_maker:PolicyFileNotUtf8Error.__init__ function (commit, path, reason)
+opal_common.git_utils.bundle_maker:PolicyFileNotUtf8Error.__str__ function ()
+opal_common.git_utils.bundle_maker:PolicyFileNotUtf8Error.commit attribute
+opal_common.git_utils.bundle_maker:PolicyFileNotUtf8Error.path attribute
+opal_common.git_utils.bundle_maker:PolicyFileNotUtf8Error.reason attribute
 opal_common.git_utils.bundle_utils module
 opal_common.git_utils.bundle_utils:BundleUtils class ()
 opal_common.git_utils.bundle_utils:BundleUtils.MAX_INDEX attribute

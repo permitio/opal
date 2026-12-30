@@ -1,7 +1,7 @@
 import json
 from functools import partial
 from pathlib import Path
-from typing import cast
+from typing import cast, override
 
 from ddtrace.trace import tracer
 from git import Repo  # noqa: TC002  # inspect.signature evaluates annotations
@@ -17,6 +17,7 @@ from opal_common.git_utils.commit_viewer import (
 )
 from opal_common.git_utils.diff_viewer import DiffViewer
 from opal_common.logger import logger
+from opal_common.logging_utils.scrubbing import escape_control_characters
 from opal_common.paths import PathUtils
 from opal_common.schemas.policy import (
     DataModule,
@@ -32,6 +33,57 @@ def _is_opa_bundle_manifest(text: str) -> bool:
         return isinstance(json.loads(text), dict)
     except ValueError:
         return False
+
+
+class PolicyFileNotUtf8Error(ValueError):
+    """A file belongs in a bundle that cannot hold it: its name or its contents are not UTF-8.
+
+    There is no bundle without the file either: the policy may need its rules.
+
+    Attributes:
+        commit: The hash of the commit that has the file.
+        path: The file's path, for a log: each byte that is not UTF-8, and each control
+            character, is written as an escape.
+        reason: What is not UTF-8.
+    """
+
+    def __init__(self, commit: str, path: str, reason: str) -> None:
+        """Make the error of the file at ``path``, escaped already, in ``commit``."""
+        super().__init__(commit, path, reason)
+        self.commit = commit
+        self.path = path
+        self.reason = reason
+
+    @override
+    def __str__(self) -> str:
+        return f"'{self.path}' in commit {self.commit}: {self.reason}"
+
+
+def _has_utf8_path(file: VersionedFile) -> bool:
+    """Whether ``file``'s path is UTF-8: a byte that is not is a lone surrogate in it."""
+    try:
+        str(file.path).encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _not_utf8(file: VersionedFile, reason: str) -> PolicyFileNotUtf8Error:
+    path = str(file.path).encode(errors="surrogateescape").decode(errors="backslashreplace")
+    return PolicyFileNotUtf8Error(file.version, escape_control_characters(path), reason)
+
+
+def _require_utf8_path(file: VersionedFile) -> None:
+    if not _has_utf8_path(file):
+        raise _not_utf8(file, "its path is not UTF-8")
+
+
+def _read_utf8(file: VersionedFile) -> str:
+    try:
+        return file.read()
+    except UnicodeDecodeError as error:
+        line = error.object.count(b"\n", 0, error.start) + 1
+        raise _not_utf8(file, f"its contents are not UTF-8 (line {line})") from error
 
 
 class BundleMaker:
@@ -87,6 +139,7 @@ class BundleMaker:
         """
         return (
             self._has_extension(file)
+            and (is_data_module(file.path) or is_policy_module(file.path))
             and self._is_under_directories(file)
             and self._find_ignore_match(file.path) is None
         )
@@ -265,6 +318,9 @@ class BundleMaker:
         Returns:
             bundle (PolicyBundle): the bundle of policy modules found in the repo
                 (checked out on `commit`)
+
+        Raises:
+            PolicyFileNotUtf8Error: The path or the contents of one of them are not UTF-8.
         """
         data_modules = []
         policy_modules = []
@@ -275,14 +331,15 @@ class BundleMaker:
             logger.debug("Explicit manifest to be used: {}", explicit_manifest)
 
             for source_file in viewer.files(self._is_bundled):
+                _require_utf8_path(source_file)
                 with tracer.trace("bundle_maker.git_file_read", resource=str(source_file.path)):
-                    contents = source_file.read()
+                    contents = _read_utf8(source_file)
                 path = source_file.path
 
                 if is_data_module(path):
                     data_modules.append(DataModule(path=str(path.parent), data=contents))
                     manifest.append(str(path))
-                elif is_policy_module(path):
+                else:
                     policy_modules.append(
                         RegoModule(
                             path=str(path),
@@ -322,6 +379,10 @@ class BundleMaker:
         Returns:
             bundle (PolicyBundle): a diff bundle containing only the policy modules changed
                 between `old_commit` and `new_commit`.
+
+        Raises:
+            PolicyFileNotUtf8Error: The path or the contents of an added, renamed or modified
+                one are not UTF-8 in `new_commit`.
         """
         data_modules = []
         policy_modules = []
@@ -332,7 +393,8 @@ class BundleMaker:
 
         with DiffViewer(old_commit, new_commit) as viewer:
             for source_file in filter(self._is_bundled, viewer.added_or_modified_files()):
-                contents = source_file.read()
+                _require_utf8_path(source_file)
+                contents = _read_utf8(source_file)
                 path = source_file.path
 
                 if is_data_module(path):
@@ -343,7 +405,7 @@ class BundleMaker:
                         DataModule(path=str(path.parent), data=contents)
                     )
                     manifest.append(str(path))
-                elif is_policy_module(path):
+                else:
                     policy_modules.append(
                         RegoModule(
                             path=str(path),
@@ -354,12 +416,14 @@ class BundleMaker:
                     manifest.append(str(path))
 
             for source_file in filter(self._is_bundled, viewer.deleted_files()):
+                if not _has_utf8_path(source_file):
+                    continue  # no bundle had it, so no client has it
                 path = source_file.path
 
                 if is_data_module(path):
                     # in OPA, the data module path is the containing directory (see above)
                     deleted_data_modules.append(str(path.parent))
-                elif is_policy_module(path):
+                else:
                     deleted_policy_modules.append(str(path))
 
             if deleted_data_modules or deleted_policy_modules:
