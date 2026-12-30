@@ -40,9 +40,11 @@ def _tracked_keys() -> tuple[str, ...]:
     — and a key written either way is fully live at runtime yet invisible to
     this guard, which never requires its section in the .mdx. That is the same
     unguarded-by-omission failure, moved from the list level to the formatting
-    level. dir() cannot be fooled by formatting.
+    level. The entries cannot be fooled by formatting.
+
+    Only its settings: a constant beside them (a topic's name) is nothing an operator sets.
     """
-    return tuple(sorted(k for k in dir(opal_server_config) if k.startswith("SCOPES_")))
+    return tuple(sorted(k for k in opal_server_config.entries if k.startswith("SCOPES_")))
 
 
 _CONFIG_PY = _CONFIG_PY_PATH

@@ -34,6 +34,7 @@ from opal_server.git_fetcher import (
 from opal_server.pubsub import PubSub
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes import api as opal_server_api
+from opal_server.scopes.policy_copies import PolicyCopies
 from opal_server.scopes.purge import confined_clone_path
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
@@ -590,6 +591,7 @@ async def test_shutdown_drains_the_routers_scopes_service(
         *,
         token_cutoffs: TokenCutoffs | None,
         source_changes: SourceChanges,
+        policy_copies: PolicyCopies | None,
     ) -> APIRouter:
         captured["service"] = scopes_service
         return real_init(
@@ -599,6 +601,7 @@ async def test_shutdown_drains_the_routers_scopes_service(
             scopes_service,
             token_cutoffs=token_cutoffs,
             source_changes=source_changes,
+            policy_copies=policy_copies,
         )
 
     monkeypatch.setattr("opal_server.server.init_scope_router", _capture)

@@ -249,7 +249,8 @@ async def test_one_clone_s_builds_take_one_thread_and_leave_the_other(
     lock while their notifications are built, so they build one at a time, and
     another clone's scope builds meanwhile on the other thread.
 
-    Two scopes of one clone and a scope of another sync at once, each
+    Two scopes of one clone, whose files differ so that each has a
+    notification of its own, and a scope of another sync at once, each
     for the first time. Each clone's first build waits until the other
     clone's build has started, which only builds on two threads at once
     can do. Mutation: a pool of one thread, or builds on the event loop,
@@ -264,13 +265,17 @@ async def test_one_clone_s_builds_take_one_thread_and_leave_the_other(
         Scope(
             scope_id=scope_id,
             policy=GitPolicyScopeSource(
-                source_type="git", url=url, branch="master", auth=NoAuthData()
+                source_type="git",
+                url=url,
+                branch="master",
+                auth=NoAuthData(),
+                extensions=extensions,
             ),
         )
-        for scope_id, url in (
-            ("big1", big_url),
-            ("big2", big_url),
-            ("small", small_url),
+        for scope_id, url, extensions in (
+            ("big1", big_url, [".rego", ".json"]),
+            ("big2", big_url, [".rego"]),
+            ("small", small_url, [".rego", ".json"]),
         )
     ]
     base_dir = tmp_path / "opal"

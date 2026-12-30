@@ -41,10 +41,10 @@ ROOT_PROJECT = "opal-repository"
 # packages/*/pyproject.toml names it, and requires-python admits it and every later Python.
 PACKAGES_PYTHON = "3.14"
 
-# The required checks of the branch ruleset: (workflow, job name).
+# The required checks of the branch ruleset: (workflow, job name). CI needs the other jobs of
+# tests.yml (CI_NEEDS), so those are not required one by one.
 REQUIRED_CHECKS = {
     ("tests.yml", "CI"),
-    ("tests.yml", "pre-commit"),
     ("on_release.yml", "Release dry run"),
 }
 

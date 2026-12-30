@@ -2455,7 +2455,8 @@ class _ListFile:
             if self._size(self._file) >= MAX_BRANCH_LIST_BYTES:
                 raise _too_many_branches(0)
             self._file.seek(0)
-            return _listed_branches(io.BufferedReader(self._file))
+            with io.BufferedReader(self._file) as lines:
+                return _listed_branches(lines)
         finally:
             self.close()
 

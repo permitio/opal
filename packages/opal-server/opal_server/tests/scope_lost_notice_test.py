@@ -145,7 +145,8 @@ async def test_the_ref_moves_to_the_commit_that_was_told_not_to_the_head_by_then
         @override
         async def publish(self, topics: list[str], data: object = None) -> None:
             await super().publish(topics, data)
-            if not newer:
+            # Not at the message that tells the other servers of the commit, which goes first.
+            if self.notices and not newer:
                 newer.append(_commit_in_clone(clone))
 
     clients = MovingOn()

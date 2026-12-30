@@ -127,12 +127,16 @@ def keep_log_sinks(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def emitted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, str] | None]]:
-    """Each metrics.increment, as (metric, tags); gauges are dropped.
+    """Each metrics.increment by one, as (metric, tags); gauges are dropped.
 
     A module that checks gauges or events too has an ``emitted`` of its own.
     """
     calls: list[tuple[str, dict[str, str] | None]] = []
-    monkeypatch.setattr(metrics, "increment", lambda m, tags=None: calls.append((m, tags)))
+
+    def _increment(metric: str, tags: dict[str, str] | None = None, value: int = 1) -> None:
+        calls.extend([(metric, tags)] * value)
+
+    monkeypatch.setattr(metrics, "increment", _increment)
     monkeypatch.setattr(metrics, "gauge", _drop_gauge)
     return calls
 

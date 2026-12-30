@@ -124,6 +124,7 @@ def _task(
     """
     t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     t._pubsub_endpoint = cast(PubSubEndpoint, _FakeEndpoint() if endpoint is None else endpoint)
+    t._scopes = cast(ScopeRepository, object())  # handed on, and never asked anything
     t._service = cast(ScopesService, service)
     t._purger = cast(LeaderScopePurger, service if purger is None else purger)
     t._tasks = []
