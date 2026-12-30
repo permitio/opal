@@ -131,6 +131,7 @@ opal_server.config:OpalServerConfig.SCOPES_GIT_REPACK_PACK_LIMIT attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_REPACK_TIMEOUT attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_SSH_KNOWN_HOSTS attribute
 opal_server.config:OpalServerConfig.SCOPES_KEEP_LAST_POLICY attribute
+opal_server.config:OpalServerConfig.SCOPES_KEEP_LAST_POLICY_MAX_MB attribute
 opal_server.config:OpalServerConfig.SCOPES_MISSING_SCOPE attribute
 opal_server.config:OpalServerConfig.SCOPES_MISSING_SCOPE_DATA_NOT_FOUND attribute
 opal_server.config:OpalServerConfig.SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN attribute
@@ -584,6 +585,7 @@ opal_server.redis_utils:RedisDB class ()
 opal_server.redis_utils:RedisDB.__init__ function (redis_url)
 opal_server.redis_utils:RedisDB.close async function ()
 opal_server.redis_utils:RedisDB.delete async function (key)
+opal_server.redis_utils:RedisDB.expire async function (key, seconds)
 opal_server.redis_utils:RedisDB.get async function (key)
 opal_server.redis_utils:RedisDB.get_many async function (keys)
 opal_server.redis_utils:RedisDB.hash_field async function (key, field)
@@ -613,10 +615,11 @@ opal_server.scopes.api:warn_of_an_unused_ssh_key function (scope_in)
 opal_server.scopes.branches module
 opal_server.scopes.branches:TrackedBranches class ()
 opal_server.scopes.branches:TrackedBranches.__init__ function ()
+opal_server.scopes.branches:TrackedBranches.by_filters function (source_id, branch)
 opal_server.scopes.branches:TrackedBranches.count function ()
 opal_server.scopes.branches:TrackedBranches.forget function (scope_id)
 opal_server.scopes.branches:TrackedBranches.mark function ()
-opal_server.scopes.branches:TrackedBranches.note function (scope_id, source_id, branch, *, polled=...)
+opal_server.scopes.branches:TrackedBranches.note function (scope_id, source_id, branch, filters, *, polled=...)
 opal_server.scopes.branches:TrackedBranches.on function (source_id, asked=...)
 opal_server.scopes.branches:TrackedBranches.polled function ()
 opal_server.scopes.branches:TrackedBranches.rank function (scope_id)
@@ -715,6 +718,14 @@ opal_server.scopes.owed_fetches:WantedCommit class (typing.NamedTuple)
 opal_server.scopes.owed_fetches:WantedCommit.branch attribute required
 opal_server.scopes.owed_fetches:WantedCommit.commit attribute required
 opal_server.scopes.owed_fetches:WantedCommit.head attribute required
+opal_server.scopes.policy_copies module
+opal_server.scopes.policy_copies:PolicyCopies class ()
+opal_server.scopes.policy_copies:PolicyCopies.__init__ function (base_dir, scopes, branches)
+opal_server.scopes.policy_copies:PolicyCopies.on_list async function (seen)
+opal_server.scopes.policy_copies:PolicyCopies.read async function (fetcher)
+opal_server.scopes.policy_copies:PolicyCopies.run async function ()
+opal_server.scopes.policy_copies:branch_id function (source_id, branch)
+opal_server.scopes.policy_copies:copy_key function (source_id, branch, filters)
 opal_server.scopes.purge module
 opal_server.scopes.purge:LeaderScopePurger class ()
 opal_server.scopes.purge:LeaderScopePurger.__init__ function (base_dir, scopes, pubsub_endpoint, forget_scope=...)

@@ -60,7 +60,7 @@ class RedisDB:
         # once more, at once, on a new connection: after Redis restarts, or
         # closes idle connections, the pool hands out closed connections as
         # open ones, and the first command on each would fail. A Redis that
-        # is down fails the second try too. GET, SET, DEL, SCAN, HGET, HSET,
+        # is down fails the second try too. GET, SET, DEL, EXPIRE, SCAN, HGET, HSET,
         # HSCAN and a pipeline of GET or of HGET can each be sent twice, and so can
         # replace_many()'s pipeline: a key it stored before its connection was
         # lost is reported as stored, unless another write changed it in
@@ -261,6 +261,18 @@ class RedisDB:
             key: The key to delete.
         """
         await self._redis.delete(key)
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        """Have Redis delete ``key`` in ``seconds`` seconds, whatever end it had.
+
+        Args:
+            key: The key.
+            seconds: How long to keep it from now on.
+
+        Returns:
+            Whether Redis holds the key.
+        """
+        return bool(await self._redis.expire(key, seconds))
 
     async def close(self) -> None:
         """Close every connection the client's pool opened.

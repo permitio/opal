@@ -1,0 +1,312 @@
+"""Servers that share a Redis with copies of lost branches' policies, each with clones of its own.
+
+Git, the syncs and the copies are the real ones. Redis is a stand-in whose keys end with a clock
+that the test moves on; policy_copies_test runs its tests of the scripts on a real one too. The
+servers of a test run in one process, one after the other: what the fetcher keeps in memory is
+dropped as one hands over to the other.
+"""
+
+import asyncio
+import base64
+from collections.abc import Callable, Collection, Mapping
+from pathlib import Path
+from typing import Any, cast, override
+
+import pytest
+from opal_common.schemas.policy import PolicyBundle
+from opal_common.schemas.scopes import Scope
+from opal_server.config import opal_server_config
+from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.redis_utils import RedisDB
+from opal_server.scopes import policy_copies
+from opal_server.scopes.policy_copies import PolicyCopies
+from opal_server.scopes.record_encryption import ScopeRecordError
+from opal_server.scopes.remote_check import RemoteList
+from opal_server.scopes.scope_repository import ScopeRepository
+from opal_server.scopes.source_changes import filters_fingerprint
+from opal_server.tests.conftest import GitOrigin
+from opal_server.tests.scope_fakes import WritableScopeStore, git_scope
+from opal_server.tests.scope_leader import Leader, _running
+from opal_server.tests.scope_policy_clone_wait_test import until
+from opal_server.tests.scope_redis_fake import FakeRedis, _bytes
+from opal_server.tests.token_cutoff_fakes import ManualTime
+
+KEPT = policy_copies._KEPT_SECONDS
+
+type _Arg = bytes | str | int
+
+
+def sealing_key(key_id: str) -> str:
+    """A key as the settings take it, always the same one for an id."""
+    return f"{key_id}:{base64.b64encode(key_id.encode().ljust(32, b'.')).decode()}"
+
+
+class CopiesRedis(FakeRedis):
+    """A FakeRedis whose keys end, and which runs the scripts of the copies."""
+
+    def __init__(self, clock: ManualTime) -> None:
+        super().__init__()
+        self._clock = clock
+        #: When each key that has an end ends.
+        self.ends: dict[str, float] = {}
+        #: Every command that was sent: its name, or its script.
+        self.sent: list[str] = []
+        #: Whether a command that is sent now fails, as when no Redis answers.
+        self.fails: Callable[[str], bool] = lambda _command: False
+
+    def end_keys(self) -> None:
+        """Drop the keys whose end has come."""
+        for key in [key for key, end in self.ends.items() if end <= self._clock.now]:
+            del self.ends[key]
+            self.values.pop(key, None)
+            self.hashes.pop(key, None)
+
+    def _holds(self, key: str) -> bool:
+        # A hash without a field is none.
+        return key in self.values or bool(self.hashes.get(key))
+
+    def _begin(self, command: str) -> None:
+        self.sent.append(command)
+        if self.fails(command):
+            msg = "no Redis answers"
+            raise ConnectionError(msg)
+        self.end_keys()
+
+    @override
+    def _hash(self, key: str) -> dict[bytes, bytes]:
+        self._begin("hash")
+        return super()._hash(key)
+
+    @override
+    async def get(self, key: str) -> bytes | None:
+        await asyncio.sleep(0)
+        self._begin("get")
+        return await super().get(key)
+
+    @override
+    async def delete(self, key: str) -> None:
+        await asyncio.sleep(0)
+        self._begin("delete")
+        self.ends.pop(key, None)
+        self.hashes.pop(key, None)
+        await super().delete(key)
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        await asyncio.sleep(0)
+        self._begin("expire")
+        if not self._holds(key):
+            return False
+        self.ends[key] = self._clock.now + seconds
+        return True
+
+    async def ttl(self, key: str) -> int:
+        """The seconds until a key ends; -1 for one without an end, -2 for none."""
+        self.end_keys()
+        if key in self.ends:
+            return int(self.ends[key] - self._clock.now)
+        return -1 if self._holds(key) else -2
+
+    @override
+    async def eval(self, script: str, _keys: int, key: str, *args: _Arg) -> int:
+        await asyncio.sleep(0)
+        self._begin(script)
+        if script == policy_copies._INDEX_SCRIPT:
+            return self._change_index(key, *args)
+        if script == policy_copies._COPY_SCRIPT:
+            return self._change_copy(key, *args)
+        return await super().eval(script, _keys, key, *cast(tuple[bytes | str, ...], args))
+
+    def _change_index(self, key: str, *args: _Arg) -> int:
+        field, expected, value = (_bytes(cast(bytes | str, arg)) for arg in args[:3])
+        growth, limit, seconds = (int(arg) for arg in args[3:])
+        fields = self.hashes.setdefault(key, {})
+        held = fields.get(field, b"")
+        if held == value:
+            return 1
+        if held != expected:
+            return 0
+        total = int(fields.get(b"bytes", b"0"))
+        if growth > 0 and 0 <= limit < total + growth:
+            return -1
+        if value:
+            fields[field] = value
+        else:
+            del fields[field]
+        fields[b"bytes"] = str(total + growth).encode()
+        self.ends[key] = self._clock.now + seconds
+        return 1
+
+    def _change_copy(self, key: str, *args: _Arg) -> int:
+        expected, value = (_bytes(cast(bytes | str, arg)) for arg in args[:2])
+        held = self.values.get(key, b"")
+        if held == value:
+            return 1
+        if held != expected:
+            return 0
+        self._store(key, value)
+        self.ends[key] = self._clock.now + int(args[2])
+        return 1
+
+
+class CopiesStore(WritableScopeStore):
+    """The scopes every server serves. The copies are in its Redis."""
+
+    def __init__(self, db: RedisDB) -> None:
+        super().__init__()
+        self.db = db
+        #: The id of each scope whose record was read by itself.
+        self.read: list[str] = []
+        #: The scopes whose record does not open.
+        self.unreadable: set[str] = set()
+
+    @override
+    async def get(self, scope_id: str) -> Scope:
+        self.read.append(scope_id)
+        if scope_id in self.unreadable:
+            raise ScopeRecordError(scope_id, "k0", "is sealed with another key")
+        return await super().get(scope_id)
+
+
+class Server:
+    """An OPAL server with a disk of its own."""
+
+    def __init__(self, base_dir: Path, store: CopiesStore, source_id: str) -> None:
+        self.base_dir = base_dir
+        self.store = store
+        self._source_id = source_id
+        self.leader = Leader(base_dir, store=store)
+        self.restarts()
+
+    def restarts(self) -> None:
+        """Take the settings as they are now."""
+        self.copies = PolicyCopies(
+            self.base_dir, cast(ScopeRepository, self.store), self.leader.service.branches
+        )
+
+    async def syncs(self) -> None:
+        """Clone or fetch what the scopes name, as the repository is now."""
+        GitPolicyFetcher.reset_caches()
+        await self.leader.service.sync_scopes()
+        GitPolicyFetcher.reset_caches()
+
+    async def hears(
+        self,
+        *,
+        lost: Mapping[str, str] | None = None,
+        present: Mapping[str, str] | None = None,
+        missing: Collection[str] = (),
+    ) -> None:
+        """Hear a good list of the repository's branches, and do all that comes of it."""
+        await self.copies.on_list(
+            RemoteList(self._source_id, lost or {}, present or {}, frozenset(missing))
+        )
+        async with _running(self.copies.run()):
+            await until(self.is_done)
+
+    def is_done(self) -> bool:
+        """Whether all is done that came of the lists so far."""
+        return not self.copies._changed.is_set()
+
+    def fetcher(self, scope_id: str) -> GitPolicyFetcher:
+        """The fetcher a policy request of the scope is answered with."""
+        return GitPolicyFetcher(self.base_dir, scope_id, self.store.scopes[scope_id].policy)
+
+    async def reads(self, scope_id: str) -> PolicyBundle | None:
+        """The copy that a policy request of the scope would get."""
+        return await self.copies.read(self.fetcher(scope_id))
+
+
+class Fleet:
+    """Servers whose scopes are all on branches of one repository."""
+
+    def __init__(self, base_dir: Path, origin: GitOrigin, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._base_dir = base_dir
+        self._monkeypatch = monkeypatch
+        self.origin = origin
+        self.source_id = GitPolicyFetcher.repo_source_ids(origin.url)[0]
+        self.clock = ManualTime()
+        self.redis = CopiesRedis(self.clock)
+        self.store = CopiesStore(self.redis.db())
+        monkeypatch.setattr(policy_copies, "time", self.clock)
+        self.sets("SCOPES_KEEP_LAST_POLICY", "redis")
+        self.has_keys("k1")
+
+    def sets(self, setting: str, value: object) -> None:
+        """Have a setting for the servers that start from now on."""
+        self._monkeypatch.setattr(opal_server_config, setting, value)
+
+    def has_keys(self, key_id: str | None, *old: str) -> None:
+        """Have these keys for the servers that start from now on."""
+        self.sets("SCOPES_SECRETS_KEY", None if key_id is None else sealing_key(key_id))
+        self.sets("SCOPES_SECRETS_OLD_KEYS", [sealing_key(old_id) for old_id in old])
+
+    def puts(self, scope_id: str, branch: str, /, **source: Any) -> None:
+        """Store a scope on a branch, ``source`` being what else its source says."""
+        scope = git_scope(scope_id, self.origin.url, branch)
+        policy = scope.policy.model_copy(update=source)
+        self.store.scopes[scope_id] = scope.model_copy(update={"policy": policy})
+
+    def new_server(self, name: str) -> Server:
+        """A server that has no clone."""
+        return Server(self._base_dir / name, self.store, self.source_id)
+
+    async def server(self, name: str) -> Server:
+        """A server that has cloned what the scopes name."""
+        server = self.new_server(name)
+        await server.syncs()
+        return server
+
+    def head(self, branch: str) -> str:
+        """The commit a branch of the repository is at."""
+        return str(self.origin.repo.references[f"refs/heads/{branch}"].target)
+
+    def deletes(self, *branches: str) -> dict[str, str]:
+        """Delete branches of the repository: the commit each was at."""
+        heads = {branch: self.head(branch) for branch in branches}
+        for branch in branches:
+            self.origin.delete(branch)
+        return heads
+
+    def key(self, scope_id: str) -> str:
+        """The key of the copy that the scope is served from."""
+        source = self.store.scopes[scope_id].policy
+        source_id = GitPolicyFetcher.source_id(source)
+        return policy_copies.copy_key(source_id, source.branch, filters_fingerprint(source))
+
+    def copies(self) -> dict[str, bytes]:
+        """Every copy that Redis holds now, by its copy key."""
+        self.redis.end_keys()
+        return {
+            key.removeprefix(policy_copies._COPY_PREFIX): value
+            for key, value in self.redis.values.items()
+            if key.startswith(policy_copies._COPY_PREFIX)
+        }
+
+    def index(self) -> dict[str, policy_copies._Entry]:
+        """What the index says of each copy, as it is written."""
+        self.redis.end_keys()
+        fields = dict(self.redis.hashes.get(policy_copies._INDEX_KEY, {}))
+        fields.pop(b"bytes", None)
+        entries = {}
+        for key, raw in fields.items():
+            entry = policy_copies._Entry.parse(raw)
+            assert entry is not None, raw
+            entries[key.decode()] = entry
+        return entries
+
+    def total(self) -> int:
+        """The size of all copies that the index says."""
+        return int(self.redis.hashes.get(policy_copies._INDEX_KEY, {}).get(b"bytes", b"0"))
+
+    def entries(self) -> dict[str, policy_copies._Entry]:
+        """The index, which says of every copy how large it is and when it ends, and of no other."""
+        entries, copies = self.index(), self.copies()
+        assert {key: entry.size for key, entry in entries.items()} == {
+            key: len(value) for key, value in copies.items()
+        }
+        assert {key: entry.end for key, entry in entries.items()} == {
+            key: self.redis.ends[policy_copies._COPY_PREFIX + key] for key in copies
+        }
+        assert all(entry.commit is not None for entry in entries.values())
+        assert self.total() == sum(map(len, copies.values()))
+        return entries

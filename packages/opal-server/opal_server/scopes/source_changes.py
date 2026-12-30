@@ -21,6 +21,7 @@ The times are the fields of two Redis hashes, never part of a scope's record. Th
 sweep removes those that no stored scope needs, once they are a week old.
 """
 
+import functools
 import hashlib
 import json
 import time
@@ -77,11 +78,27 @@ def filters_fingerprint(source: GitPolicyScopeSource) -> str:
     Returns:
         A digest of its directories, extensions, manifest and bundle_ignore.
     """
+    return _filters_digest(
+        tuple(source.directories),
+        tuple(source.extensions),
+        tuple(source.bundle_ignore or ()),
+        source.manifest,
+    )
+
+
+# A sync pass asks for that of every stored scope, on the event loop, and most have the same few.
+@functools.lru_cache(maxsize=1024)
+def _filters_digest(
+    directories: tuple[str, ...],
+    extensions: tuple[str, ...],
+    bundle_ignore: tuple[str, ...],
+    manifest: str,
+) -> str:
     filters = [
-        sorted({str(Path(directory)) for directory in source.directories}),
-        sorted(set(source.extensions)),
-        sorted(set(source.bundle_ignore or ())),
-        str(Path(source.manifest)),
+        sorted({str(Path(directory)) for directory in directories}),
+        sorted(set(extensions)),
+        sorted(set(bundle_ignore)),
+        str(Path(manifest)),
     ]
     return hashlib.sha256(json.dumps(filters).encode()).hexdigest()
 

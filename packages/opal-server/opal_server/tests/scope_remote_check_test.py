@@ -371,7 +371,7 @@ async def test_a_branch_that_nobody_has_is_the_error_that_a_fetch_logs(
     """Once for the branch, whichever finds it first."""
     leader = await _leader(tmp_path, git_scope("s0", git_origin.url, "master"))
     await leader.store.put(git_scope("s1", git_origin.url, "typo"))
-    leader.service.branches.note("s1", _source_id(leader), "typo")
+    leader.service.branches.note("s1", _source_id(leader), "typo", "filters")
     with capture_records() as logs:
         async with leader.checking() as check:
             seen = await check.check_now(_source_id(leader))
@@ -416,7 +416,7 @@ async def test_a_branch_is_named_as_long_as_one_of_its_scopes_is_on_it(tmp_path:
     leader = Leader(tmp_path / "base", [git_scope("s1", url, "main"), git_scope("s2", url, "dev")])
     source_id, index = _source_id(leader, "s2"), leader.service.branches
     for scope_id in ("s0", "s1", "s2"):
-        index.note(scope_id, source_id, "dev")
+        index.note(scope_id, source_id, "dev", "filters")
 
     assert set(await leader.service.still_named(source_id, ["dev", "unknown"])) == {"dev"}
 
@@ -434,7 +434,7 @@ async def test_a_store_that_does_not_answer_holds_no_check_for_long(
     clock = LoopClock()
     leader = Leader(tmp_path / "base", [git_scope("s0", "https://git.example.com/policy.git")])
     source_id = _source_id(leader)
-    leader.service.branches.note("s0", source_id, "main")
+    leader.service.branches.note("s0", source_id, "main", "filters")
 
     async def _never(*_: object) -> None:
         await asyncio.Event().wait()

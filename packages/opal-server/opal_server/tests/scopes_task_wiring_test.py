@@ -10,7 +10,7 @@ import asyncio
 import datetime as dt
 import threading
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, cast, override
 
@@ -25,8 +25,10 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
 from opal_server.scopes import task as task_module
+from opal_server.scopes.branches import TrackedBranches
 from opal_server.scopes.orphans import OrphanCloneSweeper
 from opal_server.scopes.purge import LeaderScopePurger, subscribe_worker_purge_handler
+from opal_server.scopes.remote_check import OnList, RemoteList
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
@@ -44,6 +46,7 @@ class _Recorder(NothingOwed):
     def __init__(self, events: list[str], *, fail_sync: bool = False) -> None:
         self._events = events
         self._fail_sync = fail_sync
+        self.branches = TrackedBranches()
         self.pass_flags: list[tuple[object, object]] = []
 
     async def sync_scopes(self, *_args: object, **kwargs: object) -> None:
@@ -516,8 +519,9 @@ class _IdleCheck:
 
     made: ClassVar[list[_IdleCheck]] = []
 
-    def __init__(self, stored: object) -> None:
+    def __init__(self, stored: object, readers: Sequence[OnList]) -> None:
         self.stored = stored
+        self.readers = list(readers)
         self.runs = 0
         self.made.append(self)
 
@@ -545,7 +549,7 @@ async def test_the_remote_check_runs_on_the_leader_when_on(
         await asyncio.sleep(0)
         if interval:
             [check] = _IdleCheck.made
-            assert (check.stored, check.runs) == (service, 1)
+            assert (check.stored, check.readers, check.runs) == (service, [], 1)
             assert service.remote_check is check
         else:
             assert _IdleCheck.made == []
@@ -581,6 +585,58 @@ async def test_the_leader_s_heartbeat_says_what_its_service_knows_of_the_require
         health.leader_heartbeat.beat(1)
         written = (tmp_path / health.HEARTBEAT_FILE_NAME).read_text()
         assert ('"policy_updates": "degraded"' in written) == bool(required)
+    finally:
+        for task in t._tasks:
+            task.cancel()
+        await asyncio.gather(*t._tasks, return_exceptions=True)
+
+
+class _IdleCopies:
+    """The copies of lost branches' policies, which are asked for nothing here."""
+
+    made: ClassVar[list[_IdleCopies]] = []
+
+    def __init__(self, base_dir: Path, scopes: object, branches: object) -> None:
+        self.made_with = (base_dir, scopes, branches)
+        self.runs = 0
+        self.made.append(self)
+
+    async def on_list(self, seen: RemoteList) -> None:
+        raise AssertionError(seen)
+
+    async def run(self) -> None:
+        self.runs += 1
+        await asyncio.Event().wait()
+
+
+@pytest.mark.usefixtures("_noop_base_start")
+@pytest.mark.parametrize(("value", "interval"), [("redis", 300.0), ("redis", 0.0), ("disk", 300.0)])
+@pytest.mark.asyncio
+async def test_the_copies_of_lost_branches_are_told_what_the_remote_check_finds(
+    value: str, interval: float, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Nothing else tells them of a lost branch. They look at the scopes the leader's syncs note."""
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_REMOTE_CHECK_INTERVAL", interval)
+    monkeypatch.setattr(opal_server_config, "SCOPES_KEEP_LAST_POLICY", value)
+    for name, idle in (("RemoteCheckTask", _IdleCheck), ("PolicyCopies", _IdleCopies)):
+        monkeypatch.setattr(task_module, name, idle)
+        monkeypatch.setattr(idle, "made", [])
+    service, scopes = _Recorder([]), cast(ScopeRepository, object())
+    t = _task(service)
+    t._scopes = scopes
+
+    await t.start()
+    try:
+        await asyncio.sleep(0)
+        if value == "redis" and interval:
+            [copies], [check] = _IdleCopies.made, _IdleCheck.made
+            assert copies.made_with == (tmp_path, scopes, service.branches)
+            assert copies.runs == 1
+            assert check.readers == [copies.on_list]
+        else:
+            assert _IdleCopies.made == []
     finally:
         for task in t._tasks:
             task.cancel()

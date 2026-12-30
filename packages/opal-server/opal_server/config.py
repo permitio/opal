@@ -2138,6 +2138,18 @@ class OpalServerConfig(Confi):
         "at startup, in scopes mode or not, with an error that names the setting, the "
         "value and the three choices.",
     )
+    SCOPES_KEEP_LAST_POLICY_MAX_MB = confi.int(
+        "SCOPES_KEEP_LAST_POLICY_MAX_MB",
+        200,
+        description="With SCOPES_KEEP_LAST_POLICY at redis: the most that the copies of "
+        "lost branches' policies may take in Redis, all servers together, in MB "
+        "(1,048,576 bytes). The policies that most scopes have are copied first. When "
+        "there is no room for a copy, it is not stored, and a WARNING says so. The "
+        "copies that are there stay, and the scopes' records are never touched for "
+        "room. A copy takes about a third more than its policy's files do gzipped. The "
+        "gauge opal_server.scopes.policy_copies_bytes says how much all of them take. 0 "
+        "or less: no copy is stored.",
+    )
 
     REDIS_URL = confi.str(
         "REDIS_URL",

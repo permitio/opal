@@ -18,7 +18,7 @@ from opal_common.schemas.scopes import Scope
 from opal_common.tests.loop_clock import loop_turns
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
-from opal_server.scopes.remote_check import RemoteCheckTask
+from opal_server.scopes.remote_check import OnList, RemoteCheckTask
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
@@ -157,9 +157,9 @@ class Leader:
             yield
 
     @contextlib.asynccontextmanager
-    async def checking(self) -> AsyncGenerator[RemoteCheckTask]:
+    async def checking(self, *readers: OnList) -> AsyncGenerator[RemoteCheckTask]:
         """The leader's check of the repositories runs within the block, and what it leads to."""
-        check = RemoteCheckTask(self.service)
+        check = RemoteCheckTask(self.service, readers)
         self.service.remote_check = check
         try:
             async with self.trying_again(), _running(check.run()):

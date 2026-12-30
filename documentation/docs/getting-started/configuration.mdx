@@ -696,6 +696,12 @@ Default: `off`
 
 In scopes mode, what a server that restarts serves while its git hosts cannot be reached. off: a restart fetches every scope clone before the workers start, and waits up to the timeout for each one whose host does not answer. disk: a server that restarts with at least one usable clone of a stored scope in BASE_DIR does not fetch before its workers start. It serves what the clones hold, which can be older than the repository, and logs how long ago the oldest was fetched. Only what is missing or damaged is cloned first: every such clone, or, with SCOPES_READY_REQUIRED_REPOS set, only those of the repositories it lists. The scopes leader then fetches and clones the rest in its first sync pass and tells the clients what changed, and tries again until it works what a host that does not answer kept it from. A scope that this disk has no record of telling a commit is told none until its branch was fetched after the start. Such a start deletes no clone for SCOPES_GIT_RECLONE_HUNG_ON_START, and logs a WARNING when that is on. This needs a BASE_DIR that outlives the restart. A server with no usable clone (a new one, or one replaced with an empty disk) clones everything before its workers start, as with off, so it has no policy to serve while the git host is down. The workers of opal-server run, which has no pre-fork scope preload, never wait for a fetch or clone, whatever this says. redis: disk, and a copy of each policy in Redis. This release does not have it yet, so a server in scopes mode does not start with it. Each is taken in any case, and an empty value gives the default. Any other value stops the server at startup, in scopes mode or not, with an error that names the setting, the value and the three choices.
 
+#### OPAL_SCOPES_KEEP_LAST_POLICY_MAX_MB
+
+Default: `200`
+
+With SCOPES_KEEP_LAST_POLICY at redis: the most that the copies of lost branches' policies may take in Redis, all servers together, in MB (1,048,576 bytes). The policies that most scopes have are copied first. When there is no room for a copy, it is not stored, and a WARNING says so. The copies that are there stay, and the scopes' records are never touched for room. A copy takes about a third more than its policy's files do gzipped. The gauge opal_server.scopes.policy_copies_bytes says how much all of them take. 0 or less: no copy is stored.
+
 #### OPAL_SCOPES_GIT_FETCH_TIMEOUT
 
 Default: `120.0`

@@ -1199,7 +1199,13 @@ class ScopesService:
         """Have the index say what a scope's record, just read, says; the source id it is on."""
         source = scope.policy
         source_id = GitPolicyFetcher.source_id(source)
-        self.branches.note(scope.scope_id, source_id, source.branch, polled=source.poll_updates)
+        self.branches.note(
+            scope.scope_id,
+            source_id,
+            source.branch,
+            filters_fingerprint(source),
+            polled=source.poll_updates,
+        )
         return source_id
 
     def source_ids(self) -> Collection[str]:
@@ -2020,7 +2026,13 @@ class ScopesService:
         scopes_with_ids = [(scope, GitPolicyFetcher.source_id(scope.policy)) for scope in scopes]
         self.branches.replace(
             (
-                (scope.scope_id, src_id, scope.policy.branch, scope.policy.poll_updates)
+                (
+                    scope.scope_id,
+                    src_id,
+                    scope.policy.branch,
+                    filters_fingerprint(scope.policy),
+                    scope.policy.poll_updates,
+                )
                 for scope, src_id in scopes_with_ids
             ),
             since=since,

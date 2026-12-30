@@ -38,11 +38,14 @@ from opal_server.policy.watcher.task import BasePolicyWatcherTask
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.last_policy import (
     ClonesOnDisk,
+    KeepLastPolicy,
+    keep_last_policy,
     look_at_clones,
     note_start_from_disk,
     starts_from_disk,
 )
 from opal_server.scopes.orphans import OrphanCloneSweeper, orphan_sweep_interval
+from opal_server.scopes.policy_copies import PolicyCopies
 from opal_server.scopes.purge import LeaderScopePurger
 from opal_server.scopes.readiness import required_clones, required_source_ids
 from opal_server.scopes.refused import note_for_this_server
@@ -64,6 +67,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable
 
     from fastapi_websocket_pubsub import Topic
+    from opal_server.scopes.remote_check import OnList
 
 # Upper bound on the shutdown drain of in-flight leader purges. Each takes its
 # source's lock_source, reads the store and publishes the confirmation; none
@@ -246,7 +250,8 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
     """The scopes leader's policy watcher: syncs every stored scope's policy source.
 
     Runs the sync passes, the single-scope refreshes, the purge authorization,
-    the orphan sweep and the remote check, on the leader alone.
+    the orphan sweep, the remote check and the copies of lost branches' policies,
+    on the leader alone.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -341,12 +346,25 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         if orphan_sweep_interval():
             self._tasks.append(asyncio.create_task(self._orphans.run()))
         if remote_check_interval():
-            # It finds the clones once the pass above has read the scopes.
-            check = RemoteCheckTask(self._service)
-            self._service.remote_check = check
-            self._tasks.append(asyncio.create_task(check.run()))
+            self._start_remote_check()
         if opal_server_config.SCOPES_READY_REQUIRED_REPOS:
             health.leader_heartbeat.follow_updates(self._service.required_failing)
+
+    def _start_remote_check(self) -> None:
+        """Start the remote check, and the copies of lost branches' policies if they are on.
+
+        The check finds the clones once the first pass has read the scopes.
+        """
+        readers: list[OnList] = []
+        if keep_last_policy() is KeepLastPolicy.redis:
+            copies = PolicyCopies(
+                Path(opal_server_config.BASE_DIR), self._scopes, self._service.branches
+            )
+            readers.append(copies.on_list)
+            self._tasks.append(asyncio.create_task(copies.run()))
+        check = RemoteCheckTask(self._service, readers)
+        self._service.remote_check = check
+        self._tasks.append(asyncio.create_task(check.run()))
 
     @override
     async def stop(self) -> None:

@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 class _Entry:
     source_id: str
     branch: str
+    # The filters_fingerprint of its source: what else its bundle is made with.
+    filters: str
     # Grows with each note of any scope: see TrackedBranches.mark.
     number: int
     # The scope's source has poll_updates.
@@ -36,15 +38,25 @@ class TrackedBranches:
         self._on: dict[str, dict[str, dict[str, None]]] = {}
         self._numbers = itertools.count(1)
 
-    def note(self, scope_id: str, source_id: str, branch: str, *, polled: bool = False) -> None:
-        """Note what a scope's record, just read, says it is on, and whether it is polled."""
+    def note(
+        self, scope_id: str, source_id: str, branch: str, filters: str, *, polled: bool = False
+    ) -> None:
+        """Note what a scope's record, just read, says it is on.
+
+        Args:
+            scope_id: The scope.
+            source_id: The clone its source is fetched into.
+            branch: The branch its source names.
+            filters: The filters_fingerprint of its source.
+            polled: Whether its source has ``poll_updates``.
+        """
         entry = self._scopes.get(scope_id)
         if entry is not None and (entry.source_id, entry.branch) == (source_id, branch):
-            entry.number = next(self._numbers)
+            entry.filters, entry.number = filters, next(self._numbers)
             entry.polled = polled
             return
         self.forget(scope_id)
-        self._scopes[scope_id] = _Entry(source_id, branch, next(self._numbers), polled)
+        self._scopes[scope_id] = _Entry(source_id, branch, filters, next(self._numbers), polled)
         self._on.setdefault(source_id, {}).setdefault(branch, {})[scope_id] = None
 
     def forget(self, scope_id: str) -> None:
@@ -65,7 +77,7 @@ class TrackedBranches:
 
     def replace(
         self,
-        stored: Iterable[tuple[str, str, str, bool]],
+        stored: Iterable[tuple[str, str, str, str, bool]],
         *,
         since: int,
         asked: Collection[str] | None = None,
@@ -73,19 +85,19 @@ class TrackedBranches:
         """Take over a read of the store.
 
         Args:
-            stored: The scope id, source id and branch of every scope the read found, and whether
-                it is polled.
+            stored: The scope id, source id, branch and filters of every scope the read found,
+                and whether it is polled.
             since: The ``mark`` taken before the read. A scope that was noted after it was
                 stored or moved while the read ran, and what it was noted with stands.
             asked: The scope ids the read asked for, or None when it was one of every scope. No
                 other scope is forgotten for not being found.
         """
         listed = set()
-        for scope_id, source_id, branch, polled in stored:
+        for scope_id, source_id, branch, filters, polled in stored:
             listed.add(scope_id)
             entry = self._scopes.get(scope_id)
             if entry is None or entry.number < since:
-                self.note(scope_id, source_id, branch, polled=polled)
+                self.note(scope_id, source_id, branch, filters, polled=polled)
         for scope_id in tuple(self._scopes if asked is None else asked):
             entry = self._scopes.get(scope_id)
             if entry is not None and entry.number < since and scope_id not in listed:
@@ -130,3 +142,10 @@ class TrackedBranches:
             return dict(branches)
         starts = tuple(asked)
         return {branch: ids for branch, ids in branches.items() if branch.startswith(starts)}
+
+    def by_filters(self, source_id: str, branch: str) -> dict[str, list[str]]:
+        """The ids of the scopes on a branch, by their filters: those of one get the same bundle."""
+        found: dict[str, list[str]] = {}
+        for scope_id in self._on.get(source_id, {}).get(branch, ()):
+            found.setdefault(self._scopes[scope_id].filters, []).append(scope_id)
+        return found
