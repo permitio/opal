@@ -38,11 +38,15 @@ class _CountingStore(WritableScopeStore):
     def __init__(self, scopes: Iterable[Scope]) -> None:
         super().__init__(scopes)
         self.reads: list[list[str] | None] = []
+        # Called once a read of every scope has its records, before the reader gets them.
+        self.has_read: Callable[[], None] = lambda: None
 
     @override
     async def all(self) -> list[Scope]:
         self.reads.append(EVERY_SCOPE)
-        return list(self.scopes.values())
+        found = list(self.scopes.values())
+        self.has_read()
+        return found
 
     @override
     async def all_of(self, scope_ids: Sequence[str]) -> list[Scope]:
@@ -212,6 +216,31 @@ async def test_a_deleted_scope_leaves_the_polled_ones_without_an_error(
     assert reads == [["gone", "p1"], ["p1"]]
     assert leader.clients.notices == [("p1", pushed)]
     assert [r["message"] for r in logs.emitted if r["level"].name in ("ERROR", "CRITICAL")] == []
+
+
+@pytest.mark.asyncio
+async def test_a_scope_deleted_while_a_pass_reads_every_scope_does_not_come_back(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
+    """The message of the DELETE comes once the read has its record, before the pass notes it.
+
+    Mutation: a pass that only skips a scope it no longer finds stored counts it, and has its
+    branch fetched, until every scope is read again.
+    """
+    store = _CountingStore(
+        [git_scope("gone", git_origin.url, "dev"), git_scope("s1", git_origin.url, "master")]
+    )
+    leader = Leader(tmp_path / "base", store=store)
+
+    def _delete() -> None:
+        del store.scopes["gone"]
+        leader.service.forget_scope("gone")
+
+    store.has_read = _delete
+    await leader.runs_pass()
+
+    assert leader.service.branches.count() == 1
+    assert set(leader.service.branches_of(leader.clone_of("s1").name)) == {"master"}
 
 
 @pytest.mark.asyncio

@@ -2543,6 +2543,8 @@ class ScopesService:
                 )
             except ScopeNotFoundError:
                 logger.info("scope {} was deleted while sync was queued, skipping", scope.scope_id)
+                # Again: the pass noted it from a record it had read before the delete.
+                self.forget_scope(scope.scope_id)
             except Exception as e:  # noqa: BLE001  # one scope's failure is logged, traceback at DEBUG
                 # sync_scope already logs its own git failures without a
                 # traceback (see there); this catches anything that escaped
