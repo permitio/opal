@@ -32,7 +32,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from opal_common.monitoring import metrics
-from opal_server import git_cli, git_fetcher
+from opal_server import git_cli, git_fetcher, source_trouble
 from opal_server.config import opal_server_config
 from opal_server.policy.bundles import api as bundles_api
 from opal_server.scopes import api as scopes_api
@@ -192,6 +192,7 @@ def no_source_failure_logged_yet(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(git_fetcher.GitPolicyFetcher, "fetch_failures", {})
     monkeypatch.setattr(git_fetcher.GitPolicyFetcher, "failures_logged", {})
     monkeypatch.setattr(git_fetcher.GitPolicyFetcher, "missing_branches", {})
+    monkeypatch.setattr(source_trouble, "troubles", {})
 
 
 @pytest.fixture(autouse=True)

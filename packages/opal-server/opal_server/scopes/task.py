@@ -302,6 +302,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             asyncio.create_task(self._passes.request(only_poll_updates=False, honor_backoff=True))
         )
         self._tasks.append(asyncio.create_task(self._service.tell_owed_scopes()))
+        self._tasks.append(asyncio.create_task(self._service.fetch_owed_clones()))
 
         if opal_server_config.POLICY_REFRESH_INTERVAL > 0:
             self._tasks.append(asyncio.create_task(self._periodic_polling()))
@@ -421,24 +422,15 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
 
         Args:
             topic: The topic the request came on.
-            data: A dict with the scope's ``scope_id`` and the sync's options;
-                anything else asks for a pass of every scope.
+            data: A dict with the scope's ``scope_id`` and the sync's options,
+                or another server's announcement of a commit (``announced``,
+                see ScopesService.catch_up); anything else asks for a pass of
+                every scope.
         """
         if data is not None and isinstance(data, dict):
             # Refresh single scope
             try:
-                source_id = await self._service.sync_scope(
-                    scope_id=data["scope_id"],
-                    force_fetch=data.get("force_fetch", False),
-                    hinted_hash=data.get("hinted_hash"),
-                    req_time=dt.datetime.now(),  # noqa: DTZ005  # local, as the "Sync scope" DEBUG line prints it
-                    # PUT /scopes sets it when the scope's source changed.
-                    notify_all=bool(data.get("repointed", False)),
-                    # A sync a bundle request asked for (its branch was missing).
-                    honor_backoff=bool(data.get("honor_backoff", False)),
-                    # The sync a policy request waits for: its wait.
-                    fresh_within=data.get("fresh_within"),
-                )
+                source_id = await self._sync_for(data)
             except KeyError as e:
                 # Keys only: clients may publish on this topic too, and their
                 # values are not ours to log.
@@ -483,6 +475,33 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             # makes the endpoint useless in the only situation it is used.
             # Made while a pass runs, it waits for the next one.
             await self._passes.request(only_poll_updates=False, honor_backoff=False)
+
+    async def _sync_for(self, data: dict[str, Any]) -> str | None:
+        """Do the sync a message asks for; the source id of the clone, None without a sync.
+
+        Raises:
+            KeyError: the message lacks what it must have.
+            ScopeNotFoundError: the scope it names is not stored.
+        """
+        if data.get("announced"):
+            return await self._service.catch_up(
+                source_id=data["source_id"],
+                branch=data["branch"],
+                commit=data["hinted_hash"],
+                scope_id=data["scope_id"],
+            )
+        return await self._service.sync_scope(
+            scope_id=data["scope_id"],
+            force_fetch=data.get("force_fetch", False),
+            hinted_hash=data.get("hinted_hash"),
+            req_time=dt.datetime.now(),  # noqa: DTZ005  # local, as the "Sync scope" DEBUG line prints it
+            # PUT /scopes sets it when the scope's source changed.
+            notify_all=bool(data.get("repointed", False)),
+            # A sync a bundle request asked for (its branch was missing).
+            honor_backoff=bool(data.get("honor_backoff", False)),
+            # The sync a policy request waits for: its wait.
+            fresh_within=data.get("fresh_within"),
+        )
 
     @staticmethod
     def preload_scopes() -> None:

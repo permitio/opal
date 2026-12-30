@@ -6,11 +6,12 @@ of some scopes.
 
 import asyncio
 import contextlib
-from collections.abc import AsyncGenerator, Callable, Iterable
+from collections.abc import AsyncGenerator, Callable, Coroutine, Iterable
 from pathlib import Path
 from typing import Any, cast
 
 import pygit2
+import pytest
 from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.schemas.policy import PolicyUpdateMessage
 from opal_common.schemas.scopes import Scope
@@ -20,6 +21,7 @@ from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
 from opal_server.tests.scope_fakes import WritableScopeStore
+from opal_server.tests.scope_policy_clone_wait_test import until
 
 
 class Clients:
@@ -55,6 +57,43 @@ class Clients:
         return [commit for told, commit in self.notices if told == scope_id]
 
 
+class GitHost:
+    """The host every clone is fetched from: what it was asked, and how it answers a fetch."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The branches each fetch asked for; None for every branch.
+        self.asked: list[frozenset[str] | None] = []
+        # Raised by each fetch, in place of asking the remote.
+        self.fails: Exception | None = None
+        # It answers from a copy that lacks what was pushed last: a fetch works, and brings nothing.
+        self.is_behind = False
+        fetch = GitPolicyFetcher._fetch
+
+        async def _fetch(
+            fetcher: GitPolicyFetcher,
+            repo: pygit2.Repository,
+            branches: frozenset[str] | None = None,
+        ) -> None:
+            self.asked.append(branches)
+            if self.fails is not None:
+                raise self.fails
+            if not self.is_behind:
+                await fetch(fetcher, repo, branches)
+
+        monkeypatch.setattr(GitPolicyFetcher, "_fetch", _fetch)
+
+
+@contextlib.asynccontextmanager
+async def _running(work: Coroutine[Any, Any, None]) -> AsyncGenerator[None]:
+    task = asyncio.create_task(work)
+    try:
+        yield
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
 class Leader:
     """One server's leader: its scope store, its service, and its watcher without the listeners."""
 
@@ -85,16 +124,30 @@ class Leader:
             {"scope_id": scope_id, "force_fetch": True, **options},
         )
 
+    async def hears(self, message: dict[str, Any]) -> None:
+        """A message another server published on the topic that asks leaders for a sync."""
+        await self.task.trigger(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, message)
+
     @contextlib.asynccontextmanager
     async def telling_owed_scopes(self) -> AsyncGenerator[None]:
         """The leader's task that tries the owed scopes again runs within the block."""
-        telling = asyncio.create_task(self.service.tell_owed_scopes())
-        try:
+        async with _running(self.service.tell_owed_scopes()):
             yield
-        finally:
-            telling.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await telling
+
+    @contextlib.asynccontextmanager
+    async def trying_again(self) -> AsyncGenerator[None]:
+        """Both of the leader's tasks for what is owed run within the block."""
+        async with (
+            _running(self.service.tell_owed_scopes()),
+            _running(self.service.fetch_owed_clones()),
+        ):
+            yield
+
+    async def between_tries(self) -> None:
+        """Wait until no try of an owed fetch runs: what comes next is a matter of time."""
+        await until(
+            lambda: not any(clone.running for clone in self.service.fetches._clones.values())
+        )
 
     def told_ref(self, scope_id: str) -> str | None:
         """The commit the scope's own branch in its clone is at: the one its clients were told."""

@@ -1,4 +1,5 @@
 import asyncio
+import datetime as dt
 import itertools
 import math
 import os
@@ -24,6 +25,7 @@ from opal_common.topics.utils import policy_topics
 from opal_server.backbone import FreezingPubSubEndpoint, PublishFrozenError
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
+    BranchState,
     GitConcurrencyLimitExceededError,
     GitPolicyFetcher,
     HostReserveSemaphore,
@@ -40,6 +42,7 @@ from opal_server.policy.watcher.callbacks import (
 )
 from opal_server.scopes.branches import TrackedBranches
 from opal_server.scopes.owed import OwedScopes
+from opal_server.scopes.owed_fetches import SEARCH_TIME, OwedFetches, WantedCommit
 from opal_server.scopes.purge import (
     ScopePurgeCommand,
     confined_clone_path,
@@ -54,11 +57,19 @@ from opal_server.scopes.scope_repository import (
 from opal_server.scopes.source_url import (
     ALLOW_PRIVATE_ADDRESSES_SETTING,
     ALLOWED_HOSTS_SETTING,
+    source_host,
 )
+from opal_server.source_trouble import TroubleKind
 
 if TYPE_CHECKING:
-    import datetime as dt
-    from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
+    from collections.abc import (
+        Awaitable,
+        Callable,
+        Collection,
+        Generator,
+        Iterable,
+        Mapping,
+    )
     from contextlib import AbstractAsyncContextManager
 
     from fastapi_websocket_pubsub import PubSubEndpoint
@@ -286,6 +297,23 @@ class _RecentNotifications:
             self._built.popitem(last=False)
 
 
+class _KnownCommits:
+    """The last commit of each branch that this server announced to the others, or heard of."""
+
+    _KEPT = 4096
+
+    def __init__(self) -> None:
+        self._last: OrderedDict[tuple[str, str], str] = OrderedDict()
+
+    def add(self, source_id: str, branch: str, commit: str) -> bool:
+        """Note a commit of a clone's branch; whether it was not the last one known."""
+        known = self._last.pop((source_id, branch), None)
+        self._last[source_id, branch] = commit
+        if len(self._last) > self._KEPT:
+            self._last.popitem(last=False)
+        return known != commit
+
+
 class NewCommitsCallbacks(PolicyFetcherCallbacks):
     """A scope sync's callbacks: tell the scope's clients of the changes its sync finds."""
 
@@ -298,6 +326,7 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         *,
         notify_all: bool = False,
         recent: _RecentNotifications | None = None,
+        announce: Callable[[Mapping[str, str]], Awaitable[None]] | None = None,
     ) -> None:
         self._recent = _RecentNotifications() if recent is None else recent
         self._scope_repo_dir = GitPolicyFetcher.repo_clone_path(base_dir, source)
@@ -311,9 +340,17 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         # A repoint's sync (see ScopesService.sync_scope): notify the scope's
         # clients of every directory even when the head has not moved.
         self._notify_all = notify_all
+        # Given the branches a fetch moved, before the scope's clients are told.
+        self._announce = announce
         # Set once on_update has told the scope's clients of the head, or
         # found nothing to tell them. It raises when it could do neither.
         self.told = False
+
+    @override
+    async def on_fetched(self, moved: Mapping[str, str]) -> None:
+        """Announce the commits a fetch brought to the other servers."""
+        if self._announce is not None:
+            await self._announce(moved)
 
     @override
     async def on_update(self, old_head: str | None, head: str) -> None:
@@ -521,9 +558,13 @@ def _log_private_sources_at_start(scopes_with_ids: list[tuple[Scope, str]]) -> N
 
 
 def _log_refused_sync(
-    scope_id: str, err: GitConcurrencyLimitExceededError, *, notify_all: bool
+    scope_id: str, err: GitConcurrencyLimitExceededError, *, notify_all: bool, asked_for: bool
 ) -> None:
-    """Log a scope sync the zombie cap refused: a pass skips it, or its next sync does it."""
+    """Log a scope sync the zombie cap refused: a pass skips it, or its next sync does it.
+
+    At DEBUG for a try again that nobody ``asked_for``: the cap refuses each for as long as it
+    lasts.
+    """
     if GitPolicyFetcher.current_pass_started() is not None:
         logger.warning(
             "Skipping scope {scope_id} this pass: {err}",
@@ -537,7 +578,8 @@ def _log_refused_sync(
             if notify_all
             else ""
         )
-        logger.warning(
+        logger.log(
+            "WARNING" if asked_for else "DEBUG",
             "Did not sync scope {scope_id}: {err}; the scope's next sync does it{owed}",
             scope_id=scope_id,
             err=err,
@@ -635,6 +677,9 @@ class ScopesService:
         # The scopes whose clients were not told of a change, which
         # tell_owed_scopes tries again.
         self.owed = OwedScopes()
+        # The clones that are to be fetched again, which fetch_owed_clones does.
+        self.fetches = OwedFetches()
+        self._known_commits = _KnownCommits()
         # (source id, NoticeNotSentError.reason) of what kept notices from
         # going out and was logged, until no scope is owed one.
         self._logged_not_sent: set[tuple[str, str]] = set()
@@ -668,6 +713,8 @@ class ScopesService:
         notify_all: bool = False,
         expected_source_id: str | None = None,
         fresh_within: float | None = None,
+        also_branches: Collection[str] = (),
+        counts_in_backoff: bool = True,
     ) -> str | None:
         """Sync one scope's policy source.
 
@@ -699,6 +746,13 @@ class ScopesService:
 
         A sync whose notice did not go out puts the scope on the ``owed``
         list, and tell_owed_scopes syncs it again until its clients were told.
+        One outside a pass whose fetch failed, for a reason that may pass by
+        itself, puts its clone on the ``fetches`` list, and fetch_owed_clones
+        fetches it again until that works.
+
+        ``also_branches`` and ``counts_in_backoff`` are set by such a try
+        again: the other branches its fetch asks for, and whether a failure
+        counts towards the source's backoff (see GitPolicyFetcher).
 
         ``honor_backoff`` marks this call as pass-originated, or as the sync
         a bundle request asked for because the scope's branch was missing from
@@ -723,18 +777,9 @@ class ScopesService:
         scope = await self._scope_to_sync(scope_id) if scope is None else scope
 
         with tracer.trace("scopes_service.sync_scope", resource=scope.scope_id):
-            if not isinstance(scope.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types
-                logger.warning("Non-git scopes are currently not supported!")
-                return None
             source = scope.policy
-            source_id = GitPolicyFetcher.source_id(source)
-            if expected_source_id is not None and source_id != expected_source_id:
-                logger.debug(
-                    "Skipping scope {scope_id} in this sync pass: it moved to "
-                    "another source after the pass listed it, and the sync of "
-                    "its repoint handles it",
-                    scope_id=scope.scope_id,
-                )
+            source_id = self._source_id_to_sync(scope, expected_source_id)
+            if source_id is None:
                 return None
 
             logger.debug(
@@ -761,6 +806,9 @@ class ScopesService:
                     pubsub_endpoint=self._pubsub_endpoint,  # ty: ignore[invalid-argument-type]  # None only in the preload's service, which never notifies
                     notify_all=notify_all,
                     recent=self._recent,
+                    announce=partial(
+                        self._announce, scope, source_id, tries_again=bool(also_branches)
+                    ),
                 )
 
             fetcher = GitPolicyFetcher(
@@ -769,6 +817,8 @@ class ScopesService:
                 source,
                 callbacks=callbacks,
                 liveness_probe=self._liveness_probe(scope.scope_id, source_id),
+                also_branches=also_branches,
+                counts_in_backoff=counts_in_backoff,
             )
 
             try:
@@ -788,10 +838,12 @@ class ScopesService:
                 # warning — a full stack trace per refused scope per pass would
                 # bury the one cap-reached signal under noise during an outage.
                 # Outside a pass (a PUT, a refresh, a webhook, the sync a policy
-                # bundle request asks for) no pass retries it: the scope's next
-                # sync, whatever starts it, does, with the notification of
-                # every directory this one owed (self._told).
-                _log_refused_sync(scope.scope_id, e, notify_all=notify_all)
+                # bundle request asks for) no pass retries it: the clone goes on
+                # the fetches list, and the scope's next sync tells what this
+                # one owed (self._told).
+                _log_refused_sync(
+                    scope.scope_id, e, notify_all=notify_all, asked_for=counts_in_backoff
+                )
             except Exception as e:  # noqa: BLE001  # one scope's failure is logged, traceback at DEBUG
                 _log_failed_sync(scope, fetcher, e)
             finally:
@@ -803,13 +855,268 @@ class ScopesService:
                     self._record_told(scope.scope_id, told_as)
                 if told or fetcher.branch_missing:
                     self._note_told(scope.scope_id, source_id, owed_number)
-            await self._tell_after_fetch(
-                source_id, source.url, fetcher.fetched if notify_on_changes else frozenset()
-            )
+            if notify_on_changes:
+                await self._follow_up(source, source_id, fetcher, hinted_hash, also_branches)
             return source_id
 
+    @staticmethod
+    def _source_id_to_sync(scope: Scope, expected_source_id: str | None) -> str | None:
+        """The source id of the clone to sync a scope in; None when sync_scope is to skip it."""
+        if not isinstance(scope.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types
+            logger.warning("Non-git scopes are currently not supported!")
+            return None
+        source_id = GitPolicyFetcher.source_id(scope.policy)
+        if expected_source_id is not None and source_id != expected_source_id:
+            logger.debug(
+                "Skipping scope {scope_id} in this sync pass: it moved to "
+                "another source after the pass listed it, and the sync of "
+                "its repoint handles it",
+                scope_id=scope.scope_id,
+            )
+            return None
+        return source_id
+
+    async def _follow_up(
+        self,
+        source: GitPolicyScopeSource,
+        source_id: str,
+        fetcher: GitPolicyFetcher,
+        hinted_hash: str | None,
+        also_branches: Collection[str],
+    ) -> None:
+        """Do what a sync's fetch means for more than the sync's own scope.
+
+        One that worked has the other scopes on its branches told, and settles what was owed for
+        them. One that did not, or that did not bring the commit it was for, is tried again.
+        """
+        host = source_host(source.url) or source_id
+        if fetcher.fetched != frozenset():
+            asked = None if fetcher.fetched is None else fetcher.fetched.union(also_branches)
+            refreshed = self.fetches.brought(source_id, host, asked)
+            await self._stop_looking(source_id)
+            await self._tell_after_fetch(source_id, source.url, asked, refreshed)
+        if fetcher.trouble is TroubleKind.NO_ACCESS:
+            self.fetches.drop(source_id)
+        elif fetcher.trouble is not None and GitPolicyFetcher.current_pass_started() is None:
+            for_a_pass = bool(also_branches) and self.fetches.only_a_pass_asked(
+                source_id, source.branch
+            )
+            self._owe_fetch(source_id, source.url, [source.branch], refreshed=not for_a_pass)
+        if fetcher.hint_unmet and hinted_hash is not None:
+            await self._look_for(source_id, source, hinted_hash)
+
+    def _owe_fetch(
+        self, source_id: str, url: str, branches: Iterable[str], *, refreshed: bool
+    ) -> None:
+        """Have a clone fetched again whose fetch failed, for the branches that fetch was for.
+
+        Args:
+            source_id: The clone's.
+            url: Its source's URL.
+            branches: The branches. One that no fetch can ask for is left out.
+            refreshed: Something asked for them, and not only a sync pass.
+        """
+        wanted = [branch for branch in branches if GitPolicyFetcher.can_be_fetched(branch)]
+        host = source_host(url) or source_id
+        if wanted and self.fetches.failed(source_id, host, wanted, refreshed=refreshed):
+            logger.info(
+                "Could not fetch {url}, trying again until it works; each further failure for "
+                "the same reason is logged at DEBUG",
+                url=redact_url(url),
+            )
+
+    async def _look_for(self, source_id: str, source: GitPolicyScopeSource, commit: str) -> None:
+        """Have a commit looked for that a sync was asked for, unless its branch has it by now."""
+        state = await self._branch_state(source_id, source.branch, commit)
+        if state.head is None or state.has_commit:
+            return
+        host = source_host(source.url) or source_id
+        if self.fetches.want(source_id, host, WantedCommit(source.branch, commit, state.head)):
+            logger.info(
+                "Commit {commit} of branch {branch} is not on {url} yet, looking for it again "
+                "for {minutes:.0f} minutes",
+                commit=commit,
+                branch=source.branch,
+                url=redact_url(source.url),
+                minutes=SEARCH_TIME / 60,
+            )
+
+    async def _stop_looking(self, source_id: str) -> None:
+        """Settle which of the commits looked for in a clone its last fetch brought.
+
+        One whose branch moved to another head is not looked for any more either: that head was
+        told, and the commit may have been replaced by it.
+        """
+        for wanted in self.fetches.wanted(source_id):
+            state = await self._branch_state(source_id, wanted.branch, wanted.commit)
+            if state.has_commit or state.head != wanted.head:
+                self.fetches.found(source_id, wanted)
+
+    async def _branch_state(self, source_id: str, branch: str, commit: str) -> BranchState:
+        clone = confined_clone_path(self._base_dir, source_id)
+        if clone is None:
+            return BranchState(None, has_commit=False)
+        return await GitPolicyFetcher.branch_state(Path(clone), branch, commit)
+
+    async def _announce(
+        self, scope: Scope, source_id: str, moved: Mapping[str, str], *, tries_again: bool
+    ) -> None:
+        """Announce to the other servers the commits that a fetch for a sync brought, each once.
+
+        A server whose own fetch failed, or that the refresh never reached, fetches them then
+        (``catch_up``). A client that hears of a commit from one server and asks another one for
+        it gets it there after a moment, instead of the policy before it.
+
+        The message has the form of a scope refresh with a commit hint, which is what an older
+        server takes it for.
+
+        Args:
+            scope: The scope whose sync fetched.
+            source_id: Its clone's.
+            moved: The branches that syncs waited for and the fetch moved, each with its new head.
+            tries_again: The fetch was a failed one's next try. What only a sync pass asked for
+                is not announced: every server runs its own passes.
+        """
+        if self._pubsub_endpoint is None:
+            return
+        tracked = self.branches.on(source_id)
+        for branch, commit in moved.items():
+            on_branch = next(iter(tracked.get(branch, ())), None)
+            if branch == scope.policy.branch:
+                on_branch = scope.scope_id
+            if (
+                on_branch is None
+                or (tries_again and self.fetches.only_a_pass_asked(source_id, branch))
+                or not self._known_commits.add(source_id, branch, commit)
+            ):
+                continue
+            announcement = {
+                "scope_id": on_branch,
+                "hinted_hash": commit,
+                "force_fetch": False,
+                "announced": True,
+                "source_id": source_id,
+                "branch": branch,
+            }
+            try:
+                await self._pubsub_endpoint.publish(
+                    [opal_server_config.POLICY_REPO_WEBHOOK_TOPIC], announcement
+                )
+            except Exception as e:  # noqa: BLE001  # logged: this server's own clients are told all the same
+                logger.warning(
+                    "Could not announce commit {commit} of branch {branch} ({url}) to the other "
+                    "servers; one that lacks it gets it with its next refresh or sync pass: {err}",
+                    commit=commit,
+                    branch=branch,
+                    url=redact_url(scope.policy.url),
+                    err=describe_error(e),
+                )
+            else:
+                metrics.increment("opal_server.scopes.commit_announcements", tags={"kind": "sent"})
+
+    async def catch_up(
+        self, *, source_id: str, branch: str, commit: str, scope_id: str
+    ) -> str | None:
+        """Fetch a commit that another server announced, unless its branch has it here.
+
+        Args:
+            source_id: The clone's.
+            branch: The branch.
+            commit: The commit, which is the branch's head on that server.
+            scope_id: A scope on the branch when it was announced. It may be gone by now.
+
+        Returns:
+            The source id of the clone, when a sync looked for the commit; None when there was
+            nothing to do.
+        """
+        if not self._known_commits.add(source_id, branch, commit):
+            return None
+        if (await self._branch_state(source_id, branch, commit)).has_commit:
+            return None
+        scope = await self._stored_scope_on(source_id, [branch], or_else=scope_id)
+        if scope is None:
+            return None
+        metrics.increment("opal_server.scopes.commit_announcements", tags={"kind": "missing"})
+        return await self.sync_scope(
+            scope=scope, hinted_hash=commit, req_time=dt.datetime.now(dt.UTC)
+        )
+
+    async def _stored_scope_on(
+        self, source_id: str, branches: Collection[str], *, or_else: str | None = None
+    ) -> Scope | None:
+        """Read a stored scope that is on one of some branches of a clone, the first ones first.
+
+        A scope the index has there may have been deleted or moved since: the index is corrected,
+        and the next one read.
+
+        Args:
+            source_id: The clone's.
+            branches: The branches.
+            or_else: A scope that may be on them although the index does not know it.
+        """
+        tracked = self.branches.on(source_id)
+        known = itertools.chain.from_iterable(tuple(tracked.get(b, ())) for b in branches)
+        for scope_id in itertools.chain(known, () if or_else is None else (or_else,)):
+            try:
+                scope = await self._scopes.get(scope_id)
+            except ScopeNotFoundError:
+                self.forget_scope(scope_id)
+                continue
+            now_on = GitPolicyFetcher.source_id(scope.policy)
+            self.branches.note(scope_id, now_on, scope.policy.branch)
+            if now_on == source_id and scope.policy.branch in branches:
+                return scope
+        return None
+
+    async def fetch_owed_clones(self) -> None:
+        """Fetch the clones on the ``fetches`` list as they come due, until cancelled.
+
+        The leader runs it next to its sync passes.
+        """
+        await self._run_as_due(self.fetches.next_clone, self._fetch_owed_clone)
+
+    async def _fetch_owed_clone(self, source_id: str) -> None:
+        """One clone's run: one fetch, of every branch that is owed there.
+
+        Its failures do not count towards the source's backoff, which would keep the next refresh
+        waiting for long after the host is back. After RETRY_TIME they do, and the backoff says
+        when the next one is.
+        """
+        counts = self.fetches.past_retry_time(source_id)
+        try:
+            owed = self.fetches.asks(source_id, self.branches.on(source_id))
+            scope = await self._stored_scope_on(source_id, owed)
+            if scope is None:
+                self.fetches.drop(source_id)
+                return
+            await self.sync_scope(
+                scope=scope,
+                force_fetch=True,
+                req_time=dt.datetime.now(dt.UTC),
+                also_branches=owed,
+                counts_in_backoff=counts,
+            )
+        except Exception as e:  # noqa: BLE001  # logged, and the clone stays on the list
+            logger.warning(
+                "Could not try the fetch of clone {source_id} again: {err}",
+                source_id=source_id,
+                err=describe_error(e),
+            )
+        finally:
+            wait = GitPolicyFetcher.backoff_left(source_id) if counts else 0.0
+            for given_up in self.fetches.run_ended(source_id, wait=wait):
+                logger.info(
+                    "Not looking for commit {commit} of branch {branch} any more: no fetch of "
+                    "clone {source_id} brought it in {minutes:.0f} minutes",
+                    commit=given_up.commit,
+                    branch=given_up.branch,
+                    source_id=source_id,
+                    minutes=SEARCH_TIME / 60,
+                )
+        await GitPolicyFetcher.run_due_repack(source_id, wait_for_lock=True)
+
     async def _tell_after_fetch(
-        self, source_id: str, url: str, asked: frozenset[str] | None
+        self, source_id: str, url: str, asked: frozenset[str] | None, refreshed: frozenset[str]
     ) -> None:
         """Have the other scopes told whose branches a sync's fetch moved.
 
@@ -818,30 +1125,39 @@ class ScopesService:
         Args:
             source_id: The clone that was fetched.
             url: Its source's URL.
-            asked: The branches the fetch asked for: None for every branch, empty without a
-                fetch.
+            asked: The branches the fetch asked for: None for every branch.
+            refreshed: Those that a failed refresh had asked for. Their scopes are looked at
+                also when the branch did not move: one that moved there may not have been told.
         """
-        if asked == frozenset() or GitPolicyFetcher.current_pass_started() is not None:
-            return
+        if GitPolicyFetcher.current_pass_started() is not None:
+            asked = refreshed
         await self._owe_scopes_behind(
             source_id,
             url,
             asked=asked,
+            unless=refreshed,
             line="Telling {count} more scopes on {branches} branches of {url}: "
             "a fetch for another scope brought new commits",
         )
 
-    async def _tell_after_pass(self, urls: Mapping[str, str], *, every_scope: bool) -> None:
+    async def _follow_up_pass(
+        self, urls: Mapping[str, str], *, unreached: Collection[str], every_scope: bool
+    ) -> None:
         """Have the scopes told that a pass left behind the heads of their branches.
 
         A pass's fetch moves the branch of scopes it does not poll, too. And a clone whose fetch
         failed, or was not tried, may hold commits that a server stopped before it told them.
+        After a pass of every scope such a clone is fetched again until that works; what tries a
+        poll's again is the next poll.
 
         Args:
             urls: The source ids of the clones the pass synced, each with its source's URL.
+            unreached: Those the pass could not fetch, for a reason that may pass by itself.
             every_scope: The pass was one of every scope: compare every branch, moved or not.
         """
         for source_id, url in urls.items():
+            if every_scope and source_id in unreached:
+                self._owe_fetch(source_id, url, self.branches.on(source_id), refreshed=False)
             await self._owe_scopes_behind(
                 source_id,
                 url,
@@ -858,6 +1174,7 @@ class ScopesService:
         line: str,
         asked: frozenset[str] | None = None,
         only_moved: bool = True,
+        unless: Collection[str] = (),
     ) -> None:
         """Put the scopes on the owed list whose clients were not told their branch's head.
 
@@ -871,7 +1188,11 @@ class ScopesService:
             return
         try:
             compared = await GitPolicyFetcher.scopes_behind(
-                Path(clone), tracked, owes=self._owes_every_directory, only_moved=only_moved
+                Path(clone),
+                tracked,
+                owes=self._owes_every_directory,
+                only_moved=only_moved,
+                unless=unless,
             )
         except Exception as e:  # noqa: BLE001  # logged; the next comparison finds the same scopes
             logger.warning(
@@ -945,23 +1266,36 @@ class ScopesService:
         """Sync the scopes on the owed list as they come due, until cancelled.
 
         The leader runs it next to its sync passes. A clone's due scopes are synced in one run,
-        as many at once as a pass syncs of a clone, and SCOPES_GIT_MAX_WORKERS clones at once.
+        as many at once as a pass syncs of a clone.
+        """
+        await self._run_as_due(self.owed.next_clone, self._tell_owed_scopes_of)
+
+    async def _run_as_due(
+        self, next_clone: Callable[[], Awaitable[str]], run: Callable[[str], Awaitable[None]]
+    ) -> None:
+        """Do the runs of a list's clones as they come due, until cancelled.
+
+        SCOPES_GIT_MAX_WORKERS clones at once.
+
+        Args:
+            next_clone: Waits for the next one, and gives its source id.
+            run: One clone's run.
         """
         slots = asyncio.Semaphore(max(1, opal_server_config.SCOPES_GIT_MAX_WORKERS))
 
-        async def run(source_id: str) -> None:
+        async def run_one(source_id: str) -> None:
             try:
-                await self._tell_owed_scopes_of(source_id)
+                await run(source_id)
             except Exception:
                 # Raised, it would end every other clone's run, and this loop.
-                logger.exception("A run over a clone's owed scopes failed")
+                logger.exception("A run over what is owed for a scope clone failed")
             finally:
                 slots.release()
 
         async with asyncio.TaskGroup() as runs:
             while True:
                 await slots.acquire()
-                runs.create_task(run(await self.owed.next_clone()))
+                runs.create_task(run_one(await next_clone()))
 
     async def _tell_owed_scopes_of(self, source_id: str) -> None:
         """One clone's run: sync its due scopes until none is left, or nobody can be told."""
@@ -1469,8 +1803,9 @@ class ScopesService:
                 )
 
             if notify_on_changes:
-                await self._tell_after_pass(
+                await self._follow_up_pass(
                     {src_id: scope.policy.url for scope, src_id in scopes_with_ids},
+                    unreached=sync_pass.unreached,
                     every_scope=not only_poll_updates,
                 )
 

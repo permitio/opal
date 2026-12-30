@@ -180,7 +180,7 @@ async def test_sync_scope_incremental_push_logs_exactly_one_info_line(
         pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     await service.sync_scope(scope_id=SCOPE_ID)  # clones; the first sync
-    assert len(pubsub.published) == 1
+    assert len(pubsub.notices()) == 1
     _commit(remote, "policy/a.rego", "package a\n\ndefault allow := false\n")
     # Taken after the clone, so the refresh is newer than the last fetch.
     req_time = _now()
@@ -188,7 +188,7 @@ async def test_sync_scope_incremental_push_logs_exactly_one_info_line(
     with capture_records() as logs:
         await service.sync_scope(scope_id=SCOPE_ID, force_fetch=True, req_time=req_time)
 
-    assert len(pubsub.published) == 2
+    assert len(pubsub.notices()) == 2
     [info] = _opal_records(logs.emitted, "INFO")
     assert info["message"].startswith(f"Triggering policy update for scope {SCOPE_ID}")
     assert _opal_records(logs.emitted, "WARNING") == []
@@ -217,13 +217,13 @@ async def test_sync_scopes_push_logs_the_pass_line_and_one_info_line(
         pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     await service.sync_scopes(only_poll_updates=only_poll_updates)  # clones
-    assert len(pubsub.published) == 1
+    assert len(pubsub.notices()) == 1
     _commit(remote, "policy/a.rego", "package a\n\ndefault allow := false\n")
 
     with capture_records() as logs:
         await service.sync_scopes(only_poll_updates=only_poll_updates)
 
-    assert len(pubsub.published) == 2
+    assert len(pubsub.notices()) == 2
     [pass_line, fetch, info] = _opal_records(logs.emitted, "INFO")
     assert pass_line["message"].startswith("OPAL Scopes: syncing 1 scopes")
     assert fetch["message"].startswith("Sync pass fetching ")

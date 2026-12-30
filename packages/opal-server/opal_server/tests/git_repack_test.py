@@ -2747,6 +2747,8 @@ class _FakePubSub:
         """(scope id, new policy hash) of every notification so far."""
         seen: set[tuple[str, str]] = set()
         for topics, data in self.published:
+            if topics == [opal_server_config.POLICY_REPO_WEBHOOK_TOPIC]:
+                continue  # for the other servers
             assert isinstance(data, PolicyUpdateMessage), data
             seen.add((topics[0].split(":", 1)[0], data.new_policy_hash))
         return seen

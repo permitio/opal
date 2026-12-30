@@ -108,8 +108,6 @@ async def test_both_passes_bounded_by_the_git_worker_knob(
 
 
 class _ExplodingFetcher:
-    branch_missing = False
-    fetched: frozenset[str] = frozenset()
     """Stands in for GitPolicyFetcher: the sync raises the way a broken remote does.
 
     Stands in for GitPolicyFetcher: the sync raises the way a broken remote
@@ -117,6 +115,10 @@ class _ExplodingFetcher:
     swallow itself).
     """
 
+    branch_missing = False
+    fetched: frozenset[str] = frozenset()
+    trouble = None
+    hint_unmet = False
     calls = 0
 
     def __init__(self, *a: Any, **k: Any) -> None:

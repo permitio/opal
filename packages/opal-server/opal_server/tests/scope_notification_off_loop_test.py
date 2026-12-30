@@ -306,6 +306,6 @@ async def test_one_clone_s_builds_take_one_thread_and_leave_the_other(
 
     await asyncio.gather(*(service.sync_scope(scope_id=s.scope_id) for s in scopes))
 
-    assert len(pubsub.published) == 3, pubsub.published
+    assert len(pubsub.notices()) == 3, pubsub.published
     assert saw_the_other == {"big": [True, True], "small": [True]}, saw_the_other
     assert most == {"big": 1, "small": 1}

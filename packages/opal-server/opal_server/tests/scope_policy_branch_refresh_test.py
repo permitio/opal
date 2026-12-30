@@ -40,7 +40,11 @@ from fastapi_websocket_pubsub import PubSubEndpoint
 from git import InvalidGitRepositoryError, NoSuchPathError
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.monitoring import metrics
-from opal_common.schemas.policy import PolicyBundle, PolicyUpdateMessageNotification
+from opal_common.schemas.policy import (
+    PolicyBundle,
+    PolicyUpdateMessage,
+    PolicyUpdateMessageNotification,
+)
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
@@ -108,6 +112,10 @@ class RecordingPubSub:
 
     def syncs(self) -> list[dict[str, Any]]:
         return [d for t, d in self.published if t == _WEBHOOK]
+
+    def notices(self) -> int:
+        """How many policy changes clients were told of."""
+        return sum(isinstance(data, PolicyUpdateMessage) for _, data in self.published)
 
 
 class SlowPubSub(RecordingPubSub):
@@ -899,13 +907,13 @@ async def test_a_repoint_sync_of_an_unmoved_head_notifies(
     pubsub = RecordingPubSub()
     service = _service(tmp_path / "opal", FakeScopeRepository([scope]), pubsub)
     await service.sync_scope(scope_id="s")  # clones; the first sync notifies
-    assert len(pubsub.published) == 1
+    assert pubsub.notices() == 1
 
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     task._service = service
     await task.trigger(_WEBHOOK, {"scope_id": "s", "force_fetch": True, "repointed": repointed})
 
-    assert len(pubsub.published) == publishes
+    assert pubsub.notices() == publishes
 
 
 @pytest.mark.asyncio
@@ -1272,14 +1280,14 @@ async def test_a_coalesced_sync_finds_a_branch_another_scopes_fetch_brought(
     await service.sync_scope(scope_id="warm", force_fetch=True)
     fetched_at = GitPolicyFetcher.repos_last_fetched[source_id]
     assert fetched_at > asked
-    published = len(pubsub.published)
+    told = pubsub.notices()
 
     await service.sync_scope(scope_id="s2", req_time=asked, honor_backoff=True)
 
     assert GitPolicyFetcher.repos_last_fetched[source_id] == fetched_at, (
         "the coalesced sync fetched again"
     )
-    assert len(pubsub.published) == published + 1, "s2's clients were not told"
+    assert pubsub.notices() == told + 1, "s2's clients were not told"
     clone = git.Repo(GitPolicyFetcher.repo_clone_path(tmp_path, scopes._scopes["s2"].policy))
     assert clone.commit("refs/remotes/origin/env2").hexsha == env2_head
 
@@ -1334,7 +1342,7 @@ async def test_a_repoint_whose_fetch_fails_tells_nobody(tmp_path: Path) -> None:
     pubsub = RecordingPubSub()
     service = _service(tmp_path, FakeScopeRepository([scope]), pubsub)
     await service.sync_scope(scope_id="s")
-    assert len(pubsub.published) == 1
+    published = len(pubsub.published)
     clone = git.Repo(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
     ref_before = clone.commit("scopes/s").hexsha
 
@@ -1347,7 +1355,7 @@ async def test_a_repoint_whose_fetch_fails_tells_nobody(tmp_path: Path) -> None:
 
     # The fetch was attempted, and failed: a failed fetch records a backoff.
     assert GitPolicyFetcher.source_id(scope.policy) in GitPolicyFetcher.source_backoff
-    assert len(pubsub.published) == 1, "a failed repoint fetch notified clients"
+    assert len(pubsub.published) == published, "a failed repoint fetch notified clients"
     assert clone.commit("scopes/s").hexsha == ref_before
 
 

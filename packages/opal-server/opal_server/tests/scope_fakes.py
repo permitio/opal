@@ -13,6 +13,7 @@ from typing import Any, Protocol
 from unittest.mock import NonCallableMock
 
 from fastapi_websocket_pubsub import EventBroadcaster
+from opal_common.schemas.policy import PolicyUpdateMessage
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.scopes.owed import OwedScopes
@@ -64,6 +65,10 @@ class RecordingPubSub:
     async def publish(self, topics: str | list[str], data: object = None) -> None:
         self.published.append((topics, data))
 
+    def notices(self) -> list[PolicyUpdateMessage]:
+        """The policy changes clients were told of, without what servers tell each other."""
+        return [data for _, data in self.published if isinstance(data, PolicyUpdateMessage)]
+
 
 class TopicListPubSub:
     """Records each publish in ``published``, with the topics as a list."""
@@ -81,11 +86,14 @@ class TopicListPubSub:
 
 
 class NothingOwed:
-    """The part of a ScopesService that tells owed scopes, for a stand-in that owes none."""
+    """The part of a ScopesService that serves what is owed, for a stand-in that owes nothing."""
 
     owed = OwedScopes()
 
     async def tell_owed_scopes(self) -> None:
+        pass
+
+    async def fetch_owed_clones(self) -> None:
         pass
 
 

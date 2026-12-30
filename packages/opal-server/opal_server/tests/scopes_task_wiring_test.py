@@ -59,6 +59,10 @@ class _Recorder(NothingOwed):
     async def tell_owed_scopes(self) -> None:
         self._events.append("tell_owed")
 
+    @override
+    async def fetch_owed_clones(self) -> None:
+        self._events.append("fetch_owed")
+
     async def handle(self, *_args: object, **_kwargs: object) -> None:  # the purge subscriber
         return None
 
@@ -457,10 +461,13 @@ async def test_stop_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
-async def test_start_tries_the_owed_scopes_again(
+async def test_start_tries_the_owed_scopes_and_clones_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Without it a scope whose notice did not go out is told only by the next pass."""
+    """Without it a scope whose notice did not go out is told only by the next pass.
+
+    So is one whose refresh could not fetch.
+    """
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", 0)
     events: list[str] = []
@@ -469,7 +476,7 @@ async def test_start_tries_the_owed_scopes_again(
     await t.start()
     await asyncio.wait_for(asyncio.gather(*t._tasks), timeout=30)
 
-    assert sorted(events) == ["sync", "tell_owed"]
+    assert sorted(events) == ["fetch_owed", "sync", "tell_owed"]
 
 
 @pytest.mark.usefixtures("_noop_base_start")

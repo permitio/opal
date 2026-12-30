@@ -1240,6 +1240,24 @@ reaches all their clients with the next fetch of that branch, whichever scope
 it was for. A scope with a branch of its own doesn't wait for the scopes of a
 branch that many share.
 
+Each server has clones of its own, and fetches for itself. When a fetch for a
+refresh or a policy request brings new commits, the server announces them to
+the other servers before it tells its clients. A server whose clone doesn't
+have the commit on that branch fetches it, and tells its clients too. So a
+refresh that one server missed, or whose fetch failed there, reaches the
+clients of that server all the same. When the git host doesn't give a server
+the announced commit yet, or the commit that a refresh named, the server looks
+for it again every 30 seconds, for 10 minutes or until the branch moves to
+another commit.
+
+A refresh whose fetch fails because the git host doesn't answer, or because its
+name can't be looked up, is tried again until it works: after 5, 10, 20 and 40
+seconds, then every minute. So are the clones that a sync pass of every scope
+could not fetch. After 24 hours the source's
+[failure backoff](/getting-started/configuration#opal_scopes_git_backoff_base_seconds)
+sets the pace. A failure that somebody has to repair, such as a refused key or a
+repository that is gone, isn't tried again before the next refresh or sync pass.
+
 A policy request with no `base_hash` (a client that holds
 no policy yet) first asks every server to fetch the scope's branch, and waits
 up to
@@ -1370,8 +1388,9 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS
   is still refused. A server that starts with an empty `OPAL_BASE_DIR`, such as
   a pod on an `emptyDir`, has nothing to carry over.
 - A fetch no longer brings every branch: a clone that missed a refresh of a
-  scope catches up at the next fetch of that scope's branch, for any scope on
-  it, or at the next sync pass, not at a fetch of another branch.
+  scope catches up when another server announces the commit, at the next fetch
+  of that scope's branch, for any scope on it, or at the next sync pass, not at
+  a fetch of another branch.
   `FETCH_HEAD`'s age is still that of the clone's
   last fetch that succeeded, of whatever branches.
   `OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES=0` makes every fetch fetch
