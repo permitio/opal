@@ -83,8 +83,8 @@ too, before you upgrade.
 - **A script or probe that gives a `/ws` handshake less than 5 seconds.** When its token is
   refused, it now sees a timeout and no longer a 403.
 - **A data source that takes longer than half a second to answer opal-client.** It may get up to
-  three requests for the same data at once, and some more in all, while updates of that data come
-  in: they no longer wait for each other.
+  three requests for the same data at once while updates of that data come in: they no longer wait
+  for each other.
 - **A scope with the id `summary`.** `GET /scopes/summary` is a route of its own now. The other
   routes of such a scope work as before.
 
