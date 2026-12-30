@@ -98,7 +98,7 @@ async def _run_event_handlers(handlers: Sequence[Callable[[], object]]) -> None:
 class OpalClient:
     """The OPAL client: keeps a policy store up to date and serves the client's API."""
 
-    def __init__(  # noqa: PLR0917  # public signature, callers may pass these by position
+    def __init__(  # noqa: PLR0915, PLR0917  # one line an attribute; callers may pass these by position
         self,
         policy_store_type: PolicyStoreTypes | None = None,
         policy_store: BasePolicyStoreClient | None = None,
@@ -185,6 +185,8 @@ class OpalClient:
         # the tasks the client starts and does not wait for, kept until done
         self._background_tasks: set[asyncio.Task[None]] = set()
         self._backup_lock = asyncio.Lock()
+        # Backs up the policy store from time to time, in offline mode
+        self._backup_task: asyncio.Task[None] | None = None
         self._connectivity_lock = asyncio.Lock()
 
         # Init policy store client
@@ -784,7 +786,9 @@ class OpalClient:
         """Stops all background tasks (as the app stops), in offline mode with a backup.
 
         The engine is stopped last: it still takes the updates that are being written, and the
-        backup has them.
+        backup has them. The periodic backup ends before that, as it would ask an engine that is
+        gone. One that is being written is given up, and the last backup stays as it is until the
+        one of the stop replaces it.
         """
         logger.info("stopping background tasks...")
         self._stop_requested.set()
@@ -806,6 +810,11 @@ class OpalClient:
                 await self._enable_task
             self._enable_task = None
 
+        if self._backup_task is not None:
+            self._backup_task.cancel()
+            await asyncio.gather(self._backup_task, return_exceptions=True)
+            self._backup_task = None
+
         # stopping updater tasks (each updater runs a pub/sub client)
         logger.info("trying to shutdown DataUpdater and PolicyUpdater gracefully...")
         await self._finish_updates()
@@ -814,8 +823,7 @@ class OpalClient:
         if self.engine_runner:
             await self.engine_runner.stop()
 
-        # what is left: the periodic backup, and a start or last updates that did not get to
-        # their end
+        # what is left: a start or last updates that did not get to their end
         for task in self._background_tasks:
             task.cancel()
         await asyncio.gather(*self._background_tasks, return_exceptions=True)
@@ -901,7 +909,7 @@ class OpalClient:
                 Path(tmp_backup_path).unlink(missing_ok=True)  # noqa: ASYNC240  # a local file
 
     async def periodically_backup_store(self) -> None:
-        """Backs up the policy store every STORE_BACKUP_INTERVAL seconds, for good."""
+        """Backs up the policy store every STORE_BACKUP_INTERVAL seconds, until it is cancelled."""
         # Backup store periodically
         while True:
             await asyncio.sleep(self.store_backup_interval)
@@ -1085,7 +1093,7 @@ class OpalClient:
             imported = await self.load_store_from_backup()
             if self._stop_requested.is_set():
                 return
-            self._start_background_task(self.periodically_backup_store())
+            self._backup_task = self._start_background_task(self.periodically_backup_store())
 
             if self.opal_server_connectivity_disabled:
                 if imported:

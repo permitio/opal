@@ -12,6 +12,9 @@ could not be loaded into it), exports none. The last backup is then kept until
 the engine has its policies, even if the server's policy turns out to be empty.
 It is also kept while the engine has a part of a commit: one that is being
 written, or one that it did not take whole.
+
+A stop ends the periodic backup before it stops the engine, which is not asked for a backup once
+it is gone.
 """
 
 import asyncio
@@ -561,6 +564,85 @@ async def test_an_engine_that_does_not_answer_holds_no_stop_up(
     assert [line for line in logs.text if "did not end within 3600 seconds" in line]
     assert asyncio.all_tasks() == tasks
     assert _content(good_backup) == EXPORT
+    assert _files_beside(good_backup) == [good_backup.name]
+
+
+class _Engine(_Store):
+    """An inline engine that answers nothing once it is stopped."""
+
+    def __init__(self, content: object = EXPORT) -> None:
+        super().__init__(content)
+        self.stopped = False
+        self.asked_too_late = 0
+
+    @override
+    async def full_export(self, writer: AsyncTextIOWrapper) -> None:
+        if self.stopped:
+            self.asked_too_late += 1
+            msg = "nothing listens there"
+            raise ConnectionError(msg)
+        await super().full_export(writer)
+
+
+@pytest.mark.asyncio
+async def test_the_periodic_backup_asks_no_engine_that_a_stop_stopped(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path
+) -> None:
+    """The next backup comes due while the engine ends, which logged an ERROR at each stop."""
+    clock = LoopClock()
+    engine = _Engine({"policies": {"rbac.rego": "the new commit"}, "data": {}})
+    client = _client(engine, good_backup)
+
+    async def stop() -> None:
+        engine.stopped = True
+        clock.advance(2 * client.store_backup_interval)
+        await loop_turns()
+
+    assert client.engine_runner
+    monkeypatch.setattr(client.engine_runner, "stop", stop)
+    await client.launch_policy_store_dependent_tasks()
+    await loop_turns()  # to the wait for the first backup
+    with capture_logs() as logs:
+        await client.stop_client_background_tasks()
+
+    assert engine.stopped
+    assert engine.asked_too_late == 0
+    assert not [line for line in logs.text if "| ERROR" in line]
+    assert _content(good_backup) == engine.content
+
+
+@pytest.mark.parametrize("answers", [True, False], ids=["answers the stop", "hangs"])
+@pytest.mark.asyncio
+async def test_a_stop_gives_up_the_periodic_backup_that_is_being_written(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path, *, answers: bool
+) -> None:
+    """The stop makes a newer one, and need not wait for it. If it cannot, the last one stays."""
+    clock = LoopClock()
+    monkeypatch.setattr("opal_client.client._LONGEST_LAST_WRITES_SECONDS", 3600)
+    engine = _Engine({"policies": {"rbac.rego": "the new commit"}, "data": {}})
+    client = _client(engine, good_backup)
+    await client.launch_policy_store_dependent_tasks()
+    await loop_turns()  # to the wait for the first backup
+    engine.release.clear()
+    clock.advance(client.store_backup_interval)
+    async with asyncio.timeout(STUCK):
+        await engine.writing.wait()
+    engine.writing.clear()
+
+    with capture_logs() as logs:
+        if answers:
+            engine.release = asyncio.Event()
+            engine.release.set()
+        stopping = asyncio.create_task(client.stop_client_background_tasks())
+        async with asyncio.timeout(STUCK):
+            await engine.writing.wait()  # the export of the stop's own backup
+        if not answers:
+            clock.advance(3600)
+        async with asyncio.timeout(STUCK):
+            await stopping
+
+    assert not [line for line in logs.text if "| ERROR" in line]
+    assert _content(good_backup) == (engine.content if answers else EXPORT)
     assert _files_beside(good_backup) == [good_backup.name]
 
 
