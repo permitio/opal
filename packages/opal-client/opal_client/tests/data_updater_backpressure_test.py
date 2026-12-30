@@ -409,8 +409,8 @@ async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths() 
     """With one update slot, updates over a parent path and its children all finish.
 
     With one update slot, updates whose entries write a parent path and its children, in
-    different orders, all finish: each update holds one path at a time and takes the slot
-    after it, so waiting for a path in turn closes no cycle with the slot. The store ends as
+    different orders, all finish: each update waits for its turn at one path at a time, and
+    then for the slot, and none waits for a turn while it holds the slot. The store ends as
     if every entry had been saved in the order its update came, though an entry of a later
     update may have its turn first: an earlier entry that it replaces is not written.
     """

@@ -209,8 +209,8 @@ class _Store(MockPolicyStoreClient):
 class _Client:
     """A data updater with stand-ins for its sources, its store and the update callbacks."""
 
-    def __init__(self) -> None:
-        self.sources = _Sources()
+    def __init__(self, sources: _Sources | None = None) -> None:
+        self.sources = sources or _Sources()
         self.store = _Store()
         self.updater = DataUpdater(
             token="client-token",
@@ -973,15 +973,15 @@ async def test_a_refused_patch_that_is_gone_does_not_hold_back_the_data(client: 
 @pytest.mark.usefixtures("quick_retries")
 async def test_two_spellings_of_one_path_take_turns(client: _Client) -> None:
     """The store decodes both to the same key, so the one that came last must be written last."""
-    client.sources.documents[USERS] = {"from": "older"}
-    client.sources.held[USERS].clear()
-    older = await client.send(_entry(USERS, "/a%20b"))
-    await _until(lambda: client.sources.asked[USERS] == 1)
+    client.store.held_path = "/a%20b"
+    older = await client.send(_put("/a%20b", {"from": "older"}))
+    async with asyncio.timeout(STUCK):
+        await client.store.holding.wait()
     newer = await client.send(_put("/a b", {"from": "newer"}))
     await loop_turns()
     assert client.store.history == []
 
-    client.sources.held[USERS].set()
+    client.store.release.set()
     await client.first_report(older)
     await client.first_report(newer)
 

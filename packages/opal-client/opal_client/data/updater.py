@@ -6,7 +6,12 @@ import re
 import time
 import uuid
 from annotationlib import Format
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+    nullcontext,
+)
 from dataclasses import replace
 from functools import partial
 from http import HTTPStatus
@@ -90,6 +95,11 @@ if TYPE_CHECKING:
     )
     from opal_client.utils import SslContextKwargs
 
+#: How long later entries of a path wait for an entry of it that is being fetched. A fetch that
+#: takes longer may hang. It holds back others for twice as long for each other fetch of the same
+#: data under way, so that the fetches of one path do not take all slots and fetch workers.
+_SLOW_FETCH_SECONDS = 0.5
+_MOST_DOUBLINGS = 10
 #: How many entries that were not saved are fetched again at once.
 _RETRIES_AT_ONCE = 5
 #: How many of them from one host: one that does not answer must not hold back the others.
@@ -268,6 +278,9 @@ class DataUpdater:
         # TaskGroup to manage data updates and callbacks background tasks (with graceful shutdown)
         self._tasks = TasksPool()
 
+        # Held by the entry of a path that is fetched and saved, but no longer than its fetch is
+        # quick, so that a later entry need not wait for a source that hangs
+        self._fetch_lock = HierarchicalLock()
         # Lock to prevent multiple concurrent writes to the same path
         self._dst_lock = HierarchicalLock()
 
@@ -355,7 +368,7 @@ class DataUpdater:
         Note:
             We spin off the data update in the background so that multiple updates
             can run concurrently. Internally, the `_update_policy_data` method uses
-            a hierarchical lock to avoid race conditions when multiple updates try
+            hierarchical locks to avoid race conditions when multiple updates try
             to write to the same destination path. Its entries take their place in
             the order as its task starts, before it waits for anything: the tasks
             start in the order the updates came.
@@ -838,21 +851,27 @@ class DataUpdater:
              is over, an entry counts as not saved yet (see pending_entries).
           2. For each entry in turn, when it is a patch, wait while an older patch of the
              same data waits for its turn: patches are applied in the order they came.
-          3. Acquire a lock for the destination path, so we don't fetch and overwrite
-             concurrently.
-             - Note: This means that fetches that can technically happen concurrently wait on
-               one another. This can be improved with  a Fetcher-Writer Lock ( a la
-               Reader-Writer Lock ) pattern
+          3. Acquire the fetch lock of the destination path, so that entries of one path are
+             fetched and saved one after the other, in the order they came.
           4. Take one of the DATA_UPDATER_MAX_CONCURRENT_UPDATES slots, so at most that many
-             entries hold fetched data at once. The slot is taken after the lock, so entries
-             waiting for a busy path hold no slot.
+             entries hold fetched data at once. The slot is taken after the fetch lock, so
+             entries waiting for a busy path hold no slot.
           5. Fetch the data from the source (if applicable), unless newer data that was saved
-             replaces all the entry writes.
-          6. Write the data into the policy store.
-          7. Collect a report (success/failure, hash of the data, etc.). An entry that was
+             replaces all the entry writes. A fetch that is slow gives up the fetch lock, and
+             the entry goes on beside the later ones of its path.
+          6. Acquire the lock for writes to the path, and look again at what may have changed
+             since the fetch began: newer data may have replaced the entry, or an older entry
+             may have been written with newer data. Then the entry is fetched again, without
+             that lock.
+          7. Write the data into the policy store.
+          8. Collect a report (success/failure, hash of the data, etc.). An entry that was
              not saved is fetched again later (see _retry), and reported once more when it
              is saved.
-          8. Send a consolidated report after processing all entries.
+          9. Send a consolidated report after processing all entries.
+
+        Who holds the lock for writes waits for the policy store alone, and who holds a slot
+        waits for its source and for that lock, and never for a fetch lock: so no two entries
+        wait for each other.
 
         An update of the data sources configuration ends early once a newer configuration was
         loaded, which brings the data of its own time.
@@ -879,22 +898,23 @@ class DataUpdater:
                     transaction_type=TransactionType.data,
                 )
 
-                # The per-destination lock keeps writes to one path from overlapping. The
-                # slot, which caps the peak in-flight working set, is taken after it, so
-                # entries queued on one busy path cannot use up the slots and hold back
-                # entries for other paths.
-                async with (
-                    transaction_context as store_transaction,
-                    self._dst_lock.lock(self._lock_path(entry)),
-                    self._update_slot,
-                ):
-                    if self._is_replaced(config_load):
-                        break
-                    if isinstance(turn, PendingEntry):
-                        reports.append(await self._fetch_and_save_data(turn, store_transaction))
-                        self._pending.end_turns(turn)
-                    else:
-                        reports.append(self._refuse(entry, turn, store_transaction))
+                # The slot, which caps the peak in-flight working set, is taken after the
+                # fetch lock, so entries queued on one busy path cannot use up the slots and
+                # hold back entries for other paths.
+                async with transaction_context as store_transaction, AsyncExitStack() as fetch_lock:
+                    await fetch_lock.enter_async_context(
+                        self._fetch_lock.lock(self._lock_path(entry))
+                    )
+                    async with self._update_slot:
+                        if self._is_replaced(config_load):
+                            break
+                        if isinstance(turn, PendingEntry):
+                            reports.append(
+                                await self._fetch_and_save_data(turn, store_transaction, fetch_lock)
+                            )
+                            self._pending.end_turns(turn)
+                        else:
+                            reports.append(self._refuse(entry, turn, store_transaction))
         finally:
             self._pending.end_turns(*(turn for _, turn in turns if isinstance(turn, PendingEntry)))
         # newer data kept for this update's entries while they waited may now be for late ones alone
@@ -1038,6 +1058,7 @@ class DataUpdater:
         self,
         item: PendingEntry,
         store_transaction: PolicyStoreTransactionContextManager,
+        fetch_lock: AsyncExitStack[bool | None],
     ) -> DataEntryReport:
         """Orchestrates fetching data from a source and saving it into the policy store.
 
@@ -1047,7 +1068,8 @@ class DataUpdater:
           2. Attempt to fetch data via the data fetcher (e.g., HTTP), with the validators of
              the last fetch for an entry whose config asks for conditional requests.
           3. If data is fetched successfully, store it in the policy store. If it was not
-             modified since the store saved it, leave the store as it is.
+             modified since the store saved it, leave the store as it is. If it may be older
+             than what the store has by now, fetch it again first.
           4. If either failed, and may succeed later, have the entry fetched again.
           5. Return a DataEntryReport indicating success/failure of each step.
 
@@ -1055,6 +1077,8 @@ class DataUpdater:
             item (PendingEntry): The entry whose turn it is.
             store_transaction (PolicyStoreTransactionContextManager): An active
                 transaction to the policy store.
+            fetch_lock (AsyncExitStack): Holds the fetch lock of the entry's path, which it
+                gives up when the fetch is slow.
 
         Returns:
             DataEntryReport: Whether data was fetched, saved, and the computed hash for the
@@ -1070,28 +1094,78 @@ class DataUpdater:
             return self._not_fetched(
                 entry, "an earlier update of the same data is not saved yet", store_transaction
             )
-        kept = self._kept_fetch(item)
-        try:
-            fetched = await self._fetch_for_save(item, kept)
-        except Exception as e:
-            # A refusal was logged by the fetch provider, as one WARNING.
-            # Otherwise logger.exception records the active traceback; don't bind
-            # the raw exception into the message - str(e) on a 3rd-party error
-            # (e.g. aiohttp) can carry a credentialed URL and would be serialized
-            # verbatim under LOG_SERIALIZE.
-            if not isinstance(e.__cause__, FetchTargetRefusedError):
-                logger.exception(
-                    "Failed to fetch data for entry url {url}", url=redact_url(entry.url)
-                )
-            self._conditional_fetches.forget(entry)
-            self._after_failed_fetch(item, e)
-            return self._not_fetched(entry, describe_error(e, entry.url), store_transaction)
+        while True:
+            kept = self._kept_fetch(item)
+            try:
+                fetched = await self._fetch_for_save(item, kept, fetch_lock)
+            except Exception as e:
+                # A refusal was logged by the fetch provider, as one WARNING.
+                # Otherwise logger.exception records the active traceback; don't bind
+                # the raw exception into the message - str(e) on a 3rd-party error
+                # (e.g. aiohttp) can carry a credentialed URL and would be serialized
+                # verbatim under LOG_SERIALIZE.
+                if not isinstance(e.__cause__, FetchTargetRefusedError):
+                    logger.exception(
+                        "Failed to fetch data for entry url {url}", url=redact_url(entry.url)
+                    )
+                if item.gone.is_set() and not self._is_replaced(item.config_load):
+                    # newer data that was saved meanwhile replaces it
+                    return DataEntryReport(entry=entry, fetched=False, saved=True)
+                self._conditional_fetches.forget(entry)
+                self._after_failed_fetch(item, e)
+                return self._not_fetched(entry, describe_error(e, entry.url), store_transaction)
+            async with self._dst_lock.lock(self._lock_path(entry)):
+                report = await self._save_fetched(item, kept, fetched, store_transaction)
+            if report is not None:
+                return report
+
+    async def _save_fetched(
+        self,
+        item: PendingEntry,
+        kept: KeptFetch | None,
+        fetched: ValidatedData | NotModified,
+        store_transaction: PolicyStoreTransactionContextManager,
+    ) -> DataEntryReport | None:
+        """Saves what was fetched for an entry, if that is still right.
+
+        Others may have been saved since the fetch began. The caller holds the lock for writes to
+        the entry's path, so none is saved from here on.
+
+        Returns:
+            The entry's report. None when it must be fetched again: an older entry was saved
+            since the fetch began, or the store no longer has what was not modified.
+        """
+        entry = item.entry
         if self._is_replaced(item.config_load):
             return DataEntryReport(entry=entry, fetched=True, saved=False)
+        if item.gone.is_set():
+            return DataEntryReport(entry=entry, fetched=True, saved=True)
         if isinstance(fetched, NotModified):
-            # only the answer to the validators of what was kept (see _fetch_for_save)
-            return self._keep_unchanged(item, cast("KeptFetch", kept), fetched, store_transaction)
-        return await self._save_validated(item, fetched, store_transaction)
+            # only the answer to the validators of what was kept (see _fetch)
+            kept = cast("KeptFetch", kept)
+            if await self._still_stored(item, kept):
+                return self._keep_unchanged(item, kept, fetched, store_transaction)
+            logger.info(
+                "Data for {entry} was not modified, but the policy store may not have it any "
+                "more: fetching it again",
+                entry=self._name(entry),
+            )
+            if self._conditional_fetches.is_current(entry, kept):
+                self._conditional_fetches.forget(entry)
+            return None
+        data_hash, size = self._hash_and_size(fetched.data)
+        if item.is_outdated(data_hash):
+            self._log_outdated(item)
+            return None
+        self._warn_if_large(entry, size)
+        return await self._save_validated(item, fetched, data_hash, store_transaction)
+
+    def _log_outdated(self, item: PendingEntry) -> None:
+        logger.info(
+            "Data for {entry} may be older than what was saved while it was fetched: fetching it "
+            "again",
+            entry=self._name(item.entry),
+        )
 
     def _kept_fetch(self, item: PendingEntry) -> KeptFetch | None:
         """What was kept of the last fetch of an entry, for a conditional fetch of it.
@@ -1108,29 +1182,34 @@ class DataUpdater:
         return kept
 
     async def _fetch_for_save(
-        self, item: PendingEntry, kept: KeptFetch | None
+        self, item: PendingEntry, kept: KeptFetch | None, fetch_lock: AsyncExitStack[bool | None]
     ) -> ValidatedData | NotModified:
         """Fetches an entry's data to save it, conditionally with the validators of ``kept``.
 
+        A fetch that is slow gives up ``fetch_lock``, and goes on.
+
         Returns:
             The data, with the validators that came with it. NotModified only for a fetch with
-            ``kept``, while the store still has what was saved with it: otherwise the entry is
-            fetched again, in full.
+            ``kept``.
         """
         entry = item.entry
+        if entry.data is not None:
+            return await self._fetch(entry, self._data_fetcher, None)
+        doublings = min(self._pending.begin_fetch(item), _MOST_DOUBLINGS)
         validators = None if kept is None else kept.validators
-        fetched = await self._fetch(entry, self._data_fetcher, validators)
-        if kept is None or not isinstance(fetched, NotModified):
-            return fetched
-        if await self._still_stored(item, kept):
-            return fetched
-        logger.info(
-            "Data for {entry} was not modified, but the policy store may not have it any "
-            "more: fetching it in full",
-            entry=self._name(entry),
-        )
-        self._conditional_fetches.forget(entry)
-        return await self._fetch(entry, self._data_fetcher, None)
+        # a task of its own: only the task that took the lock can give it up
+        fetch = asyncio.create_task(self._fetch(entry, self._data_fetcher, validators))
+        try:
+            await asyncio.wait({fetch}, timeout=_SLOW_FETCH_SECONDS * 2**doublings)
+            if not fetch.done():
+                await fetch_lock.aclose()
+            fetched = await fetch
+        finally:
+            if not fetch.done():
+                fetch.cancel()
+                await asyncio.gather(fetch, return_exceptions=True)
+        self._pending.end_fetch(item)
+        return fetched
 
     async def _still_stored(self, item: PendingEntry, kept: KeptFetch) -> bool:
         """Whether the store still has the data that was saved with ``kept``.
@@ -1181,6 +1260,8 @@ class DataUpdater:
         entry = item.entry
         # a 304 has the validators of the data that was saved, maybe new ones
         self._conditional_fetches.keep(entry, replace(kept, validators=not_modified.validators))
+        # it is as good as a write of that data
+        self._pending.outdate_fetches(item, kept.data_hash)
         self._after_save(item)
         store_transaction._update_remote_status(  # noqa: SLF001  # a public name would go to the store
             url=redact_url(entry.url), status=True, error=""
@@ -1197,6 +1278,7 @@ class DataUpdater:
         self,
         item: PendingEntry,
         fetched: ValidatedData,
+        data_hash: str,
         store_transaction: PolicyStoreTransactionContextManager,
     ) -> DataEntryReport:
         """Saves fetched data, and keeps the validators that came with it for the next fetch.
@@ -1220,7 +1302,7 @@ class DataUpdater:
                 keeps = False
                 self._log_unknown_instance_id(error)
         fetched_at = time.monotonic()
-        report = await self._save_data(item, fetched.data, store_transaction)
+        report = await self._save_data(item, fetched.data, data_hash, store_transaction)
         if keeps and report.saved is True and self._conditional_fetches.generation == generation:
             kept = KeptFetch(
                 validators=fetched.validators,
@@ -1270,15 +1352,14 @@ class DataUpdater:
         self,
         item: PendingEntry,
         result: JsonableValue,
+        data_hash: str,
         store_transaction: PolicyStoreTransactionContextManager,
     ) -> DataEntryReport:
         """Saves the data fetched for an entry, or has it tried again when that failed."""
         entry = item.entry
-        data_hash, size = self._hash_and_size(result)
-        self._warn_if_large(entry, size)
         saved, error = True, ""
         try:
-            await self._save_with_newer(item, result, store_transaction)
+            await self._save_with_newer(item, result, data_hash, store_transaction)
         except Exception as e:
             # No raw exception in the message: str(e) can carry a credentialed URL.
             logger.exception("Failed to save data update to policy-store")
@@ -1296,6 +1377,7 @@ class DataUpdater:
         self,
         item: PendingEntry,
         data: JsonableValue,
+        data_hash: str,
         store_transaction: PolicyStoreTransactionContextManager,
     ) -> bool:
         """Saves the data of an entry, with the newer data that it would undo put into it.
@@ -1310,6 +1392,7 @@ class DataUpdater:
             data = await asyncio.to_thread(item.write.merged, data, newer)
             if data is None:
                 return False
+        self._pending.outdate_fetches(item, "" if newer else data_hash)
         await self._store_fetched_data(
             item.entry,
             data,
@@ -1334,6 +1417,7 @@ class DataUpdater:
 
         An entry that /ready waits for is fetched again whatever its source answered.
         """
+        self._pending.forget_fetch(item)
         item.failed_at_store = False
         refused_here = isinstance(error.__cause__, FetchTargetRefusedError)
         if retry_may_help(error) or (self._holds_back_ready(item.entry) and not refused_here):
@@ -1347,6 +1431,7 @@ class DataUpdater:
         It may take later what it refused while an older entry is late, or before its first
         policy: a patch may change data that is not there yet.
         """
+        self._pending.forget_fetch(item)
         item.failed_at_store = True
         item.refused = not store_may_recover(error)
         item.older_gone.clear()
@@ -1366,7 +1451,7 @@ class DataUpdater:
             item.write.hold(data)
         elif not item.is_fetched:
             # a document is fetched anew, as its source has it then
-            item.write.text = None
+            item.write.forget_data()
         self._keep_late(item)
 
     def _policy_may_bring_data_for(
@@ -1555,7 +1640,9 @@ class DataUpdater:
 
     async def _wait_until_due(self, item: PendingEntry) -> None:
         """Waits until a late entry is to be tried again."""
-        if item.is_fetched and self._pending.patch_before(item) is not None:
+        if item.is_due:
+            item.is_due = False
+        elif item.is_fetched and self._pending.patch_before(item) is not None:
             while (older := self._pending.patch_before(item)) is not None:
                 await older.passed.wait()
         elif item.awaits_policy:
@@ -1587,15 +1674,16 @@ class DataUpdater:
 
     async def _fetch_again(self, item: PendingEntry) -> JsonableValue | None:
         """Fetches the data of a late entry, with one request, unless it is here."""
-        item.fetched_order = item.write.order
         if item.is_fetched:
             return item.data
+        self._pending.begin_fetch(item)
         try:
             data = await self._fetch_data(item.entry, self._retry_fetcher)
         except Exception as error:  # noqa: BLE001  # any failure is looked into
             self._log_failed_retry(item, error)
             self._after_failed_fetch(item, error)
             return None
+        self._pending.end_fetch(item)
         if not item.failed_at_store:
             self._is_back(_source(item.entry))
         return data
@@ -1615,9 +1703,12 @@ class DataUpdater:
                 self._make_room()
                 return None
         data_hash, size = self._hash_and_size(data)
-        async with self._dst_lock.lock(self._lock_path(item.entry)), self._update_slot:
-            if item.write.order != item.fetched_order:
-                # newer data came meanwhile that is not kept, and the source may have it now
+        path = self._lock_path(item.entry)
+        # in the order in which every entry takes them (see _update_policy_data)
+        async with self._fetch_lock.lock(path), self._update_slot, self._dst_lock.lock(path):
+            if item.is_outdated(data_hash):
+                self._log_outdated(item)
+                item.is_due = True
                 return None
             self._warn_if_large(item.entry, size)
             store_transaction = self._policy_store.transaction_context(
@@ -1625,7 +1716,7 @@ class DataUpdater:
             )
             item.is_being_saved = True
             try:
-                is_written = await self._save_with_newer(item, data, store_transaction)
+                is_written = await self._save_with_newer(item, data, data_hash, store_transaction)
             except Exception as error:  # noqa: BLE001  # any failure is looked into
                 item.is_being_saved = False
                 self._log_failed_retry(item, error)
