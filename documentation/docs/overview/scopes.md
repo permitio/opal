@@ -767,7 +767,10 @@ servers not yet restarted, until they are.
 3. Once every server runs step 2's settings, restart one of them once more:
    its start encrypts with `k2` any record still encrypted with `k1`, and
    logs no `Rewrote` line when there is none. Then remove `k1` from
-   `OPAL_SCOPES_SECRETS_OLD_KEYS` on every server.
+   `OPAL_SCOPES_SECRETS_OLD_KEYS` on every server. With
+   [copies of policies in Redis](#policy-copies), first wait for
+   `OPAL_SCOPES_REMOTE_CHECK_INTERVAL` to pass once: a copy is encrypted with
+   `k2` when its repository is checked.
 
 Removing `k1` while a record is still encrypted with it stops the start that
 finds it (see below): put `k1` back for one more start. Rotating the key does
@@ -775,6 +778,9 @@ not change a copy of the Redis made before: when a key may have leaked, rotate
 it, and change the git credentials and headers the scopes hold too.
 
 #### Turning it off
+
+With `OPAL_SCOPES_KEEP_LAST_POLICY` at `redis`, set that to `disk` or `off` first:
+a server doesn't start with it without a key.
 
 1. Unset `OPAL_SCOPES_SECRETS_KEY` and put its key in
    `OPAL_SCOPES_SECRETS_OLD_KEYS` on every server. The first server to start
@@ -1398,7 +1404,9 @@ stored scopes name, it compares the list with the clone:
   clone as before, unless
   [`OPAL_SCOPES_GIT_FETCH_PRUNE`](/getting-started/configuration#opal_scopes_git_fetch_prune)
   is on: then the next fetch removes the branch from the clone too. A new server
-  has no clone, and can't serve these scopes until the branch is pushed again.
+  has no clone, and can't get the branch from the repository until it is pushed
+  again. The other servers can keep a copy of its policy for that case: see
+  [Copies of lost branches' policies in Redis](#policy-copies).
 - **Neither the repository nor the clone has the branch.** An ERROR says so, as
   after a fetch (`Did not find target branch on remote`).
 
@@ -1532,9 +1540,75 @@ replaced starts with an empty one, unless a volume of its own is mounted there.
 This does not help a server that has no clone yet. A new server, or one replaced
 with an empty disk, clones everything before its workers start, with this
 setting as without it. While the git host is down it has no policy to serve, so
-don't replace all servers at once during an outage. The value `redis`, which is
-to keep a copy of the policies in Redis for that case, is not available yet: a
-server in scopes mode does not start with it.
+don't replace all servers at once during an outage.
+
+### Copies of lost branches' policies in Redis {#policy-copies}
+
+When a branch is deleted from its repository, the servers whose clone has it
+serve its scopes as before. A new server, or one replaced with an empty disk,
+can't get the branch any more. With the value `redis`, the servers that have the
+branch store a copy of its policy in Redis for those that don't:
+
+```
+OPAL_SCOPES_KEEP_LAST_POLICY=redis
+OPAL_SCOPES_SECRETS_KEY=k1:<base64 of 32 random bytes>
+OPAL_SCOPES_REMOTE_CHECK_INTERVAL=600
+```
+
+`redis` also does what `disk` does. A server in scopes mode starts with it only
+if all of this holds, and otherwise names each setting to change:
+
+- [`OPAL_SCOPES_SECRETS_KEY`](/getting-started/configuration#opal_scopes_secrets_key)
+  is set. The copies are only stored encrypted, with the key of
+  [the stored scopes](#encrypting-the-stored-scopes).
+- [`OPAL_SCOPES_REMOTE_CHECK_INTERVAL`](/getting-started/configuration#opal_scopes_remote_check_interval)
+  is above 0. Only [this check](#remote-check) finds a lost branch.
+- [`OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS`](/getting-started/configuration#opal_scopes_git_clone_per_credentials)
+  is on, and
+  [`OPAL_SCOPES_GIT_FETCH_PRUNE`](/getting-started/configuration#opal_scopes_git_fetch_prune)
+  is off. Both are the defaults.
+
+How long there is a copy:
+
+- It is stored when a complete list of the repository's branches lacks a branch
+  that a stored scope names. A git host that doesn't answer, a refused key and a
+  repository that isn't found never store, renew or remove a copy.
+- It is removed when the repository has the branch again.
+- Otherwise each check that finds the branch gone keeps it for 7 more days. When
+  no scope names the branch any more, it ends within 7 days.
+- A server that starts and misses a branch puts it on a list in Redis. The other
+  servers read that list every 10 seconds and check the repository at once. So
+  the copy doesn't have to wait for the next regular check.
+
+Scopes with the same repository, credentials, branch and filters share a copy.
+When Redis fails or is slow, no copy is made and the server goes on without: no
+start waits more than 10 seconds for the list.
+
+Before you set it:
+
+- **Look for branches that are lost already.** To change the setting you restart
+  the servers. If their disks are replaced too, the last clone with a lost branch
+  can go before a server with `redis` has copied it. So turn on the remote check
+  first, and push the lost branches again or move their scopes, until the gauge
+  `opal_server.scopes.lost_branches` is 0. Or restart one server after the other
+  on the disk it has.
+- **Policies get into Redis.** Encrypted, they are there and in its backups for up
+  to 7 days after the last check that found the branch gone.
+- **Redis needs the room.** All copies together take at most
+  [`OPAL_SCOPES_KEEP_LAST_POLICY_MAX_MB`](/getting-started/configuration#opal_scopes_keep_last_policy_max_mb).
+  Set Redis's `maxmemory-policy` to `noeviction`: with another one, a full Redis
+  removes copies, or even stored scopes.
+
+While a branch is lost, don't change the git credentials of its scopes. A scope
+with other credentials gets another clone, which can't have the branch, and no
+copy that was made with the earlier ones.
+
+Not covered is a new server with an empty disk while the git host is down: there
+are only copies of branches that a repository lost, not of all policies.
+
+To go back, set `disk` or `off`, or an earlier release. What is in Redis then
+ends by itself, the copies within 7 days and the list within an hour. Servers
+with another value, and earlier releases, neither read nor change it.
 
 ### Upgrading from 0.9.x or a 0.10.0 release candidate {#upgrading-from-0100}
 

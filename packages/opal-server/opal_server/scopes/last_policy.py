@@ -1,8 +1,10 @@
-"""What a server that restarts goes on serving while its git hosts cannot be reached.
+"""What a server keeps of the policies it served, for when Git cannot give them again.
 
 SCOPES_KEEP_LAST_POLICY says it. With ``disk``, a server that finds clones of its stored scopes on
 its disk serves them as they are, and fetches them once it runs. A clone that a sync would not use
-does not count: it is made again, as at any other start.
+does not count: it is made again, as at any other start. With ``redis`` it does the same, and
+the servers keep copies in Redis of the policies of branches that a repository lost
+(policy_copies).
 """
 
 import datetime as dt
@@ -16,6 +18,7 @@ from opal_common.logger import logger
 from opal_server.config import opal_server_config
 from opal_server.git_cli import clone_id_problem
 from opal_server.git_fetcher import GitPolicyFetcher, RepoInterface, clone_landed
+from opal_server.scopes.remote_check import remote_check_interval
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -56,16 +59,39 @@ def note_start_from_disk() -> None:
 
 
 def validate_keep_last_policy_settings() -> None:
-    """Stop a scopes server that is to keep its policies in a way this release cannot.
+    """Stop a scopes server that is to keep copies in Redis and could not, or not safely.
 
     Raises:
-        ValueError: SCOPES_KEEP_LAST_POLICY is ``redis``.
+        ValueError: SCOPES_KEEP_LAST_POLICY is ``redis``, and other settings do not fit it.
+            The message names each one, and what it has to be.
     """
-    if opal_server_config.SCOPES and keep_last_policy() is KeepLastPolicy.redis:
+    if not opal_server_config.SCOPES or keep_last_policy() is not KeepLastPolicy.redis:
+        return
+    needs = []
+    if not (opal_server_config.SCOPES_SECRETS_KEY or "").strip():
+        needs.append(
+            "OPAL_SCOPES_SECRETS_KEY set, because the copies are only stored encrypted with it"
+        )
+    if not opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS:
+        needs.append(
+            "OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS on, because a scope must not get a policy "
+            "that was fetched with the credentials of another one"
+        )
+    if opal_server_config.SCOPES_GIT_FETCH_PRUNE:
+        needs.append(
+            "OPAL_SCOPES_GIT_FETCH_PRUNE off, because a fetch that prunes removes the branch "
+            "from the clone that the copy is made of"
+        )
+    if not remote_check_interval():
+        needs.append(
+            "OPAL_SCOPES_REMOTE_CHECK_INTERVAL above 0, because only that check finds the "
+            "branches that a repository lost"
+        )
+    if needs:
         msg = (
-            "OPAL_SCOPES_KEEP_LAST_POLICY is redis, which this release does not have yet: set "
-            "it to disk, with which a server that restarts serves the clones on its disk, or to "
-            "off"
+            "OPAL_SCOPES_KEEP_LAST_POLICY is redis, which keeps copies of policies in Redis. It "
+            f"needs {'; and '.join(needs)}. Change that, or set OPAL_SCOPES_KEEP_LAST_POLICY to "
+            "disk or off"
         )
         raise ValueError(msg)
 

@@ -37,6 +37,7 @@ from opal_server.scopes.task import ScopesPolicyWatcherTask
 from opal_server.server import OpalServer
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.hung_clone_reclone_test import _join_marker_threads, _mark
+from opal_server.tests.policy_copies_fakes import sealing_key
 from opal_server.tests.scope_fakes import WritableScopeStore, git_scope
 from opal_server.tests.scope_leader import Leader
 from opal_server.tests.scope_policy_clone_wait_test import until
@@ -252,6 +253,23 @@ def test_a_restart_during_an_outage_serves_its_clones_and_asks_no_git_host(
     assert "1 are served as they are" in line
     assert "0 are missing or damaged" in line
     assert starting_with(logs.deployed, UNKNOWN_AGE) == []
+
+
+def test_redis_starts_from_the_disk_too(
+    server: _Server, git: _Git, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With all that the copies in Redis need. Mutation: for ``disk`` alone, it fetches."""
+    server.ran_before(git_scope("s0", git_origin.url, "master"))
+    before = server.serves("s0")
+    monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_KEY", sealing_key("k1"))
+    monkeypatch.setattr(opal_server_config, "SCOPES_REMOTE_CHECK_INTERVAL", 600.0)
+
+    with capture_records() as logs:
+        server.starts("redis")
+
+    assert git.clones == git.fetches == []
+    assert server.serves("s0") == before
+    assert len(_started_from_disk(logs)) == 1
 
 
 def test_with_the_setting_off_a_restart_fetches_before_it_ends(

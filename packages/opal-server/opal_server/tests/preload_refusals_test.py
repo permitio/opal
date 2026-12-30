@@ -68,7 +68,9 @@ from opal_server.scopes.missing_scope import validate_missing_scope_settings
 from opal_server.scopes.readiness import validate_required_repos
 from opal_server.scopes.record_encryption import validate_record_key_settings
 from opal_server.scopes.source_url import validate_source_url_settings
+from opal_server.server import OpalServer
 from opal_server.tests.conftest import GitOrigin
+from opal_server.tests.policy_copies_fakes import sealing_key
 from opal_server.tests.scoped_topic_subscriptions_test import PRIVATE_KEY
 from opal_server.tests.webhook_secret_required_test import REPO_URL, key_files
 from typer.testing import CliRunner
@@ -326,6 +328,83 @@ def test_the_preload_clones_the_scopes_when_nothing_is_refused(
     assert [r for r in logs.emitted if r["level"].name == "ERROR"] == []
     assert recorded.clones == [git_origin.url]
     assert recorded.metrics_configured == 1
+
+
+#: What OPAL_SCOPES_KEEP_LAST_POLICY=redis needs, as a server that starts has it.
+_COPIES_IN_REDIS = {
+    "SCOPES_KEEP_LAST_POLICY": "redis",
+    "SCOPES_SECRETS_KEY": sealing_key("k1"),
+    "SCOPES_GIT_CLONE_PER_CREDENTIALS": True,
+    "SCOPES_GIT_FETCH_PRUNE": False,
+    "SCOPES_REMOTE_CHECK_INTERVAL": 600.0,
+}
+
+
+def _make_a_worker() -> None:
+    OpalServer(init_policy_watcher=False, broadcaster_uri=None, enable_jwks_endpoint=False)
+
+
+@pytest.mark.parametrize(
+    "start",
+    [task_module.ScopesPolicyWatcherTask.preload_scopes, _make_a_worker],
+    ids=["preload", "worker"],
+)
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("SCOPES_SECRETS_KEY", None),
+        ("SCOPES_SECRETS_KEY", " "),
+        ("SCOPES_GIT_CLONE_PER_CREDENTIALS", False),
+        ("SCOPES_GIT_FETCH_PRUNE", True),
+        ("SCOPES_REMOTE_CHECK_INTERVAL", 0.0),
+        ("SCOPES_REMOTE_CHECK_INTERVAL", float("inf")),
+    ],
+)
+def test_no_server_starts_that_could_not_keep_copies_in_redis(
+    recorded: _Recorded,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    setting: str,
+    value: object,
+    start: Callable[[], None],
+) -> None:
+    """The refusal names the setting to change, and none that is right.
+
+    Mutation: without the check of a setting the server starts, and either makes no copy or
+    makes one that a scope with other credentials gets.
+    """
+    _settings(monkeypatch, keys=True, auth_disabled=False, secret=_STRONG_SECRET)
+    for name, fits in _COPIES_IN_REDIS.items():
+        monkeypatch.setattr(opal_server_config, name, fits)
+    startup_checks.check_scopes_settings()
+    monkeypatch.setattr(opal_server_config, setting, value)
+
+    with pytest.raises(ValueError, match="OPAL_SCOPES_KEEP_LAST_POLICY is redis") as refused:
+        start()
+
+    named = {name for name in _COPIES_IN_REDIS if f"OPAL_{name}" in str(refused.value)}
+    assert named == {"SCOPES_KEEP_LAST_POLICY", setting}
+    assert recorded == _Recorded(), "the scopes were used before the refusal"
+
+
+def test_the_refusal_of_copies_in_redis_names_every_setting_to_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """So that one restart is enough. With ``disk`` and ``off`` none of them matters."""
+    monkeypatch.setattr(opal_server_config, "SCOPES", True)
+    monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_KEY", None)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", False)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_PRUNE", True)
+    monkeypatch.setattr(opal_server_config, "SCOPES_REMOTE_CHECK_INTERVAL", 0.0)
+    for value in ("off", "disk"):
+        monkeypatch.setattr(opal_server_config, "SCOPES_KEEP_LAST_POLICY", value)
+        validate_keep_last_policy_settings()
+    monkeypatch.setattr(opal_server_config, "SCOPES_KEEP_LAST_POLICY", "redis")
+
+    with pytest.raises(ValueError, match="redis") as refused:
+        validate_keep_last_policy_settings()
+
+    assert all(f"OPAL_{name}" in str(refused.value) for name in _COPIES_IN_REDIS)
 
 
 @pytest.mark.usefixtures("recorded")

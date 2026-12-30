@@ -2132,11 +2132,19 @@ class OpalServerConfig(Confi):
         "before its workers start, as with off, so it has no policy to serve while "
         "the git host is down. The workers of opal-server run, which has no pre-fork "
         "scope preload, never wait for a fetch or clone, whatever this says. redis: "
-        "disk, and a copy of each policy in Redis. This release does not have it yet, "
-        "so a server in scopes mode does not start with it. Each is taken in any "
-        "case, and an empty value gives the default. Any other value stops the server "
-        "at startup, in scopes mode or not, with an error that names the setting, the "
-        "value and the three choices.",
+        "disk, and copies in Redis of the policies of branches that their repository "
+        "no longer has, for the servers whose clone lacks such a branch. When the "
+        "remote check (SCOPES_REMOTE_CHECK_INTERVAL) finds a branch gone, the scopes "
+        "leader of a server whose clone has it stores the copy, encrypted with "
+        "SCOPES_SECRETS_KEY. A copy is removed when the repository has the branch again, "
+        "and otherwise ends 7 days after the last check that found it gone. A git host "
+        "that does not answer or refuses the server never makes or removes one. A "
+        "server in scopes mode starts with redis only with SCOPES_SECRETS_KEY set, "
+        "SCOPES_GIT_CLONE_PER_CREDENTIALS on, SCOPES_GIT_FETCH_PRUNE off and "
+        "SCOPES_REMOTE_CHECK_INTERVAL above 0. SCOPES_KEEP_LAST_POLICY_MAX_MB limits "
+        "what the copies take. Each value is taken in any case, and an empty one gives "
+        "the default. Any other value stops the server at startup, in scopes mode or "
+        "not, with an error that names the setting, the value and the three choices.",
     )
     SCOPES_KEEP_LAST_POLICY_MAX_MB = confi.int(
         "SCOPES_KEEP_LAST_POLICY_MAX_MB",

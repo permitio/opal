@@ -192,7 +192,7 @@ Monitors to start from:
 - Any `repo_fetch_failures` at 5 or more.
 - With `OPAL_SCOPES_READY_REQUIRED_REPOS` set: `policy_updates_degraded` at 1 for 10 minutes. The policy of the main repositories no longer changes on that server.
 - `git_op_failures` with `reason:git_error` or `reason:timeout`, and `missing_branches`, above their usual rate. A broken source logs one ERROR for each change of its reason, not one for each try, so a count of those ERROR lines does not say how often it fails.
-- With the remote check on: `lost_branches` above 0. Push the branches again, or move their scopes to other ones, before a server is replaced: a new server has no clone to serve them from.
+- With the remote check on: `lost_branches` above 0. Push the branches again, or move their scopes to other ones, before a server is replaced: a new server has no clone to serve them from. The other servers can keep [copies of their policies in Redis](/overview/scopes#policy-copies).
 - No `opal_server.scopes.leader` from a pod for 5 minutes.
 - Any `git_ops_refused` with no `reason`, or with `reason:host_share`: git operations are refused for every scope, or one host's sources get one at a time.
 - With the orphan sweep on: `orphan_sweep` with an outcome other than `removed` or `nothing` on every look for an hour, or any `orphan_clone_remove_failed`.
