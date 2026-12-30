@@ -29,6 +29,7 @@ import contextlib
 import datetime as dt
 import math
 import os
+import shutil
 import threading
 import time
 from collections import OrderedDict
@@ -51,7 +52,11 @@ from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import git_cli, git_fetcher
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import GitCliError
-from opal_server.git_fetcher import GitPolicyFetcher, fetch_mark_after
+from opal_server.git_fetcher import (
+    BranchHeadNotFoundError,
+    GitPolicyFetcher,
+    fetch_mark_after,
+)
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeRepository
@@ -1337,6 +1342,52 @@ async def test_a_scope_refused_for_its_branch_is_named_to_the_leader(
     assert note["source_id"] == GitPolicyFetcher.source_id(bed.scope.policy)
     assert (note["branch"], note["scope_ids"], note["ahead"]) == ("later", ["live"], False)
     assert before <= note["since"] <= note["refused_at"] <= time.time()
+
+
+async def _its_fetch_ends(bed: _Bed) -> None:
+    await bed.service.sync_scope(scope_id="live", force_fetch=True)
+
+
+async def _the_clone_goes(bed: _Bed) -> None:
+    shutil.rmtree(bed.clone)
+
+
+@pytest.mark.parametrize("meanwhile", [_its_fetch_ends, _the_clone_goes])
+@pytest.mark.asyncio
+async def test_a_branch_that_no_fetch_showed_missing_is_a_503(
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    meanwhile: Callable[[_Bed], Awaitable[None]],
+) -> None:
+    """The clone changes after the request missed the branch in it, and before the answer.
+
+    A fetch worked since and brought the branch, or there is no clone to look in any more.
+
+    Mutation: the 409 after any fetch that worked, or with no wait for one, tells the client that
+    its branch does not exist, and not to ask again.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", 0.0)
+    bed, origin, old = await _bed(tmp_path, git_http, make_origin, branch="later")
+    origin.branch("later")
+    build = scopes_api._make_bundle_waiting_for_clone
+
+    async def _build(*args: Any, **options: Any) -> PolicyBundle:
+        try:
+            return await build(*args, **options)
+        except BranchHeadNotFoundError:
+            await meanwhile(bed)
+            raise
+
+    monkeypatch.setattr(scopes_api, "_make_bundle_waiting_for_clone", _build)
+
+    r = await _get(bed, base_hash=old)
+
+    assert (r.status_code, r.headers.get("retry-after")) == (503, "5"), r.text
+    await until(lambda: bed.leader.refused)
+    assert [note["scope_ids"] for note in bed.leader.refused] == [["live"]]
 
 
 @pytest.mark.asyncio

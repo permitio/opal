@@ -78,6 +78,8 @@ from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthentic
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
 from opal_server.tests.scope_fakes import live_scope as _scope
 from starlette.requests import Request
+from starlette.types import ASGIApp, Receive, Send
+from starlette.types import Scope as ASGIScope
 
 _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
 _INFLIGHT_METRIC = "opal_server.scopes.policy_clone_wait_inflight"
@@ -300,6 +302,14 @@ def _clone_dir_gone() -> Never:
     raise NoSuchPathError(msg)
 
 
+def fetches_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every fetch of a scripted clone worked, which is not on disk and has no fetch marks.
+
+    Without one, a branch that the script says is missing may only not be fetched yet.
+    """
+    monkeypatch.setattr(scopes_api, "fetch_mark_after", lambda *_args: True)
+
+
 def _scripted_make_bundle(*outcomes: _Outcome) -> tuple[_MakeBundle, list[str | None]]:
     """Install a make_bundle that plays `outcomes` in order.
 
@@ -388,6 +398,21 @@ def clean_module_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     )
 
 
+class _AnsweredAt:
+    """Notes when each request was answered, by ``idle_clock``.
+
+    The clock may go on before the client has the answer: a note of a refusal has a timer.
+    """
+
+    def __init__(self, app: ASGIApp, times: list[float]) -> None:
+        self._app = app
+        self._times = times
+
+    async def __call__(self, scope: ASGIScope, receive: Receive, send: Send) -> None:
+        await self._app(scope, receive, send)
+        self._times.append(idle_clock.now)
+
+
 class Bed:
     """A route under test, with a short wait and poll."""
 
@@ -411,6 +436,7 @@ class Bed:
     def install(self, *outcomes: _Outcome) -> list[str | None]:
         fake, calls = _scripted_make_bundle(*outcomes)
         self._monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
+        fetches_work(self._monkeypatch)
         return calls
 
     def app(self, *scopes: Scope) -> FastAPI:
@@ -428,10 +454,12 @@ class Bed:
     ) -> tuple[Response, list[str | None], float]:
         """The response, the attempts, and how long the request was held."""
         calls = self.install(*outcomes)
-        client = self.client(*(scopes or [_scope(scope_id)]))
+        app = self.app(*(scopes or [_scope(scope_id)]))
+        answered: list[float] = []
+        app.add_middleware(_AnsweredAt, times=answered)
         started = idle_clock.now
-        resp = client.get(url or f"/scopes/{scope_id}/policy")
-        return resp, calls, idle_clock.now - started
+        resp = idle_clock.client(app).get(url or f"/scopes/{scope_id}/policy")
+        return resp, calls, answered[0] - started
 
 
 @pytest.fixture

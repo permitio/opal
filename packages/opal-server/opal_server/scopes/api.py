@@ -1498,10 +1498,11 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
     SCOPES_POLICY_BRANCH_REFRESH_INTERVAL requests a sync of the scope and is
     held for it; misses while that sync is younger than the wait are held
     too, until the same deadline, without asking again; after that, for the
-    rest of the interval, a miss gets the 409 at once. A hold that runs out
-    gets the same 409. The in-flight cap is checked
-    before any of it, so a request shed there neither requests a sync nor uses
-    up the interval, and a request holds its slot while it publishes. A hold
+    rest of the interval, a miss is raised at once, as it is when a hold runs
+    out: the route answers it a 503, or the 409 once a fetch showed that the
+    remote lacks the branch. The in-flight cap is checked before any of it, so
+    a request shed there neither requests a sync nor uses up the interval, and
+    a request holds its slot while it publishes. A hold
     that runs out without a clone answers the 503 it would have got at once.
 
     Exactly one `policy_clone_wait` count is emitted per request that reaches
@@ -1558,7 +1559,7 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
         waiting_for = "branch"
 
     # What a shed request is answered.
-    status_now = "409" if isinstance(pending, BranchHeadNotFoundError) else "503"
+    status_now = "503 or 409" if isinstance(pending, BranchHeadNotFoundError) else "503"
     cap = opal_server_config.SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT
     if holder is None:
         holder = ("scope", scope_id)
@@ -3342,14 +3343,18 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             if (kept := await _from_a_copy(exc)) is not None:
                 return kept
             may_come = False
-            if fresh is not None:
+            if fetcher.branch_can_be_a_ref():
                 # The 409 only when the remote lacks the branch too: a fetch
                 # that started since a request first missed it, and since the
-                # scope came to it, worked and did not bring it.
+                # scope came to it, worked and did not bring it. The branch is
+                # looked for after that fetch's mark, which is written once
+                # its refs are: it may have landed after the build missed it.
                 missed_since = max(_first_missed(branch_key, asked_at), changes.moved_at or 0)
-                may_come = fresh in ("failed", "timeout") or (
-                    await run_sync(fetch_mark_after, repo_path, fetcher.branch, missed_since)
+                may_come = (
+                    fresh in ("failed", "timeout")
+                    or await run_sync(fetch_mark_after, repo_path, fetcher.branch, missed_since)
                     is not True
+                    or await can_be_served(repo_path, fetcher.branch)
                 )
                 if not exc.client_disconnected:
                     # After a 409 too: the branch may be pushed later.
@@ -3357,8 +3362,9 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             if may_come:
                 if not exc.client_disconnected:
                     logger.info(
-                        "Scope {scope_id} branch is not in this server's clone, and "
-                        "no fetch of it succeeded in time ({outcome}): returning 503",
+                        "Scope {scope_id} branch was not in this server's clone, and no "
+                        "fetch since has shown that the remote lacks it (the wait for one: "
+                        "{outcome}): returning 503",
                         scope_id=scope_id,
                         outcome=fresh,
                     )

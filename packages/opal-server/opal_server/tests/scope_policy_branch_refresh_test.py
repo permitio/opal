@@ -308,6 +308,7 @@ def _script(
 
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
     monkeypatch.setattr(GitPolicyFetcher, "has_branch_ref", lambda _self: True)
+    clone_wait.fetches_work(monkeypatch)
     return calls
 
 
@@ -335,6 +336,7 @@ def _gate(monkeypatch: pytest.MonkeyPatch) -> _Gate:
 
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
     monkeypatch.setattr(GitPolicyFetcher, "has_branch_ref", lambda _self: True)
+    clone_wait.fetches_work(monkeypatch)
     return gate
 
 
@@ -667,7 +669,7 @@ def test_a_shed_request_neither_requests_a_sync_nor_uses_up_the_interval(
     # Mutation: a fixed "503" in the cap's line misreports the shed 409.
     [line] = [m["message"] for m in logs.emitted if "-request cap" in m["message"]]
     assert "branch wait" in line, line
-    assert "answering 409" in line, line
+    assert "answering 503 or 409" in line, line
 
     _script(monkeypatch, _missing, _ready)
     assert client.get("/scopes/live/policy").status_code == 200
@@ -1613,7 +1615,7 @@ def test_a_clone_deleted_during_a_branch_hold_keeps_the_hold(
 
     resp = _client(RecordingPubSub()).get("/scopes/live/policy")
 
-    assert resp.status_code == 409
+    assert (resp.status_code, resp.headers.get("retry-after")) == (503, "5")
     assert _waits(emitted) == [{"outcome": "timeout", "for": "branch"}]
 
 

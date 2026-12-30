@@ -33,6 +33,7 @@ from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeReposit
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import PutNewOnPut
+from opal_server.tests.scope_policy_clone_wait_test import fetches_work
 
 type _MakeBundle = Callable[[GitPolicyFetcher, str | None], Never]
 
@@ -202,6 +203,7 @@ def test_policy_bundle_error_logs_redact_remote_auth(
 ) -> None:
     repo = FakeScopeRepository([_scope("live"), _scope("default")])
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", make_bundle)
+    fetches_work(monkeypatch)
 
     with _captured_logs() as (text, serialized):
         response = _client(repo, tmp_path).get(f"/scopes/{requested_scope}/policy")
