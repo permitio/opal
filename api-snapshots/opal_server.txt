@@ -538,6 +538,7 @@ opal_server.redis_utils:RedisDB.scan async function (pattern)
 opal_server.redis_utils:RedisDB.scan_keys async function (pattern, count)
 opal_server.redis_utils:RedisDB.scan_pages async function (pattern)
 opal_server.redis_utils:RedisDB.set async function (key, value)
+opal_server.redis_utils:RedisDB.set_if_absent async function (key, value)
 opal_server.redis_utils:RedisDB.set_text async function (key, value)
 opal_server.redis_utils:Replacement attribute
 opal_server.scopes module
@@ -658,6 +659,7 @@ opal_server.scopes.scope_repository:ScopeRepository.open_record async function (
 opal_server.scopes.scope_repository:ScopeRepository.page async function (after, limit, allowed=...)
 opal_server.scopes.scope_repository:ScopeRepository.plan_reseal async function ()
 opal_server.scopes.scope_repository:ScopeRepository.put async function (scope)
+opal_server.scopes.scope_repository:ScopeRepository.put_new async function (scope)
 opal_server.scopes.scope_repository:ScopeRepository.put_over async function (scope, record)
 opal_server.scopes.scope_repository:ScopeRepository.read_record async function (scope_id)
 opal_server.scopes.scope_repository:ScopeRepository.sealing_key_id attribute

@@ -93,6 +93,21 @@ class FirstOnAll:
         return next((scope for scope in await self.all() if matches(scope)), None)
 
 
+class _StoresScopes(Protocol):
+    async def put(self, scope: Scope) -> None: ...
+
+
+class PutNewOnPut:
+    """``ScopeRepository.put_new`` for a fake with a ``put``, where nobody else writes.
+
+    For the fakes a PUT of a scope that is not stored yet reaches.
+    """
+
+    async def put_new(self: _StoresScopes, scope: Scope) -> bool:
+        await self.put(scope)
+        return True
+
+
 class ScopeStore:
     """The scopes it was made with, by id, in ``scopes``."""
 
@@ -143,7 +158,7 @@ class YieldingScopeStore:
         return list(self._scopes.values())
 
 
-class WritableScopeStore:
+class WritableScopeStore(PutNewOnPut):
     """The scopes it was made with and the ones put since, by id, in ``scopes``."""
 
     def __init__(self, scopes: Iterable[Scope] = ()) -> None:
@@ -161,7 +176,7 @@ class WritableScopeStore:
         self.scopes[scope.scope_id] = scope
 
 
-class EmptyScopeStore:
+class EmptyScopeStore(PutNewOnPut):
     """No scope at first; the ones put since, by id, in ``stored``."""
 
     def __init__(self) -> None:

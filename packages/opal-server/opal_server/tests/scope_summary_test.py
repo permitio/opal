@@ -277,6 +277,29 @@ def test_next_leads_through_every_scope_once(limit: int, pages: list[list[str]])
     assert [_ids(answer) for answer in answers] == pages
 
 
+def test_a_scope_that_stays_is_on_one_page_while_others_come_and_go() -> None:
+    """Scopes are stored and deleted on both sides of each page's end.
+
+    Mutation: going on from a position in the ids and not from an id leaves scopes out, or lists
+    them twice.
+    """
+    server = _Server()
+    staying = ["b", "d", "f", "h"]
+    server.store(*(git_scope(scope_id, _URL) for scope_id in [*staying, "a", "g"]))
+
+    pages = [server.summary(limit=2)]
+    del server.redis.values[_key("a")]
+    server.store(git_scope("c", _URL), git_scope("e", _URL))
+    pages.append(server.summary(limit=2, after=pages[-1]["next"]))
+    del server.redis.values[_key("g")]
+    server.store(git_scope("aa", _URL))
+    pages.append(server.summary(limit=2, after=pages[-1]["next"]))
+    pages.append(server.summary(limit=2, after=pages[-1]["next"]))
+
+    assert [_ids(page) for page in pages] == [["a", "b"], ["c", "d"], ["e", "f"], ["h"]]
+    assert pages[-1]["next"] is None
+
+
 def test_a_page_reads_its_own_records_only() -> None:
     """Mutation: reading every record and cutting the page out of them fails here."""
     server = _Server()

@@ -37,7 +37,7 @@ from opal_common.schemas.policy_source import (
 from opal_common.schemas.scopes import Scope
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
-from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE
+from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE, PutNewOnPut
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import NullPubSub as NullPubSubEndpoint
 
@@ -134,7 +134,7 @@ MASKED_DB_CONFIG = {
 }
 
 
-class InMemoryScopeRepository:
+class InMemoryScopeRepository(PutNewOnPut):
     def __init__(self) -> None:
         self._scopes: dict[str, Scope] = {}
 

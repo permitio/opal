@@ -55,6 +55,7 @@ from opal_server.scopes.api import init_scope_router, verify_branch_or_throw
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+from opal_server.tests.scope_fakes import PutNewOnPut
 
 _AUTHOR = git.Actor("test", "test@example.com")
 # Its refs/remotes/origin/ ref is 1,024 bytes, which libgit2 refuses to look
@@ -105,7 +106,7 @@ _BRANCHES_PUT_TAKES = [
 ]
 
 
-class _Scopes:
+class _Scopes(PutNewOnPut):
     def __init__(self, scopes: Iterable[Scope]) -> None:
         self.scopes = {s.scope_id: s for s in scopes}
 

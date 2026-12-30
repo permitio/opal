@@ -4,7 +4,8 @@ Whoever writes the scopes numbers each version of a scope. PUTs of one scope
 can arrive out of order (a retry, two servers behind a load balancer), and the
 one that arrived last used to win. A PUT whose revision is lower than the
 stored scope's is now answered 200 with ``{"ignored": true}``: nothing is
-stored, purged, published or synced.
+stored, purged or published, and only a fetch it forces is still asked for. One
+with the stored revision is a repeat: it is stored and tells everyone again.
 
 Comparing the revision and storing the scope are one step in Redis (a script on
 the scope's key), so two servers that get two PUTs at the same moment cannot
@@ -17,6 +18,7 @@ against the Redis on 127.0.0.1:6379 (skipped where none answers).
 
 import asyncio
 import base64
+import itertools
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -57,27 +59,45 @@ _METRIC = ("opal_server.scopes.put_ignored", None)
 class _Redis:
     """The Redis calls a PUT, a GET and a DELETE of one scope make, on a dict.
 
-    ``before_script`` holds what happens in Redis between a PUT's read of the
-    record and its script, one entry per script: another server's write.
+    ``before_write`` holds what happens in Redis between a PUT's read of the
+    record and its write over it (its script, or its SET NX of a new scope),
+    one entry per write: another server's write. ``read_between`` holds what a
+    reader gets after each command.
     """
 
     def __init__(self) -> None:
         self.values: dict[str, bytes] = {}
-        self.before_script: list[Callable[[], None]] = []
+        self.before_write: list[Callable[[], None]] = []
+        self.read_between: list[bytes | None] = []
         self.scripts = 0
         self.read_error: Exception | None = None
         self.reply_error: Exception | None = None
 
+    def others_write(self) -> None:
+        if self.before_write:
+            self.before_write.pop(0)()
+
+    def let_a_reader_in(self) -> None:
+        self.read_between.append(self.values.get("permit.io/Scope:a"))
+
     async def get(self, key: str) -> bytes | None:
         if self.read_error is not None:
             raise self.read_error
+        self.let_a_reader_in()
         return self.values.get(key)
 
-    async def set(self, key: str, value: str) -> None:
+    async def set(self, key: str, value: str, *, nx: bool = False) -> bool | None:
+        if nx:
+            self.others_write()
+            if key in self.values:
+                return None
         self.values[key] = value.encode()
+        self.let_a_reader_in()
+        return True
 
     async def delete(self, key: str) -> None:
         self.values.pop(key, None)
+        self.let_a_reader_in()
 
     def pipeline(self, *, transaction: bool) -> _Pipeline:
         assert transaction is False
@@ -106,12 +126,12 @@ class _Pipeline:
     def _run(self, key: str, expected: bytes, value: str) -> int:
         redis = self._redis
         redis.scripts += 1
-        if redis.before_script:
-            redis.before_script.pop(0)()
+        redis.others_write()
         held = redis.values.get(key, b"")
         stored = held in (expected, value.encode())
         if stored:
             redis.values[key] = value.encode()
+        redis.let_a_reader_in()
         if redis.reply_error is not None:
             raise redis.reply_error
         return int(stored)
@@ -163,6 +183,10 @@ class _Server:
     def published_on(self, topic: str) -> list[object]:
         return [data for topics, data in self.pubsub.published if topic in topics]
 
+    def syncs(self) -> list[object]:
+        """The syncs this server asked for."""
+        return self.published_on(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC)
+
     def purged(self) -> list[object]:
         """The source ids this server asked to purge."""
         return [
@@ -187,6 +211,10 @@ def _scope(revision: int | None = None, url: str = _OLD_URL, header: str = "") -
     )
 
 
+#: The sync of a PUT that tells the scope's clients whatever commit they have.
+_TELL_EVERYONE = {"scope_id": "a", "force_fetch": True, "repointed": True}
+
+
 def _source_id(url: str) -> str:
     return GitPolicyFetcher.source_id(git_scope("a", url).policy)
 
@@ -208,25 +236,31 @@ def server(
     return _Server(tmp_path)
 
 
-def test_a_put_with_a_lower_revision_changes_and_publishes_nothing(
-    server: _Server, emitted: list[tuple[str, dict[str, str] | None]]
+@pytest.mark.parametrize("force_fetch", [False, True])
+def test_a_put_with_a_lower_revision_changes_nothing_and_asks_only_for_the_fetch_it_forces(
+    server: _Server, emitted: list[tuple[str, dict[str, str] | None]], *, force_fetch: bool
 ) -> None:
-    """The late PUT names another repository and other data, and forces a fetch.
+    """The late PUT names another repository and other data.
 
-    Mutation: without the comparison it is stored, the stored scope's source
-    is purged, and its data and its sync are published.
+    The newer PUT may have forced no fetch, so the one this PUT forces is
+    still asked for, of the stored scope: the commit it announces would else
+    wait. Mutation: without the comparison it is stored, the stored scope's
+    source is purged and its data published; dropping the forced fetch, or
+    asking for it as a repoint, fails here too.
     """
     server.write(_scope(10, _NEW_URL, header="new"))
     raw = server.raw
 
     with capture_records() as logs:
-        response = server.put(_scope(9, _OLD_URL, header="old"), force_fetch=True)
+        response = server.put(_scope(9, _OLD_URL, header="old"), force_fetch=force_fetch)
 
     assert response.status_code == 200
     assert response.json() == {"ignored": True, "revision": 10}
     assert server.raw == raw
     assert server.redis.scripts == 0
-    assert server.pubsub.published == []
+    sync = {"scope_id": "a", "force_fetch": True, "repointed": False}
+    topic = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
+    assert server.pubsub.published == ([(topic, sync)] if force_fetch else [])
     assert emitted.count(_METRIC) == 1
     [line] = starting_with(logs.deployed, "Ignored a PUT of scope a")
     assert line["level"].name == "INFO"
@@ -245,10 +279,39 @@ def test_a_put_with_the_same_or_a_higher_revision_is_stored_and_synced(
     assert server.stored() == _scope(revision, _NEW_URL, header="new")
     assert server.purged() == [_source_id(_OLD_URL)]
     assert len(server.published_on("a:data:users")) == 1
-    assert server.published_on(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC) == [
-        {"scope_id": "a", "force_fetch": True, "repointed": True}
-    ]
+    assert server.syncs() == [_TELL_EVERYONE]
     assert _METRIC not in emitted
+
+
+@pytest.mark.parametrize("header", ["same", ""], ids=["data", "no-data"])
+def test_a_put_with_the_stored_revision_tells_everyone_again(server: _Server, header: str) -> None:
+    """It repeats the stored scope, which a PUT may have stored and then told nobody of.
+
+    Mutation: comparing its content alone finds nothing changed, so the
+    clients get neither the policy nor the data.
+    """
+    server.write(_scope(10, header=header))
+
+    response = server.put(_scope(10, header=header))
+
+    assert response.status_code == 201
+    assert server.stored() == _scope(10, header=header)
+    assert server.syncs() == [_TELL_EVERYONE]
+    assert len(server.published_on("a:data:users")) == (1 if header else 0)
+    assert server.purged() == []
+
+
+@pytest.mark.parametrize("revision", [11, None])
+def test_a_put_that_only_raises_the_revision_or_has_none_repeats_nothing(
+    server: _Server, revision: int | None
+) -> None:
+    """The control of the test above: the same content, and not the stored number."""
+    server.write(_scope(10, header="same"))
+
+    assert server.put(_scope(revision, header="same")).status_code == 201
+
+    assert server.syncs() == [{"scope_id": "a", "force_fetch": False, "repointed": False}]
+    assert server.published_on("a:data:users") == []
 
 
 def test_a_put_without_a_revision_is_stored_and_keeps_the_stored_one(server: _Server) -> None:
@@ -284,7 +347,7 @@ def test_after_a_delete_any_revision_is_stored(server: _Server) -> None:
 
 
 def test_a_scope_without_a_revision_is_stored_as_before(server: _Server) -> None:
-    """The record is the one a model without the field writes, stored with a plain SET.
+    """The record is the one a model without the field writes, stored with a SET and no script.
 
     Mutation: a dump that holds ``"revision":null`` fails here.
     """
@@ -307,7 +370,7 @@ def test_a_newer_scope_stored_by_another_server_meanwhile_is_kept(server: _Serve
     and purges the source of a scope it did not replace.
     """
     server.write(_scope(9, _OLD_URL))
-    server.redis.before_script = [lambda: server.write(_scope(11, _NEW_URL))]
+    server.redis.before_write = [lambda: server.write(_scope(11, _NEW_URL))]
 
     response = server.put(_scope(10, "https://git.example.test/late.git", header="late"))
 
@@ -322,7 +385,7 @@ def test_an_older_scope_stored_by_another_server_meanwhile_is_replaced(server: _
 
     The purge then names the source of the scope it did replace.
     """
-    server.redis.before_script = [lambda: server.write(_scope(10, _OLD_URL))]
+    server.redis.before_write = [lambda: server.write(_scope(10, _OLD_URL))]
 
     response = server.put(_scope(11, _NEW_URL))
 
@@ -334,21 +397,77 @@ def test_an_older_scope_stored_by_another_server_meanwhile_is_replaced(server: _
 
 def test_a_put_without_a_revision_keeps_the_one_stored_meanwhile(server: _Server) -> None:
     server.write(_scope(10, _OLD_URL))
-    server.redis.before_script = [lambda: server.write(_scope(11, _OLD_URL))]
+    server.redis.before_write = [lambda: server.write(_scope(11, _OLD_URL))]
 
     assert server.put(_scope(None, _NEW_URL)).status_code == 201
 
     assert server.stored() == _scope(11, _NEW_URL)
 
 
+def test_a_new_scope_without_a_revision_keeps_the_one_stored_meanwhile(server: _Server) -> None:
+    """It read no scope, and another server stores the first one with a number before it.
+
+    Mutation: a plain SET of a new scope drops the number, and an older PUT is stored later.
+    """
+    server.redis.before_write = [lambda: server.write(_scope(10, _OLD_URL))]
+
+    assert server.put(_scope(None, _NEW_URL)).status_code == 201
+
+    assert server.stored() == _scope(10, _NEW_URL)
+    assert server.purged() == [_source_id(_OLD_URL)]
+
+
 def test_a_scope_deleted_meanwhile_is_stored_as_a_new_one(server: _Server) -> None:
+    """The source it had is purged all the same: this PUT may be what replaced it."""
     server.write(_scope(10, _OLD_URL))
-    server.redis.before_script = [server.redis.values.clear]
+    server.redis.before_write = [server.redis.values.clear]
 
     assert server.put(_scope(11, _NEW_URL)).status_code == 201
 
     assert server.stored() == _scope(11, _NEW_URL)
-    assert server.purged() == []
+    assert server.purged() == [_source_id(_OLD_URL)]
+
+
+@pytest.mark.parametrize(
+    ("before", "revision", "meanwhile"),
+    [(10, 11, 10), (10, None, 11), (None, 11, 10)],
+    ids=["numbered", "unnumbered", "first-number"],
+)
+def test_what_a_put_changes_is_collected_over_all_its_tries(
+    server: _Server, before: int | None, revision: int | None, meanwhile: int
+) -> None:
+    """The first try reads the old scope; the second finds the PUT's own content stored.
+
+    So does a PUT whose write was stored while its reply was lost, when
+    another write came before the client sent it again: only this request
+    knows what the scope was before. Mutation: judging by the last record read
+    purges nothing, publishes no data and asks for a sync that tells nobody.
+    """
+    server.write(_scope(before, _OLD_URL, header="old"))
+    server.redis.before_write = [lambda: server.write(_scope(meanwhile, _NEW_URL, header="new"))]
+
+    assert server.put(_scope(revision, _NEW_URL, header="new")).status_code == 201
+
+    assert server.redis.scripts == 2
+    assert server.purged() == [_source_id(_OLD_URL)]
+    assert len(server.published_on("a:data:users")) == 1
+    assert server.syncs() == [_TELL_EVERYONE]
+
+
+def test_a_new_scope_whose_reply_was_lost_still_tells_everyone(server: _Server) -> None:
+    """The client sends the SET NX again, which finds what the first one stored.
+
+    Mutation: judging by the last record read, the PUT's own, asks for a sync that tells nobody
+    and publishes no data.
+    """
+    scope = _scope(None, _NEW_URL, header="new")
+    server.redis.before_write = [lambda: server.write(scope)]
+
+    assert server.put(scope).status_code == 201
+
+    assert server.stored() == scope
+    assert len(server.published_on("a:data:users")) == 1
+    assert server.syncs() == [_TELL_EVERYONE]
 
 
 def test_a_scope_that_keeps_changing_is_answered_503_with_nothing_published(
@@ -356,7 +475,7 @@ def test_a_scope_that_keeps_changing_is_answered_503_with_nothing_published(
 ) -> None:
     """Another write lands before each script: the PUT gives up, and says when to come back."""
     server.write(_scope(1, _OLD_URL))
-    server.redis.before_script = [
+    server.redis.before_write = [
         lambda revision=revision: server.write(_scope(revision, _OLD_URL))
         for revision in range(2, 2 + 2 * scopes_api._PUT_TRIES)
     ]
@@ -370,13 +489,46 @@ def test_a_scope_that_keeps_changing_is_answered_503_with_nothing_published(
     assert server.pubsub.published == []
 
 
-def test_a_record_that_cannot_be_read_is_replaced(server: _Server) -> None:
-    """As without a revision: a broken record must not block the PUT that repairs it."""
-    server.redis.values["permit.io/Scope:a"] = b'{"scope_id": "a"'
+@pytest.mark.parametrize("revision", [3, None])
+@pytest.mark.parametrize(
+    "record",
+    [b'{"scope_id": "a"', b"opal-sealed", b""],
+    ids=["cut-off", "not-json", "empty"],
+)
+def test_a_record_that_cannot_be_read_is_replaced(
+    server: _Server, record: bytes, revision: int | None
+) -> None:
+    """It counts as one without a number, and never blocks the PUT that repairs it.
 
-    assert server.put(_scope(3)).status_code == 201
+    Mutation: a SET NX alone never replaces the empty one, and the PUT ends in a 503.
+    """
+    server.redis.values["permit.io/Scope:a"] = record
 
-    assert server.stored() == _scope(3)
+    assert server.put(_scope(revision)).status_code == 201
+
+    assert server.stored() == _scope(revision)
+    assert server.syncs() == [_TELL_EVERYONE]
+
+
+@pytest.mark.parametrize(
+    ("stored", "revision"),
+    [(None, None), (None, 11), (10, None), (10, 10), (10, 11), (10, 9)],
+)
+def test_a_reader_always_finds_the_old_scope_or_the_new_one(
+    server: _Server, stored: int | None, revision: int | None
+) -> None:
+    """A reader comes after each command that the PUT sends to Redis.
+
+    A client that finds no scope starts without its policy. Mutation: deleting the record before
+    storing the new one lets the reader find none.
+    """
+    server.write(_scope(stored, _OLD_URL))
+    old = server.raw
+
+    assert server.put(_scope(revision, _NEW_URL)).status_code in {200, 201}
+
+    assert server.redis.read_between
+    assert set(server.redis.read_between) <= {old, server.raw}
 
 
 def test_a_store_that_cannot_be_read_does_not_pass_for_a_scope_without_a_revision(
@@ -406,6 +558,27 @@ def test_a_script_that_ran_and_lost_its_reply_still_purges_the_old_source(
 
     assert server.stored() == _scope(11, _NEW_URL)
     assert server.purged() == [_source_id(_OLD_URL)]
+
+
+def test_a_put_that_was_stored_and_failed_is_made_up_for_by_its_repeat(server: _Server) -> None:
+    """So the failed one logs no WARNING of what a retry loses, as one without a revision does.
+
+    Mutation: treating the stored revision like a higher one tells no client of the new policy
+    and data.
+    """
+    server.write(_scope(10, _OLD_URL, header="old"))
+    server.redis.reply_error = RedisConnectionError("lost after the script ran")
+    with capture_records() as logs, pytest.raises(RedisConnectionError):
+        server.put(_scope(11, _NEW_URL, header="new"))
+    assert server.syncs() == []
+    assert not starting_with(logs.emitted, "Repoint of scope a")
+    assert not starting_with(logs.emitted, "The data update of scope a")
+    server.redis.reply_error = None
+
+    assert server.put(_scope(11, _NEW_URL, header="new")).status_code == 201
+
+    assert server.syncs() == [_TELL_EVERYONE]
+    assert len(server.published_on("a:data:users")) == 1
 
 
 def test_a_scope_is_read_with_its_revision_and_without_the_field_when_it_has_none(
@@ -462,6 +635,51 @@ async def test_redis_stores_a_value_only_over_the_one_that_was_read(
     assert await store.db.replace_many([(store.key("a"), expected, "new")]) == [stored]
 
     assert await store.admin.get(store.key("a")) == after
+
+
+@requires_redis
+@pytest.mark.asyncio
+async def test_redis_stores_a_new_value_only_where_there_is_none(store: _Store) -> None:
+    """Mutation: a SET without NX replaces the first value."""
+    stored = [await store.db.set_if_absent(store.key("a"), value) for value in ["one", "two"]]
+
+    assert stored == [True, False]
+    assert await store.admin.get(store.key("a")) == b"one"
+
+
+@pytest.mark.parametrize("compared", [True, False], ids=["script", "set"])
+@requires_redis
+@pytest.mark.asyncio
+async def test_a_reader_finds_a_value_while_it_is_replaced(
+    store: _Store, *, compared: bool
+) -> None:
+    """A second client reads for as long as the value is replaced, 200 times over.
+
+    Mutation: a DEL and a SET in place of either write let it find no value.
+    """
+    key = store.key("a")
+    values = [f"value-{n}" for n in range(201)]
+    await store.admin.set(key, values[0])
+    is_reading, is_done = asyncio.Event(), asyncio.Event()
+
+    async def _read() -> set[bytes | str | None]:
+        found: set[bytes | str | None] = set()
+        while not is_done.is_set():
+            found.add(await store.admin.get(key))
+            is_reading.set()
+        return found
+
+    async with asyncio.TaskGroup() as tasks:
+        reader = tasks.create_task(_read())
+        await is_reading.wait()
+        for held, value in itertools.pairwise(values):
+            if compared:
+                assert await store.db.replace_many([(key, held.encode(), value)]) == [True]
+            else:
+                await store.db.set_text(key, value)
+        is_done.set()
+
+    assert reader.result() <= {value.encode() for value in values}
 
 
 @requires_redis

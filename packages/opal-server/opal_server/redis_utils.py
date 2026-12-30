@@ -63,7 +63,8 @@ class RedisDB:
         # is down fails the second try too. GET, SET, DEL, SCAN and a
         # pipeline of GETs can each be sent twice, and so can replace_many()'s
         # pipeline: a key it stored before its connection was lost is reported
-        # as stored, unless another write changed it in between.
+        # as stored, unless another write changed it in between. set_if_absent()
+        # reports such a key as not stored.
         #
         # RESP2, as every redis-py before 8 spoke, unless the URL's query says
         # protocol=3 (the URL's parameters win). redis-py 8 opens each
@@ -112,6 +113,20 @@ class RedisDB:
             value: The text to store.
         """
         await self._redis.set(key, value)
+
+    async def set_if_absent(self, key: str, value: str) -> bool:
+        """Store ``value`` under ``key``, unless Redis holds a value there.
+
+        Args:
+            key: The key to store under.
+            value: The text to store.
+
+        Returns:
+            Whether it was stored. False can also mean that it was, and that
+            the connection was lost before the reply: the client sends the
+            command again, which then finds the key set.
+        """
+        return bool(await self._redis.set(key, value, nx=True))
 
     async def replace_many(self, replacements: Sequence[Replacement]) -> list[bool]:
         """Store each ``(key, expected, value)``'s value only while its key holds ``expected``.

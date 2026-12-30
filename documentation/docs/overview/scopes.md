@@ -181,8 +181,9 @@ example the time of the change or a row's version in a database:
 
 | The stored scope has | The `PUT` has | What happens |
 | --- | --- | --- |
-| `revision` 10 | `revision` 9 | Ignored: `200` with `{"ignored": true, "revision": 10}`. Nothing is stored, no client is told anything, and no repository is fetched. The server logs it at INFO and counts [`opal_server.scopes.put_ignored`](/tutorials/monitoring_opal#scope-git-metrics). |
-| `revision` 10 | `revision` 10 or 11 | Stored, `201` |
+| `revision` 10 | `revision` 9 | Ignored: `200` with `{"ignored": true, "revision": 10}`. Nothing is stored, and no client is sent the older data. Only a fetch asked for with `force_fetch=true` still happens, of the stored scope's repository. The server logs it at INFO and counts [`opal_server.scopes.put_ignored`](/tutorials/monitoring_opal#scope-git-metrics). |
+| `revision` 10 | `revision` 11 | Stored, `201` |
+| `revision` 10 | `revision` 10 | Stored, `201`. Taken for a repeat: the repository is fetched, and the scope's clients are told of its policy and sent its data entries again, whether anything changed or not |
 | `revision` 10 | none | Stored, `201`; the scope keeps `revision` 10 |
 | none | any, or none | Stored, `201` |
 
@@ -191,10 +192,14 @@ example the time of the change or a row's version in a database:
   requests keep changing the scope, a `PUT` tries 5 times and then answers `503`
   with `Retry-After: 1`: nothing was stored, so send it again. The step is a
   script: a Redis user limited by an ACL needs the `EVAL` command for it.
+- Send a `PUT` that failed again with the same number. The server may have stored
+  the scope and failed before it told the scope's clients, and the repeat makes
+  up for that. Give each new version a new number: a repeat costs a fetch, and
+  makes the scope's clients load their data again.
 - Send the number with every `PUT` of a scope. A `PUT` without one is not
-  compared: it replaces the stored scope, however new that is. One that is stored
-  at the same moment as the scope's first `PUT` with a number can also drop that
-  number.
+  compared: it replaces the stored scope, however new that is. One that replaces
+  a scope without a number, at the same moment as the scope's first `PUT` with
+  one, can also drop that number.
 - `DELETE /scopes/<scope_id>` removes the number with the scope. So to go back
   from a number that was set too high, delete the scope and `PUT` it again. It
   also means that a `PUT` that arrives after the `DELETE` creates the scope
@@ -228,10 +233,11 @@ reconnecting. The client fetches a pushed entry once: an entry's
 `periodic_update_interval` polling starts at the client's next connect. A
 `PUT` that leaves `data` as it was publishes no data update. Each entry goes
 out whole, as `GET /scopes/<scope_id>/data` serves it.
-A `PUT` that fails before the data update was published logs a WARNING: when
-the store kept the record anyway, a retry finds the data stored and publishes
-nothing, and the scope's connected clients get the new entries when they next
-connect.
+A `PUT` without a [`revision`](#scope-revision) that fails before the data update
+was published logs a WARNING: when the store kept the record anyway, a retry
+finds the data stored and publishes nothing, and the scope's connected clients
+get the new entries when they next connect. A retry with the same `revision`
+publishes them.
 
 `POST /scopes/<scope_id>/data/update` publishes its entries with the same
 topics, on those topics.

@@ -472,6 +472,25 @@ class ScopeRepository:
             return
         await self._redis_db.set_text(key, self._sealed(scope))
 
+    async def put_new(self, scope: Scope) -> bool:
+        """Store ``scope`` as ``put`` does, but only while no scope is stored under its id.
+
+        Args:
+            scope: The scope to store.
+
+        Returns:
+            Whether it was stored. When False, read the scope again: another
+            write stored one, or this one did and the reply was lost.
+        """
+        key = self._redis_key(scope.scope_id)
+        if await self._redis_db.set_if_absent(key, self._record(scope)):
+            return True
+        if await self._redis_db.get(key) != b"":
+            return False
+        # An empty value is no scope to any reader, and must not keep one out.
+        await self.put(scope)
+        return True
+
     async def put_over(self, scope: Scope, record: bytes) -> bool:
         """Store ``scope`` as ``put`` does, but only over the record ``read_record`` read.
 
@@ -486,11 +505,14 @@ class ScopeRepository:
             Whether it was stored: False when the scope was stored or
             deleted since ``record`` was read.
         """
-        text = scope.model_dump_json() if self.sealing_key_id is None else self._sealed(scope)
         [stored] = await self._redis_db.replace_many(
-            [(self._redis_key(scope.scope_id), record, text)]
+            [(self._redis_key(scope.scope_id), record, self._record(scope))]
         )
         return stored
+
+    def _record(self, scope: Scope) -> str:
+        """The record ``put`` stores for ``scope``."""
+        return scope.model_dump_json() if self.sealing_key_id is None else self._sealed(scope)
 
     def _sealed(self, scope: Scope) -> str:
         return self._keys.seal(scope.scope_id, scope.model_dump_json().encode("utf-8"))

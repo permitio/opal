@@ -42,6 +42,7 @@ from opal_server.scopes.service import ScopesService
 from opal_server.tests.data_config_external_fetch_test import _fetch_setting
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
+from opal_server.tests.scope_fakes import PutNewOnPut
 from opal_server.tests.scoped_topic_subscriptions_test import _serving
 
 _URL = "http://data.example.test/acme"
@@ -69,7 +70,7 @@ def _scope(
     )
 
 
-class _Scopes:
+class _Scopes(PutNewOnPut):
     def __init__(self, scopes: Iterable[Scope] = ()) -> None:
         self.records = {scope.scope_id: scope for scope in scopes}
         self.unreadable = False

@@ -23,11 +23,11 @@ from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeReposit
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
-from opal_server.tests.scope_fakes import FirstOnAll
+from opal_server.tests.scope_fakes import FirstOnAll, PutNewOnPut
 from opal_server.tests.scope_fakes import git_scope as _scope
 
 
-class FakeScopeRepository(FirstOnAll):
+class FakeScopeRepository(FirstOnAll, PutNewOnPut):
     def __init__(self, scopes: list[Scope]) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
 

@@ -105,10 +105,11 @@ _RETRY_AFTER_CLONE_IN_PROGRESS = "30"
 _RETRY_AFTER_SOURCE_REFUSED = "60"
 _RETRY_AFTER_SCOPE_BUSY = "1"
 
-# How often a PUT that has a revision, or replaces a scope that has one, reads
-# the stored record and tries to store over it. A try fails only when another
-# write of the same scope was stored in between, so this many in a row is a
-# burst of writes, which the caller's own retry spreads out.
+# How often a PUT reads the stored record and tries to store over it, when it
+# has a revision, replaces a scope that has one, or finds no scope stored. A
+# try fails only when another write of the same scope was stored in between, or
+# when Redis's reply to this one was lost, so this many in a row is a burst of
+# writes, which the caller's own retry spreads out.
 _PUT_TRIES = 5
 
 # How often, at most, a worker logs one scope's refused policy requests at
@@ -1796,10 +1797,64 @@ class _PreviousRecord:
     data_changed: bool = True
     #: The stored scope's revision, when it has one.
     revision: int | None = None
+    #: Whether no scope was stored: the PUT then stores one only while there
+    #: is still none.
+    is_missing: bool = False
     #: The record itself (ScopeRepository.read_record) when a revision is
-    #: involved: the PUT then stores over this one and no other. None: it
-    #: replaces whatever is stored.
+    #: involved: the PUT then stores over this one and no other. None, and a
+    #: scope was stored: it replaces whatever is stored.
     record: bytes | None = None
+
+
+class _PutChanges:
+    """What a PUT changes, against every record it was compared with and not the last alone.
+
+    A PUT is compared again when its write was refused, and a refused write
+    may have been stored all the same: the Redis client sends it again when
+    the connection is lost before the reply, and the second one finds the key
+    changed. The PUT then reads its own record, or one that replaced it, which
+    may differ from it in nothing.
+    """
+
+    def __init__(self, scope_in: Scope) -> None:
+        self._scope_in = scope_in
+        self._source_id = (
+            GitPolicyFetcher.source_id(scope_in.policy)
+            if isinstance(scope_in.policy, GitPolicyScopeSource)  # ty: ignore[redundant-condition-strict]  # guards other source types
+            else None
+        )
+        #: The clone path of each other source the scope had, by source id: to purge.
+        self.old_sources: dict[str, str] = {}
+        #: Whether the scope's clients are told of its policy whatever commit
+        #: they were last told of.
+        self.repointed = False
+        #: Whether the scope's connected clients are sent its data entries.
+        self.data_changed = False
+
+    def add(self, previous: _PreviousRecord) -> None:
+        """Add what the PUT changes in ``previous``.
+
+        A stored scope with the PUT's own revision counts as changed in
+        everything: the PUT is a repeat, maybe of one that was stored and
+        broke off before it told anyone.
+        """
+        is_repeat = (
+            self._scope_in.revision is not None and self._scope_in.revision == previous.revision
+        )
+        self.data_changed |= is_repeat or previous.data_changed
+        # The source id names a clone, and with the default single shard every
+        # branch of a repository shares one, so it does not see a branch change.
+        self.repointed |= (
+            is_repeat
+            or previous.source_id != self._source_id
+            or previous.branch not in (None, self._scope_in.policy.branch)
+        )
+        if (
+            previous.source_id is not None
+            and previous.clone_path is not None
+            and previous.source_id != self._source_id
+        ):
+            self.old_sources[previous.source_id] = previous.clone_path
 
 
 async def _previous_record(scopes: ScopeRepository, scope_in: Scope) -> _PreviousRecord:
@@ -1825,6 +1880,7 @@ async def _replaced_by(scope_in: Scope, stored: Awaitable[Scope]) -> _PreviousRe
     old_clone_path: str | None = None
     old_branch: str | None = None
     old_revision: int | None = None
+    is_missing = False
     # Unknown until the stored record is read: an unreadable one counts as
     # changed.
     data_changed = True
@@ -1842,7 +1898,7 @@ async def _replaced_by(scope_in: Scope, stored: Awaitable[Scope]) -> _PreviousRe
                 )
             )
     except ScopeNotFoundError:
-        pass  # brand-new scope — nothing to repoint away from
+        is_missing = True  # brand-new scope — nothing to repoint away from
     except Exception as e:  # noqa: BLE001  # an unreadable old record must not block the PUT (logged)
         # An unreadable old record must not block the overwrite that
         # fixes it. Its source_id is unknowable anyway, so no purge can be
@@ -1859,6 +1915,7 @@ async def _replaced_by(scope_in: Scope, stored: Awaitable[Scope]) -> _PreviousRe
         branch=old_branch,
         data_changed=data_changed,
         revision=old_revision,
+        is_missing=is_missing,
     )
 
 
@@ -1869,18 +1926,76 @@ async def _store_over(scopes: ScopeRepository, scope_in: Scope, previous: _Previ
     that comes late is still told from a newer one.
 
     Returns:
-        False when a revision is involved and the stored record is no longer
-        ``previous``: nothing was stored.
+        False when the stored record was no longer ``previous``, for a PUT
+        that involves a revision or found no scope: read it again.
     """
-    if previous.record is None:
-        await scopes.put(scope_in)
-    else:
+    if previous.record is not None:
         if scope_in.revision is None:
             scope_in = scope_in.model_copy(update={"revision": previous.revision})
-        if not await scopes.put_over(scope_in, previous.record):
-            return False
-    warn_of_an_unused_ssh_key(scope_in)
-    return True
+        stored = await scopes.put_over(scope_in, previous.record)
+    elif previous.is_missing:
+        stored = await scopes.put_new(scope_in)
+    else:
+        await scopes.put(scope_in)
+        stored = True
+    if stored:
+        warn_of_an_unused_ssh_key(scope_in)
+    return stored
+
+
+def _can_publish(scope_id: str, data_update: DataUpdate) -> bool:
+    """Whether the data update of a PUT of ``scope_id`` has entries and can be broadcast.
+
+    Asked before anything is stored: a refused update must leave no state
+    behind, or a retry would find the data stored and publish nothing.
+
+    Raises:
+        HTTPException: the update is over the server's size limit.
+    """
+    if not data_update.entries:
+        return False
+    refuse_oversized_data_update(data_update)
+    # The scope is stored and synced without it: its clients get its data
+    # entries when they connect.
+    broadcast_bytes = broadcast_too_big(data_update)
+    if not broadcast_bytes:
+        return True
+    logger.error(
+        "The data update of scope {scope_id} is {size} bytes as a "
+        "broadcast, too big for Postgres's NOTIFY, the broadcaster "
+        "backbone: not published. The scope is stored and synced; its "
+        "clients get its data entries when they next connect",
+        scope_id=scope_id,
+        size=broadcast_bytes,
+    )
+    return False
+
+
+def _warn_of_what_a_retry_loses(scope_id: str, *, repointed: bool, unpublished: bool) -> None:
+    """Log what no retry of a failed PUT without a revision makes up for.
+
+    If the record was stored, the retry finds nothing changed. A retry with a
+    revision finds its own, and asks for everything again.
+    """
+    # For a create too: an earlier scope with this id can have left its ref
+    # in a clone that outlived its delete, and then the retry's sync finds
+    # that ref equal to the branch head and notifies nobody.
+    if repointed:
+        logger.warning(
+            "Repoint of scope {scope_id} failed before its sync was "
+            "requested. If the record was stored, a retry will not force "
+            "the notify: clients whose head did not move are not told",
+            scope_id=scope_id,
+        )
+    if unpublished:
+        logger.warning(
+            "The data update of scope {scope_id} was not published: the "
+            "request failed before or while publishing it. If the record "
+            "was stored, a retry will not publish it either: the scope's "
+            "connected clients get its new data entries when they next "
+            "connect",
+            scope_id=scope_id,
+        )
 
 
 def _require_a_ref_name(fetcher: GitPolicyFetcher, branch: str, scope_id: str) -> None:
@@ -2047,12 +2162,13 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         responses={
             status.HTTP_200_OK: {
                 "description": "Ignored: the stored scope has a higher revision, the "
-                "one in the answer. Nothing was stored or published",
+                "one in the answer. Nothing was stored; with force_fetch, the stored "
+                "scope's repository is fetched",
                 "content": {"application/json": {"example": {"ignored": True, "revision": 10}}},
             },
             status.HTTP_503_SERVICE_UNAVAILABLE: {
-                "description": "Not stored: other PUTs of the scope were stored each "
-                "time its revision was compared. Send it again"
+                "description": "Not stored: other requests changed the scope at each "
+                "try to store it. Send it again"
             },
         },
     )
@@ -2078,13 +2194,22 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             [topic for entry in scoped_data.entries for topic in entry.topics],
             "store",
         )
+        verify_private_key_or_throw(scope_in)
+        verify_source_auth_or_throw(scope_in)
+        verify_branch_or_throw(scope_in)
+        verify_source_url_or_throw(scope_in)
+        verify_source_can_sync_or_throw(scope_in)
+
+        changes = _PutChanges(scope_in)
         for _ in range(_PUT_TRIES):
-            answer = await _put_over_previous(scope_in, scoped_data, force_fetch=force_fetch)
+            answer = await _put_over_previous(
+                scope_in, scoped_data, changes, force_fetch=force_fetch
+            )
             if answer is not None:
                 return answer
         logger.warning(
             "Scope {scope_id} was not stored: it was changed by another request "
-            "each of the {tries} times its revision was compared",
+            "at each of the {tries} tries to store it",
             scope_id=scope_in.scope_id,
             tries=_PUT_TRIES,
         )
@@ -2094,74 +2219,65 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             headers={"Retry-After": _RETRY_AFTER_SCOPE_BUSY},
         )
 
+    async def _request_sync(scope_id: str, *, force_fetch: bool, repointed: bool) -> None:
+        """Ask every server's leader to sync the stored scope ``scope_id``."""
+        force_fetch_str = " (force fetch)" if force_fetch else ""
+        logger.info("Sync scope: {}{}", scope_id, force_fetch_str)
+        await pubsub_endpoint.publish(
+            opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
+            {
+                "scope_id": scope_id,
+                "force_fetch": force_fetch or repointed,
+                "repointed": repointed,
+            },
+        )
+
+    async def _ignore_put(scope_in: Scope, stored_revision: int, *, force_fetch: bool) -> Response:
+        """Answer a PUT whose revision is lower than the stored scope's, which stays as it is.
+
+        A fetch it forces is still asked for, of what is stored. The newer PUT
+        may have forced none, and then the commit this one announces would
+        wait until something else fetches the repository.
+        """
+        logger.info(
+            "Ignored a PUT of scope {scope_id}: its revision {revision} is lower "
+            "than the stored scope's, {stored_revision}",
+            scope_id=scope_in.scope_id,
+            revision=scope_in.revision,
+            stored_revision=stored_revision,
+        )
+        metrics.increment(_PUT_IGNORED_METRIC)
+        if force_fetch:
+            await _request_sync(scope_in.scope_id, force_fetch=True, repointed=False)
+        return JSONResponse({"ignored": True, "revision": stored_revision})
+
     async def _put_over_previous(
-        scope_in: Scope, scoped_data: DataSourceConfig, *, force_fetch: bool
+        scope_in: Scope, scoped_data: DataSourceConfig, changes: _PutChanges, *, force_fetch: bool
     ) -> Response | None:
         """Store the scope of a PUT over the record stored now, and publish what changed.
 
+        What it changes in that record is added to ``changes``, which holds
+        what the earlier tries of this PUT found.
+
         Returns:
             The answer; None when another request changed the record after it
-            was read here: nothing was stored or published, and the caller
-            reads it again.
+            was read here: nothing was published, and the caller reads it
+            again.
         """
         previous = await _previous_record(scopes, scope_in)
-        old_source_id = previous.source_id
-
-        verify_private_key_or_throw(scope_in)
-        verify_source_auth_or_throw(scope_in)
-        verify_branch_or_throw(scope_in)
-        verify_source_url_or_throw(scope_in)
-        verify_source_can_sync_or_throw(scope_in)
-
         if (
             scope_in.revision is not None
             and previous.revision is not None
             and scope_in.revision < previous.revision
         ):
-            logger.info(
-                "Ignored a PUT of scope {scope_id}: its revision {revision} is lower "
-                "than the stored scope's, {stored_revision}",
-                scope_id=scope_in.scope_id,
-                revision=scope_in.revision,
-                stored_revision=previous.revision,
-            )
-            metrics.increment(_PUT_IGNORED_METRIC)
-            return JSONResponse({"ignored": True, "revision": previous.revision})
+            return await _ignore_put(scope_in, previous.revision, force_fetch=force_fetch)
 
-        new_source_id = (
-            GitPolicyFetcher.source_id(scope_in.policy)
-            if isinstance(scope_in.policy, GitPolicyScopeSource)  # ty: ignore[redundant-condition-strict]  # guards other source types
-            else None
-        )
-        # The source id names a clone, and with the default single shard every
-        # branch of a repository shares one, so it does not see a branch change.
-        repointed = old_source_id != new_source_id or (
-            isinstance(scope_in.policy, GitPolicyScopeSource)
-            and previous.branch is not None
-            and previous.branch != scope_in.policy.branch
-        )
-        publish_data = previous.data_changed and bool(scoped_data.entries)
+        changes.add(previous)
         data_update = DataUpdate(
             entries=scoped_data.entries,
             reason=f"Scope '{scope_in.scope_id}' data source configuration updated",
         )
-        if publish_data:
-            # Before anything is stored: a refused update must leave no state
-            # behind, or a retry would find the data stored and publish nothing.
-            refuse_oversized_data_update(data_update)
-            # The scope is stored and synced without it: its clients get its
-            # data entries when they connect.
-            broadcast_bytes = broadcast_too_big(data_update)
-            if broadcast_bytes:
-                logger.error(
-                    "The data update of scope {scope_id} is {size} bytes as a "
-                    "broadcast, too big for Postgres's NOTIFY, the broadcaster "
-                    "backbone: not published. The scope is stored and synced; its "
-                    "clients get its data entries when they next connect",
-                    scope_id=scope_in.scope_id,
-                    size=broadcast_bytes,
-                )
-                publish_data = False
+        publish_data = changes.data_changed and _can_publish(scope_in.scope_id, data_update)
         data_published = False
         # Until the store says it was not: one that fails may have stored it.
         stored = True
@@ -2171,38 +2287,36 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             finally:
                 # The repoint purge must stay reachable even when put() raises an
                 # ambiguous outcome (committed server-side, error surfaced to the
-                # client): a retry would see old_source_id == new_source_id
-                # already (the store was updated) and never re-trigger the purge,
-                # orphaning the old source permanently. Same channel/handlers as
-                # delete — over-publishing self-heals, since the leader
-                # sibling-checks and a source still shared by another scope
-                # survives.
-                if stored and old_source_id is not None and old_source_id != new_source_id:
-                    await pubsub_endpoint.publish(
-                        [opal_server_config.SCOPES_PURGE_CHANNEL],
-                        ScopePurgeCommand(
-                            source_id=old_source_id,
-                            clone_path=previous.clone_path,  # ty: ignore[invalid-argument-type]  # set with source_id
-                            scope_id=scope_in.scope_id,
-                            reason="repoint",
-                        ).model_dump(),
-                    )
+                # client): a retry would see the new source stored already and
+                # never re-trigger the purge, orphaning the old source
+                # permanently. Same channel/handlers as delete — over-publishing
+                # self-heals, since the leader sibling-checks and a source still
+                # shared by another scope survives.
+                if stored:
+                    for source_id, clone_path in changes.old_sources.items():
+                        await pubsub_endpoint.publish(
+                            [opal_server_config.SCOPES_PURGE_CHANNEL],
+                            ScopePurgeCommand(
+                                source_id=source_id,
+                                clone_path=clone_path,
+                                scope_id=scope_in.scope_id,
+                                reason="repoint",
+                            ).model_dump(),
+                        )
             if not stored:
                 return None
 
             # A client fetches its scope's data entries only when it connects:
             # one connected before the scope was stored, or before its data
             # changed, gets them from this update. Published as soon as the
-            # record is stored, because a retry of a request that fails after
-            # this point finds the data stored and publishes nothing.
+            # record is stored, because a retry without a revision, of a request
+            # that fails after this point, finds the data stored and publishes
+            # nothing.
             if publish_data:
                 await DataUpdatePublisher(
                     ServerSideTopicPublisher(pubsub_endpoint)
                 ).publish_data_updates(data_update)
                 data_published = True
-
-            force_fetch_str = " (force fetch)" if force_fetch else ""
-            logger.info("Sync scope: {}{}", scope_in.scope_id, force_fetch_str)
 
             # All server replicas (leaders) should sync the scope. A repoint (the
             # source or branch changed, or there was no readable previous record)
@@ -2217,38 +2331,21 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             #
             # The flag is lost when put() stored the record and then raised, or a
             # publish raised after it: the retry sees old == new. The request that
-            # loses it logs so below. A server without this change never sets it.
-            # Either way the sync notifies only when the head differs from the
-            # clone's scope ref, as before, so don't repoint scopes while servers
-            # are mid-rollout, and a retried repoint is not guaranteed to tell
-            # clients whose head did not move.
-            await pubsub_endpoint.publish(
-                opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
-                {
-                    "scope_id": scope_in.scope_id,
-                    "force_fetch": force_fetch or repointed,
-                    "repointed": repointed,
-                },
+            # loses it logs so below. A retry with a revision finds its own stored
+            # and sets it again (_PutChanges.add). A server without this change
+            # never sets it. Either way the sync notifies only when the head
+            # differs from the clone's scope ref, as before, so don't repoint
+            # scopes while servers are mid-rollout, and a retried repoint without
+            # a revision is not guaranteed to tell clients whose head did not move.
+            await _request_sync(
+                scope_in.scope_id, force_fetch=force_fetch, repointed=changes.repointed
             )
         except Exception:
-            # For a create too: an earlier scope with this id can have left its ref
-            # in a clone that outlived its delete, and then the retry's sync finds
-            # that ref equal to the branch head and notifies nobody.
-            if repointed:
-                logger.warning(
-                    "Repoint of scope {scope_id} failed before its sync was "
-                    "requested. If the record was stored, a retry will not force "
-                    "the notify: clients whose head did not move are not told",
-                    scope_id=scope_in.scope_id,
-                )
-            if publish_data and not data_published:
-                logger.warning(
-                    "The data update of scope {scope_id} was not published: the "
-                    "request failed before or while publishing it. If the record "
-                    "was stored, a retry will not publish it either: the scope's "
-                    "connected clients get its new data entries when they next "
-                    "connect",
-                    scope_id=scope_in.scope_id,
+            if scope_in.revision is None:
+                _warn_of_what_a_retry_loses(
+                    scope_in.scope_id,
+                    repointed=changes.repointed,
+                    unpublished=publish_data and not data_published,
                 )
             raise
 

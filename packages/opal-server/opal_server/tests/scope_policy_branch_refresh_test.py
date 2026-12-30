@@ -59,7 +59,7 @@ from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeReposit
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask
 from opal_server.tests import scope_policy_clone_wait_test as clone_wait
-from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
+from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT, PutNewOnPut
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import live_scope as _scope
 from opal_server.tests.scope_policy_clone_wait_test import idle_clock
@@ -78,7 +78,7 @@ AUTHOR = git.Actor("test", "test@example.com")
 type _Topics = str | list[str]
 
 
-class FakeScopeRepository:
+class FakeScopeRepository(PutNewOnPut):
     def __init__(self, scopes: Iterable[Scope]) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
 
