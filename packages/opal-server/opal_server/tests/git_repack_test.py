@@ -5959,6 +5959,24 @@ def _shim_git_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: 
     return _shim_git(tmp_path, monkeypatch, '" --version "', f"echo 'git version {version}'\n")
 
 
+def _needs_a_git_that_repacks_geometrically() -> None:
+    """Skip a test that expects a geometric repack where git is older than 2.42.
+
+    OPAL repacks in full there (git_cli.GEOMETRIC_GIT_VERSION). With
+    TESTS_REQUIRE_GEOMETRIC_REPACK=1 in the environment, as in CI, the test
+    fails instead: a skip would let it pass without running.
+    """
+    version = git_cli._git_version(_git_on_path())
+    if version is not None and version >= git_cli.GEOMETRIC_GIT_VERSION:
+        return
+    needed = ".".join(map(str, git_cli.GEOMETRIC_GIT_VERSION))
+    found = ".".join(map(str, version)) if version is not None else "of an unknown version"
+    reason = f"needs git {needed} or later, and this is git {found}"
+    if os.environ.get("TESTS_REQUIRE_GEOMETRIC_REPACK") == "1":
+        pytest.fail(f"TESTS_REQUIRE_GEOMETRIC_REPACK=1 and the test {reason}")
+    pytest.skip(reason)
+
+
 def _repack_tags(calls: _Emitted) -> list[_Tags]:
     return [
         tags for metric, tags in calls["increment"] if metric == "opal_server.scopes.git_repack"
@@ -5972,6 +5990,52 @@ def _an_hour_later(clone_path: Path) -> None:
     a_day_ago = time.time() - 86400
     os.utime(marker, (a_day_ago, a_day_ago))
     assert not git_fetcher._repack_failed_recently(clone_path)
+
+
+_NEEDS_2_42 = "needs git 2.42 or later, and this is git"
+_REQUIRED = "TESTS_REQUIRE_GEOMETRIC_REPACK=1 and the test"
+
+
+@pytest.mark.parametrize(
+    ("version", "required", "ending"),
+    [
+        ("2.41.3", None, (pytest.skip.Exception, f"{_NEEDS_2_42} 2.41.3")),
+        ("2.41.3", "0", (pytest.skip.Exception, f"{_NEEDS_2_42} 2.41.3")),
+        ("2.41.3", "1", (pytest.fail.Exception, f"{_REQUIRED} {_NEEDS_2_42} 2.41.3")),
+        (
+            "unknown",
+            "1",
+            (pytest.fail.Exception, f"{_REQUIRED} {_NEEDS_2_42} of an unknown version"),
+        ),
+        ("2.42.0", None, None),
+        ("2.42.0", "1", None),
+    ],
+)
+def test_the_tests_of_geometric_repacks_skip_with_an_old_git_but_not_in_ci(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
+    required: str | None,
+    ending: tuple[type[BaseException], str] | None,
+) -> None:
+    """The skip names the version; where CI requires the repacks, there is no skip.
+
+    Mutation: skipping whatever TESTS_REQUIRE_GEOMETRIC_REPACK says; skipping
+    with git 2.42 too.
+    """
+    _shim_git_version(tmp_path, monkeypatch, version)
+    if required is None:
+        monkeypatch.delenv("TESTS_REQUIRE_GEOMETRIC_REPACK", raising=False)
+    else:
+        monkeypatch.setenv("TESTS_REQUIRE_GEOMETRIC_REPACK", required)
+
+    ended = None
+    try:
+        _needs_a_git_that_repacks_geometrically()
+    except (pytest.skip.Exception, pytest.fail.Exception) as exc:
+        ended = (type(exc), str(exc))
+
+    assert ended == ending
 
 
 def test_a_repack_is_a_full_one_unless_the_settings_say_geometric(tmp_path: Path) -> None:
@@ -6057,6 +6121,7 @@ async def test_the_fetch_after_a_geometric_repack_starts_no_other(
     Mutation: a success check that wants one pack left counts the repack as
     failed; dropping the mode from the metrics fails the tags.
     """
+    _needs_a_git_that_repacks_geometrically()
     _geometric_at(monkeypatch, 5)
     scope, large = await _scope_with_a_large_pack(tmp_path)
     for _ in range(3):
@@ -6100,6 +6165,7 @@ async def test_a_geometric_repack_that_did_nothing_is_a_failure_with_its_cooldow
     Mutation: without the success check it counts as ok, and git runs again
     after the next fetch.
     """
+    _needs_a_git_that_repacks_geometrically()
     _geometric_at(monkeypatch, 5)
     scope, _ = await _scope_with_a_large_pack(tmp_path)
     runs = tmp_path / "runs"
@@ -6131,6 +6197,7 @@ async def test_a_geometric_repack_that_leaves_the_loose_objects_is_a_failure(
     Mutation: checking the packs alone, two of 50 here, counts the run as ok,
     and git runs again after the next fetch.
     """
+    _needs_a_git_that_repacks_geometrically()
     _geometric_at(monkeypatch, 50)
     scope, _ = await _scope_with_a_large_pack(tmp_path)
     monkeypatch.setattr(git_fetcher, "_LOOSE_OBJECTS_REPACK_LIMIT", 256)
@@ -6223,6 +6290,7 @@ async def test_the_repack_after_a_failed_geometric_one_is_a_full_one(
     repack; never going back leaves a clone whose full repacks fail with those
     alone.
     """
+    _needs_a_git_that_repacks_geometrically()
     _geometric_at(monkeypatch, 5)
     scope, large = await _scope_with_a_large_pack(tmp_path)
     spy = _RepackSpy(raises=GitRepackError(128, "fatal: it does not work"))
@@ -6253,6 +6321,7 @@ def test_a_geometric_repack_that_never_finished_is_followed_by_a_full_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The clone's failure marker names the mode while git runs, for a process that dies then."""
+    _needs_a_git_that_repacks_geometrically()
     _geometric_at(monkeypatch, 3)
     clone_path, _ = _clone_with_a_large_pack(tmp_path, fetches=2)
     marker = git_fetcher._repack_failed_marker(clone_path)
@@ -6434,6 +6503,8 @@ async def test_a_geometric_repack_killed_at_any_point_loses_nothing(
     Killed alone, git leaves the server to remove its files at once; killed
     with the server (a container out of memory), the next repack does.
     """
+    if not server_died:  # OPAL starts the repack; else the test does, whatever git it is
+        _needs_a_git_that_repacks_geometrically()
     _geometric_at(monkeypatch, 5)
     scope, _ = await _scope_with_a_large_pack(tmp_path)
     for _ in range(3):
@@ -6485,6 +6556,7 @@ async def test_bundles_build_while_a_geometric_repack_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
 ) -> None:
     """Before git has merged the packs, and once it has, with the repack still running."""
+    _needs_a_git_that_repacks_geometrically()
     _geometric_at(monkeypatch, 5)
     scope, large = await _scope_with_a_large_pack(tmp_path)
     first = str(scope.tip)
