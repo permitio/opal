@@ -313,6 +313,23 @@ async def test_a_move_dated_by_a_clock_that_is_ahead_is_fetched_for_once(
     assert len(server.asks()) == 1
 
 
+@pytest.mark.asyncio
+async def test_a_branch_the_remote_lacks_is_refused_for_good_whatever_clock_dated_the_move(
+    server: _Server, git_origin: GitOrigin, now: float
+) -> None:
+    """Fails when no fetch counts as one since the move: the client is told to try again."""
+    git_origin.branch("shared")
+    shared = git_origin.commit("shared", {"shared.rego": "package shared\n"})
+    await _put(server, _scope(git_origin.url, "shared"))
+    await server.deliver()
+    await _put(server, _scope(git_origin.url, "never-pushed"))
+    server.date_moves(now + 300)
+
+    response = await server.policy(shared)
+
+    assert response.status_code == 409, response.text
+
+
 @pytest.mark.parametrize("succeeds", [True, False])
 @pytest.mark.asyncio
 async def test_the_fetch_that_the_put_asked_for_ends_the_wait(

@@ -200,6 +200,8 @@ class SourceChanges:
             The times. While Redis does not answer, which is logged once until it does, the filters
             count as changed now: they may have, and the whole policy is never a wrong one. No move
             is known then. The clients of a scope that did move are told once its branch is fetched.
+            A move dated later than now, by a server whose clock is ahead, counts as one of now: it
+            is compared with this server's fetches, and none would count as one since.
         """
         try:
             filters_at, moved_at = await self._redis_db.hash_fields(
@@ -220,7 +222,10 @@ class SourceChanges:
         if self._failing:
             self._failing = False
             logger.info("Read from Redis again when the sources of scopes last changed")
-        return LastChanges(_seconds(filters_at), _seconds(moved_at))
+        moved = _seconds(moved_at)
+        if moved is not None:
+            moved = min(moved, int(time.time()))
+        return LastChanges(_seconds(filters_at), moved)
 
     async def forget_gone_scopes(self, stored: Container[str], places: Container[str]) -> None:
         """Remove the times older than a week that no stored scope needs.

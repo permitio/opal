@@ -1249,8 +1249,7 @@ async def _unfetched_since_move(
         return None
     if await run_sync(fetch_mark_after, repo_path, fetcher.branch, moved_at) is True:
         return None
-    # The server that dated the move may have a clock that is ahead of this one's.
-    since = await _move_counts_from(fetcher, min(moved_at, time.time()))
+    since = await _move_counts_from(fetcher, moved_at)
     fetched = await run_sync(fetch_mark_after, repo_path, fetcher.branch, since)
     return None if fetched is True else moved_at
 
@@ -1301,15 +1300,15 @@ async def _warn_of_an_unfetched_move(
 
     When no fetch since the move at ``moved_at`` (_unfetched_since_move)
     succeeded by the end of the wait, which ended ``fresh``: at most one line
-    per move and interval of ``refusals``. Not when the clone lacks the branch:
-    nothing is served then.
+    per scope, branch and interval of ``refusals``. Not when the clone lacks
+    the branch: nothing is served then.
     """
     since = moved_at - _MOVE_SLACK_SECONDS
     if await run_sync(fetch_mark_after, repo_path, fetcher.branch, since) is True:
         return
     if not await run_sync(fetcher.has_branch_ref):
         return
-    requests = refusals.due(("moved", scope_id, moved_at))
+    requests = refusals.due(("moved", scope_id, fetcher.clone_source_id, fetcher.branch))
     if requests is None:
         return
     logger.warning(
