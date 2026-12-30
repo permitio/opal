@@ -419,17 +419,15 @@ async def test_a_new_scope_stores_no_time(bed: _Bed) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_put_that_an_older_revision_makes_ignored_changes_nothing(bed: _Bed) -> None:
+async def test_a_put_that_an_older_revision_makes_ignored_stores_no_time(bed: _Bed) -> None:
     """Fails when the time is stored before the revisions are compared."""
     url = "https://git.example.test/policy.git"
     await bed.put(_scope(url, revision=10))
-    published = len(bed.pubsub.published)
 
     response = await bed.put(_scope(url, revision=9, directories=["b"]))
 
     assert response.json() == {"ignored": True, "revision": 10}
     assert bed.changed_at() is None
-    assert len(bed.pubsub.published) == published
 
 
 @pytest.mark.asyncio

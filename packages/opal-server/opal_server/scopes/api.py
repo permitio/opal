@@ -6,7 +6,7 @@ import pathlib
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Hashable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import (
     TYPE_CHECKING,
@@ -59,6 +59,7 @@ from opal_common.topics.publisher import ServerSideTopicPublisher
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import (
     DataUpdatePublisher,
+    DataUpdateTooLarge,
     broadcast_too_big,
     refuse_oversized_data_update,
 )
@@ -2161,6 +2162,9 @@ class _PreviousRecord:
     #: Whether the PUT changes the scope's data config: a record that cannot
     #: be read counts as changed.
     data_changed: bool = True
+    #: The stored scope's data config: with no entries without a record that
+    #: can be read.
+    data: DataSourceConfig = field(default_factory=DataSourceConfig)
     #: The stored scope's revision, when it has one.
     revision: int | None = None
     #: Whether no scope was stored: the PUT then stores one only while there
@@ -2281,6 +2285,7 @@ async def _replaced_by(scope_in: Scope, stored: Awaitable[Scope]) -> _PreviousRe
     old_branch: str | None = None
     old_filters: str | None = None
     old_revision: int | None = None
+    old_data = DataSourceConfig()
     is_missing = False
     # Unknown until the stored record is read: an unreadable one counts as
     # changed.
@@ -2288,7 +2293,8 @@ async def _replaced_by(scope_in: Scope, stored: Awaitable[Scope]) -> _PreviousRe
     try:
         old_scope = await stored
         old_revision = old_scope.revision
-        data_changed = old_scope.data != scope_in.data
+        old_data = old_scope.data
+        data_changed = old_data != scope_in.data
         if isinstance(old_scope.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types
             old_branch = old_scope.policy.branch
             old_filters = filters_fingerprint(old_scope.policy)
@@ -2317,6 +2323,7 @@ async def _replaced_by(scope_in: Scope, stored: Awaitable[Scope]) -> _PreviousRe
         branch=old_branch,
         filters=old_filters,
         data_changed=data_changed,
+        data=old_data,
         revision=old_revision,
         is_missing=is_missing,
     )
@@ -2360,6 +2367,14 @@ async def _store_over(scopes: ScopeRepository, scope_in: Scope, previous: _Previ
     if stored:
         warn_of_an_unused_ssh_key(scope_in)
     return stored
+
+
+def _data_update_of(scope_id: str, scoped_data: DataSourceConfig) -> DataUpdate:
+    """The data update that sends ``scope_id``'s clients the entries of ``scoped_data``."""
+    return DataUpdate(
+        entries=scoped_data.entries,
+        reason=f"Scope '{scope_id}' data source configuration updated",
+    )
 
 
 def _can_publish(scope_id: str, data_update: DataUpdate) -> bool:
@@ -2673,8 +2688,8 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         responses={
             status.HTTP_200_OK: {
                 "description": "Ignored: the stored scope has a higher revision, the "
-                "one in the answer. Nothing was stored; with force_fetch, the stored "
-                "scope's repository is fetched",
+                "one in the answer. Nothing was stored; the stored scope's repository is "
+                "fetched, and its clients are told of its policy and data again",
                 "content": {"application/json": {"example": {"ignored": True, "revision": 10}}},
             },
             status.HTTP_503_SERVICE_UNAVAILABLE: {
@@ -2743,24 +2758,45 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             },
         )
 
-    async def _ignore_put(scope_in: Scope, stored_revision: int, *, force_fetch: bool) -> Response:
-        """Answer a PUT whose revision is lower than the stored scope's, which stays as it is.
+    async def _send_data(data_update: DataUpdate) -> None:
+        """Send a scope's connected clients its data entries."""
+        await DataUpdatePublisher(ServerSideTopicPublisher(pubsub_endpoint)).publish_data_updates(
+            data_update
+        )
 
-        A fetch it forces is still asked for, of what is stored. The newer PUT
-        may have forced none, and then the commit this one announces would
-        wait until something else fetches the repository.
+    async def _ignore_put(scope_in: Scope, stored: _PreviousRecord) -> Response:
+        """Answer a PUT whose revision is lower than the ``stored`` scope's, which stays as it is.
+
+        The stored scope's clients are told of its policy and sent its data
+        entries again. This PUT may repeat one that was stored and failed before
+        it told anyone. The newer PUT then found some or all of that change
+        stored already, and told nobody of it: nothing says which part.
+
+        The fetch that comes with it is needed as well: the newer PUT may have
+        forced none, and then the commit this one announces would wait until
+        something else fetches the repository.
         """
         logger.info(
             "Ignored a PUT of scope {scope_id}: its revision {revision} is lower "
             "than the stored scope's, {stored_revision}",
             scope_id=scope_in.scope_id,
             revision=scope_in.revision,
-            stored_revision=stored_revision,
+            stored_revision=stored.revision,
         )
         metrics.increment(_PUT_IGNORED_METRIC)
-        if force_fetch:
-            await _request_sync(scope_in.scope_id, force_fetch=True, repointed=False)
-        return JSONResponse({"ignored": True, "revision": stored_revision})
+        data_update = _data_update_of(
+            scope_in.scope_id, _scoped_data_config(scope_in.scope_id, stored.data)
+        )
+        try:
+            publish_data = _can_publish(scope_in.scope_id, data_update)
+        except DataUpdateTooLarge:
+            # Logged. These are the stored scope's entries: the size of another
+            # PUT's is no reason to refuse this one.
+            publish_data = False
+        if publish_data:
+            await _send_data(data_update)
+        await _request_sync(scope_in.scope_id, force_fetch=True, repointed=True)
+        return JSONResponse({"ignored": True, "revision": stored.revision})
 
     async def _put_over_previous(
         scope_in: Scope, scoped_data: DataSourceConfig, changes: _PutChanges, *, force_fetch: bool
@@ -2781,13 +2817,10 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             and previous.revision is not None
             and scope_in.revision < previous.revision
         ):
-            return await _ignore_put(scope_in, previous.revision, force_fetch=force_fetch)
+            return await _ignore_put(scope_in, previous)
 
         changes.add(previous)
-        data_update = DataUpdate(
-            entries=scoped_data.entries,
-            reason=f"Scope '{scope_in.scope_id}' data source configuration updated",
-        )
+        data_update = _data_update_of(scope_in.scope_id, scoped_data)
         publish_data = changes.data_changed and _can_publish(scope_in.scope_id, data_update)
         await _note_source_changes(scope_in.scope_id, changes, source_changes)
         data_published = False
@@ -2825,9 +2858,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             # that fails after this point, finds the data stored and publishes
             # nothing.
             if publish_data:
-                await DataUpdatePublisher(
-                    ServerSideTopicPublisher(pubsub_endpoint)
-                ).publish_data_updates(data_update)
+                await _send_data(data_update)
                 data_published = True
 
             # All server replicas (leaders) should sync the scope. A repoint (the

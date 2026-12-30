@@ -185,7 +185,7 @@ example the time of the change or a row's version in a database:
 
 | The stored scope has | The `PUT` has | What happens |
 | --- | --- | --- |
-| `revision` 10 | `revision` 9 | Ignored: `200` with `{"ignored": true, "revision": 10}`. Nothing is stored, and no client is sent the older data. Only a fetch asked for with `force_fetch=true` still happens, of the stored scope's repository. The server logs it at INFO and counts [`opal_server.scopes.put_ignored`](/tutorials/monitoring_opal#scope-git-metrics). |
+| `revision` 10 | `revision` 9 | Ignored: `200` with `{"ignored": true, "revision": 10}`. Nothing is stored, and no client is sent the older data. The stored scope's repository is fetched, and its clients are told of its policy and sent its data entries again: the `PUT` may repeat one that failed after it was stored. The server logs it at INFO and counts [`opal_server.scopes.put_ignored`](/tutorials/monitoring_opal#scope-git-metrics). |
 | `revision` 10 | `revision` 11 | Stored, `201` |
 | `revision` 10 | `revision` 10 | Stored, `201`. Taken for a repeat: the repository is fetched, and the scope's clients are told of its policy and sent its data entries again, whether anything changed or not |
 | `revision` 10 | none | Stored, `201`; the scope keeps `revision` 10 |
@@ -198,10 +198,10 @@ example the time of the change or a row's version in a database:
   script: a Redis user limited by an ACL needs the `EVAL` command for it.
 - Send a `PUT` that failed again with the same number. The server may have stored
   the scope and failed before it told the scope's clients, and the repeat makes
-  up for that. Once a newer `PUT` was stored, the repeat is ignored and makes up
-  for nothing: send that newer `PUT` again then, with its own number. Give each
-  new version a new number: a repeat costs a fetch, and makes the scope's clients
-  load their data again.
+  up for that, also when a newer `PUT` was stored in between: the repeat is
+  ignored then, and the clients are told of the newer scope. Give each new version
+  a new number: a repeat costs a fetch, and makes the scope's clients load their
+  data again.
 - The number decides which scope is stored, not the order of the data updates.
   When two `PUT`s with different data entries come at the same moment, connected
   clients can get the entries of the older one last, and keep that data until

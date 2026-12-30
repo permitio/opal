@@ -3,9 +3,10 @@
 Whoever writes the scopes numbers each version of a scope. PUTs of one scope
 can arrive out of order (a retry, two servers behind a load balancer), and the
 one that arrived last used to win. A PUT whose revision is lower than the
-stored scope's is now answered 200 with ``{"ignored": true}``: nothing is
-stored, purged or published, and only a fetch it forces is still asked for. One
-with the stored revision is a repeat: it is stored and tells everyone again.
+stored scope's is now answered 200 with ``{"ignored": true}``: nothing of it is
+stored, purged or published, and the stored scope's clients are told of its
+policy and data again. One with the stored revision is a repeat: it is stored
+and tells everyone again too.
 
 Comparing the revision and storing the scope are one step in Redis (a script on
 the scope's key), so two servers that get two PUTs at the same moment cannot
@@ -190,6 +191,13 @@ class _Server:
     def published_on(self, topic: str) -> list[object]:
         return [data for topics, data in self.pubsub.published if topic in topics]
 
+    def data_sent(self) -> list[str]:
+        """The header of each data update sent to the scope's clients (see ``_scope``)."""
+        return [
+            cast(dict[str, Any], data)["entries"][0]["config"]["headers"]["Authorization"]
+            for data in self.published_on("a:data:users")
+        ]
+
     def syncs(self) -> list[object]:
         """The syncs this server asked for."""
         return self.published_on(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC)
@@ -244,16 +252,16 @@ def server(
 
 
 @pytest.mark.parametrize("force_fetch", [False, True])
-def test_a_put_with_a_lower_revision_changes_nothing_and_asks_only_for_the_fetch_it_forces(
+def test_a_put_with_a_lower_revision_changes_nothing_and_tells_of_the_stored_scope_again(
     server: _Server, emitted: list[tuple[str, dict[str, str] | None]], *, force_fetch: bool
 ) -> None:
     """The late PUT names another repository and other data.
 
-    The newer PUT may have forced no fetch, so the one this PUT forces is
-    still asked for, of the stored scope: the commit it announces would else
-    wait. Mutation: without the comparison it is stored, the stored scope's
-    source is purged and its data published; dropping the forced fetch, or
-    asking for it as a repoint, fails here too.
+    It may repeat a PUT that was stored and told nobody, so the stored scope's
+    clients are told of it, forced fetch or not. Mutation: without the
+    comparison it is stored, the stored scope's source is purged and its own
+    data published; publishing its own data and not the stored scope's, or a
+    sync that is no repoint, fails here too.
     """
     server.write(_scope(10, _NEW_URL, header="new"))
     raw = server.raw
@@ -265,9 +273,9 @@ def test_a_put_with_a_lower_revision_changes_nothing_and_asks_only_for_the_fetch
     assert response.json() == {"ignored": True, "revision": 10}
     assert server.raw == raw
     assert server.redis.scripts == 0
-    sync = {"scope_id": "a", "force_fetch": True, "repointed": False}
-    topic = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
-    assert server.pubsub.published == ([(topic, sync)] if force_fetch else [])
+    assert server.data_sent() == ["Bearer new"]
+    assert server.syncs() == [_TELL_EVERYONE]
+    assert len(server.pubsub.published) == 2
     assert emitted.count(_METRIC) == 1
     [line] = starting_with(logs.deployed, "Ignored a PUT of scope a")
     assert line["level"].name == "INFO"
@@ -384,7 +392,9 @@ def test_a_newer_scope_stored_by_another_server_meanwhile_is_kept(server: _Serve
     assert response.status_code == 200
     assert response.json() == {"ignored": True, "revision": 11}
     assert server.stored() == _scope(11, _NEW_URL)
-    assert server.pubsub.published == []
+    assert server.pubsub.published == [
+        (opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, _TELL_EVERYONE)
+    ]
 
 
 def test_an_older_scope_stored_by_another_server_meanwhile_is_replaced(server: _Server) -> None:
@@ -654,6 +664,58 @@ def test_a_put_that_was_stored_and_failed_is_made_up_for_by_its_repeat(server: _
 
     assert server.syncs() == [_TELL_EVERYONE]
     assert len(server.published_on("a:data:users")) == 1
+
+
+def test_a_put_that_failed_is_made_up_for_by_its_repeat_after_a_newer_one(
+    server: _Server,
+) -> None:
+    """The newer PUT finds the source and the data stored already, and tells nobody of them.
+
+    Mutation: ignoring the late repeat without a word leaves the scope's clients on the policy
+    and the data of revision 9.
+    """
+    server.write(_scope(9, _OLD_URL, header="old"))
+    server.redis.reply_error = RedisConnectionError("lost after the script ran")
+    with pytest.raises(RedisConnectionError):
+        server.put(_scope(10, _NEW_URL, header="new"))
+    server.redis.reply_error = None
+    assert server.put(_scope(11, _NEW_URL, header="new")).status_code == 201
+    assert server.data_sent() == []
+    assert _TELL_EVERYONE not in server.syncs()
+
+    assert server.put(_scope(10, _NEW_URL, header="new")).status_code == 200
+
+    assert server.data_sent() == ["Bearer new"]
+    assert _TELL_EVERYONE in server.syncs()
+    assert server.stored().revision == 11
+
+
+def test_a_late_put_is_ignored_without_data_when_the_stored_scope_has_none(
+    server: _Server,
+) -> None:
+    server.write(_scope(10))
+
+    assert server.put(_scope(9, header="old")).status_code == 200
+
+    assert server.pubsub.published == [
+        (opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, _TELL_EVERYONE)
+    ]
+
+
+def test_a_late_put_is_not_refused_for_the_size_of_the_stored_scope_s_data(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit was lowered after the scope was stored.
+
+    Mutation: letting the refusal out answers this PUT, which has no data, 413.
+    """
+    server.write(_scope(10, header="new"))
+    monkeypatch.setattr(opal_server_config, "DATA_UPDATE_MAX_BYTES", 10)
+
+    assert server.put(_scope(9)).status_code == 200
+
+    assert server.data_sent() == []
+    assert server.syncs() == [_TELL_EVERYONE]
 
 
 def test_a_scope_is_read_with_its_revision_and_without_the_field_when_it_has_none(
