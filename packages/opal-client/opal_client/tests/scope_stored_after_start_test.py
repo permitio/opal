@@ -325,7 +325,10 @@ def _db_without_scopes() -> int:
                     return db
             except redis.ResponseError:
                 continue  # the Redis has fewer databases
-    pytest.skip(f"every database of the Redis on {REDIS_HOST}:{REDIS_PORT} holds scopes")
+    message = f"every database of the Redis on {REDIS_HOST}:{REDIS_PORT} holds scopes"
+    if os.environ.get("TESTS_REQUIRE_REDIS") == "1":
+        pytest.fail(message)
+    pytest.skip(message)
 
 
 def _answers(url: str, status: int) -> Callable[[], bool]:
