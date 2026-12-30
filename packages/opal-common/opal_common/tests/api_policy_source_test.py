@@ -45,7 +45,7 @@ async def test_custom_bundle_filename_is_used_for_request_and_aws_signature(
         return {"Authorization": "signed"}
 
     monkeypatch.setattr(
-        api_policy_source,
+        api_policy_source.aiohttp,
         "ClientSession",
         lambda **kwargs: _Session(record_request),
     )
@@ -56,6 +56,7 @@ async def test_custom_bundle_filename_is_used_for_request_and_aws_signature(
         bundle_server_type=PolicyBundleServerType.AWS_S3,
         token="secret",
         token_id="access-key",
+        region="us-east-1",
         bundle_filename="team-a.tar.gz",
         policy_bundle_path=str(tmp_path / "bundle.tar.gz"),
     )

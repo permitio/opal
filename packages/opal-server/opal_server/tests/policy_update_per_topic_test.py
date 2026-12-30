@@ -203,8 +203,9 @@ class _ThisClient(_Client):
         async def _fetch(
             directories: list[str] | None = None,
             force_full_update: bool = False,  # noqa: FBT001, FBT002  # the real one's signature
+            source_id: str | None = None,
         ) -> None:
-            del force_full_update  # what a fetch here records is its directories
+            del force_full_update, source_id  # what a fetch here records is its directories
             assert directories is not None, "a policy update names its directories"
             self.fetches.append(sorted(directories))
 

@@ -14,6 +14,7 @@ from opal_server.policy.bundles import api as bundle_api
 from opal_server.policy.bundles.api import get_repo
 from opal_server.policy.watcher.task import MultiPolicyWatcherTask
 from opal_server.policy.webhook import api as webhook_api
+from opal_server.policy.webhook.deps import GitChanges
 from pydantic import ValidationError
 from starlette.requests import Request
 
@@ -246,7 +247,7 @@ async def test_manifest_webhook_publishes_source_id_on_stable_topic(monkeypatch)
         }
     )
 
-    response = await router.routes[0].endpoint(request)
+    response = await router.routes[0].endpoint(request, GitChanges())
 
     assert response["source_id"] == "team-b"
     assert published == [
