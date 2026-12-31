@@ -1153,6 +1153,69 @@ async def test_what_was_saved_before_the_store_lost_its_data_does_not_count(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+@pytest.mark.parametrize("reloads_first", [False, True], ids=["before a reload", "after it"])
+async def test_a_part_saved_after_the_store_lost_the_rest_does_not_count(
+    client: _HeldClient,
+    clock: LoopClock,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    reloads_first: bool,
+) -> None:
+    """The older load leaves out what a newer update had brought, which the store has lost."""
+    monkeypatch.setattr(opal_client_config, "SPLIT_ROOT_DATA", True)
+    client.serve(_config_entry(USERS, "/"))
+    await client.updater.get_base_policy_data()
+    older = await client.sources.begun(USERS)
+    clock.advance(PATIENCE)
+    await client.update(_put("/", {"users": _users(alice=2)}))
+
+    client.updater.forget_loaded_data()
+    client.store.document = {}
+    if reloads_first:
+        await client.updater.get_base_policy_data()
+    await _answer_long_before_newer(older, {"users": _users(alice=1), "log": {"last": 1}}, clock)
+    await _until(lambda: len(client.reports) == 2)
+    assert client.store.document == ({} if reloads_first else {"log": {"last": 1}})
+    assert not client.updater.data_sources_loaded
+    if not reloads_first:
+        await client.updater.get_base_policy_data()
+        assert not client.updater.data_sources_loaded
+
+    (await client.sources.begun(USERS)).answer({"users": _users(alice=2), "log": {"last": 2}})
+    await _until(lambda: client.updater.data_sources_loaded)
+    assert client.store.document == {"users": _users(alice=2), "log": {"last": 2}}
+
+
+@pytest.mark.asyncio
+async def test_a_reload_begins_with_the_short_waits_while_an_older_load_goes_on(
+    client: _HeldClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The source may be back, and so may the network, once the client is connected again."""
+    retries: list[int] = []
+
+    def wait(count: int) -> float:
+        retries.append(count)
+        return 0.002 if len(retries) < 4 else 3600
+
+    monkeypatch.setattr(updater, "retry_wait", wait)
+    client.serve(_config_entry(USERS, "/users"), _config_entry(LOG, "/log"))
+    await client.updater.get_base_policy_data()
+    for _ in range(4):
+        (await client.sources.begun(USERS)).fail()
+    await _until(lambda: len(retries) == 4)
+    goes_on = await client.sources.begun(LOG)
+
+    await client.updater.get_base_policy_data()
+    (await client.sources.begun(USERS)).fail()
+    await _until(lambda: len(retries) == 5)
+
+    assert retries == [0, 1, 2, 3, 0]
+    goes_on.answer({"last": 1})
+    await _until(lambda: client.store.document == {"log": {"last": 1}})
+
+
+@pytest.mark.asyncio
 async def test_an_entry_that_a_configuration_in_between_lacked_is_waited_for_again(
     client: _HeldClient,
 ) -> None:
