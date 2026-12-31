@@ -2017,6 +2017,21 @@ async def test_a_reload_is_not_made_after_another_one(client: _Client) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_retry_comes_due")
+async def test_a_reload_that_another_load_came_before_asks_for_nothing(client: _Client) -> None:
+    clock = LoopClock()
+    client.serve()
+    client.updater.schedule_reload("the policy engine restarted")
+    await loop_turns()
+    await client.updater.get_base_policy_data()
+
+    clock.advance(2 * 3600)
+    await _until(client.has_no_retry_left)
+
+    assert client.configuration_server.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
 async def test_a_restart_after_the_other_load_is_followed_by_a_reload(client: _Client) -> None:
     """The load between two restarts of the engine does not stand for a reload after them."""
     clock = LoopClock()
