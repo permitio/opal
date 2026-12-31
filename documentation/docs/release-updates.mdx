@@ -347,6 +347,11 @@ opal-client, tracing and statistics:
   [`OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES`](/getting-started/configuration#opal_data_updater_max_concurrent_updates).
 - **A `PATCH` from a url that is tried again is fetched once more when an older update of the same data
   was saved meanwhile.** It could bring back an older value until the next update came.
+- **opal-client asks for a new answer when it fetches an entry again because its answer may be
+  outdated.** It sends `Cache-Control: no-cache`, as a source that keeps its answers may give the old
+  one again. For a source that refuses this header, set a `Cache-Control` of your own in the entry's
+  `config`: it is sent instead. See
+  [`OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES`](/getting-started/configuration#opal_data_updater_max_concurrent_updates).
 - **In offline mode, a stop no longer logs `failed to backup policy store`.** The regular backup could
   come due after the inline policy engine was stopped. It now ends first, and the backup that the
   stop makes no longer waits for one that is being written.
