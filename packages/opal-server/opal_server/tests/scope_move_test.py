@@ -223,10 +223,11 @@ def server(tmp_path: Path) -> _Server:
 
 @pytest.fixture
 def now(monkeypatch: pytest.MonkeyPatch) -> float:
-    """The time by the clock the policy requests read, which stands still."""
+    """The time by the clock the policy requests and the stored moves read, which stands still."""
     clock = ManualTime()
     clock.now = time.time()
     monkeypatch.setattr(scopes_api, "time", clock)
+    monkeypatch.setattr(source_changes, "time", clock)
     return clock.now
 
 

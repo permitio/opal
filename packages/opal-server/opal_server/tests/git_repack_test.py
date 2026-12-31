@@ -583,15 +583,11 @@ def test_timeout_stops_git_and_removes_its_temp_packs(
     clone_path = _fake_clone(tmp_path)
     state = tmp_path / "state"
     state.mkdir()
-    if ignores_term:
-        # Ignored, not trapped: a child inherits the ignored signal.
-        head = "trap '' TERM\n"
-        child = "/bin/sleep 30 &"
-        tail = f': > "{state}/ready"\nwhile :; do /bin/sleep 1; done\n'
-    else:
-        head = ""
-        child = "/bin/sleep 30 &"
-        tail = f': > "{state}/ready"\nwait\n'
+    # Ignored, not trapped: a child inherits the ignored signal.
+    head = "trap '' TERM\n" if ignores_term else ""
+    child = "/bin/sleep 30 &"
+    # Waits without a new child: on macOS the SIGKILL can miss one that sh is forking.
+    tail = f': > "{state}/ready"\nwait\n'
     _install_git_shim(
         tmp_path,
         monkeypatch,
