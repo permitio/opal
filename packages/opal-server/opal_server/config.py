@@ -1284,10 +1284,15 @@ class OpalServerConfig(Confi):
     )
     SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS = confi.float(
         "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS",
-        10.0,
+        0.0,
         description="How long GET /scopes/:scope_id/policy without base_hash (a client that holds "
         "no policy yet), or of a scope whose branch this server's clone lacks, waits for this "
-        "server's fetch of the scope's branch before it builds the bundle. With a base_hash "
+        "server's fetch of the scope's branch before it builds the bundle. 0, the default: it "
+        "does not wait. It still asks for the fetch, at most once per 10 seconds, and is "
+        "served what the clone holds; a newer commit reaches its client with the notice that "
+        "follows the fetch. A value above 0, such as 10, is for clients that must not start on "
+        "an older policy, not even until that notice comes: a new client's first policy then "
+        "takes as long as the fetch does. With a base_hash "
         "this server's clone has not reached it waits 10 seconds, or as long as this setting "
         "says when that is longer. A fetch asks only for the branches its syncs need, so a "
         "server that missed a refresh of the scope is not caught up by the fetches of "
@@ -1329,9 +1334,7 @@ class OpalServerConfig(Confi):
         "for each server worker its requests reach (before 0.10.0 only POST "
         "/scopes/:scope_id/refresh, a datasource token's, forced a fetch). A request "
         "usually waits about one fetch (two when one is already running) and a "
-        "broadcast round trip. 0, a negative value, nan and inf: no wait. Such a request still "
-        "asks for the fetch, at most once per 10 seconds, and is served what the clone holds; a "
-        "newer commit reaches its client with the notice that follows the fetch. Above 55 it is "
+        "broadcast round trip. A negative value, nan and inf count as 0. Above 55 it is "
         "clamped to 55, as the clone wait is, and the clone wait a request holds "
         "after this one gets what is left of 55 seconds. A base_hash the clone has "
         "not reached is the full hash of a commit the clone does not have, or of one "

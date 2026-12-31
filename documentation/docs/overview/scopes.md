@@ -1430,12 +1430,22 @@ pace, once Redis answers. That needs a scope the server knows from an earlier
 read: one it never read is synced by its next refresh or sync pass.
 
 A policy request with no `base_hash` (a client that holds
-no policy yet) first asks every server to fetch the scope's branch, and waits
-up to
+no policy yet) asks every server to fetch the scope's branch, at most once per
+10 seconds for a branch, and is answered at once with what this server has. A newer
+commit reaches the client with the notice that follows the fetch. On a branch with
+thousands of scopes it takes a while until all of them are told, so every server first
+tells the scopes whose clients were answered before the fetch was over. When more
+than 100 scopes of a branch ask a server worker within a second, the others are told in
+the usual order.
+
+If a new client must not start on an older policy, not even until that notice comes, set
 [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds)
-(10 seconds by default) for this server's fetch. So does a request whose
-`base_hash` this server's clone has not reached: a client that holds a newer
-commit, served by a server whose clone was fetched later. Such a client is
+above 0, for example to `10`. Its first policy request then waits up to that many seconds
+for this server's fetch, so its first policy takes as long as the fetch does. A client
+whose wait runs out, or whose fetch fails and is tried again, is told first too.
+
+A request whose `base_hash` this server's clone has not reached always waits for that
+fetch. Its client holds a newer commit, from a server whose clone was fetched later, and is
 not sent an older bundle: once the fetch brings its commit it gets the diff
 from it. When a fetch that started after a request with that `base_hash`
 reached the server worker (this one, or one within the wait before it)
@@ -1444,21 +1454,13 @@ as for every client of a scope that a `PUT /scopes` has moved to another
 repository), and the client gets the full bundle. Otherwise it gets a 503 with
 Retry-After 5, and keeps the policy it has; a request that takes the fetch of
 an earlier ask on that worker, one that started before its commit was pushed,
-gets that 503 until the ask is older than the wait. Such a request waits for 10
-seconds when the setting is shorter. The requests of a scope that was just
-[created or moved](#scope-moves) wait for a fetch too, whatever their
-`base_hash`, and so do those of a scope whose branch the server's clone lacks. When
-no fetch brings the branch in time they get a 503 with Retry-After 5, and a 409 once
-a fetch has shown that the repository has no such branch.
-
-With the setting at `0` a client with no policy doesn't wait: the server asks for the
-fetch, at most once per 10 seconds for a branch, and serves what it has. A newer
-commit reaches the client with the notice that follows the fetch. On a branch with
-thousands of scopes it takes a while until all of them are told, so every server first
-tells the scopes whose clients were answered before the fetch was over. The same goes
-for a client whose wait ran out, or whose fetch failed and is tried again. When more
-than 100 scopes of a branch ask a server worker within a second, the others are told in
-the usual order.
+gets that 503 until the ask is older than the wait. Such a request waits for up to 10
+seconds, or as long as the setting says when that is longer. The requests of a scope that
+was just [created or moved](#scope-moves) wait for a fetch in the same way, whatever their
+`base_hash`. A request for a branch that the server's clone lacks asks for a fetch too, and
+waits for it only with the setting above 0. The answer is a 503 with Retry-After 5 until a
+fetch has brought the branch, and a 409 once a fetch has shown that the repository has no
+such branch.
 
 A client asks for its policy a few times, and may then only wait for a notice. So a
 server that refused a scope its policy with such a 503 or 409 tells the scope's
@@ -1804,9 +1806,10 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS
   `OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES=0` makes every fetch fetch
   every branch, as earlier releases did.
 - A policy request with no `base_hash` (a client that holds no policy yet)
-  now waits up to `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS` (10 seconds)
-  for this server's fetch of the scope's branch, and asks every server to
-  fetch it; only a fetch that started after that ask counts. A server worker
+  now asks every server to fetch the scope's branch. In 0.10.0 it also waits up to
+  `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS` (10 seconds) for this server's
+  fetch. Since 0.10.2 the default is `0`, and it waits only when you set more. In
+  such a wait only a fetch that started after that ask counts. A server worker
   asks at most once per clone and branch per that time (a scope that a
   `PUT /scopes` moves to another repository or branch asks again): a request
   within it of the worker's last ask takes that ask's fetch, so a commit
@@ -1818,15 +1821,14 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS
   its in-flight cap (or its token at its share of it) before any fetch of the
   branch succeeded within the wait, a branch the clone does not have is a 503
   with Retry-After 5, where earlier releases answered 409 at once.
-  `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0` turns the wait off.
 - A policy request whose `base_hash` the server's clone has not reached (a
   client holding a newer commit than that server) now waits for that
   server's fetch of the branch too, and where earlier releases sent it the
   full bundle of the clone's older head, it now gets a 503 with Retry-After 5
   unless the fetch brings the commit, or a fetch shows that the branch does
   not hold it (then the full bundle, as before).
-  Since 0.10.2 `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0` doesn't turn this
-  off.
+  In 0.10.0 `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0` turned this off. Since
+  0.10.2 it doesn't.
 - A request for a missing scope's policy or data now counts
   `opal_server.scopes.missing_scope`, besides its WARNING (see
   [A missing scope](#a-missing-scope)). `OPAL_SCOPES_MISSING_SCOPE` is

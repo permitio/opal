@@ -1827,9 +1827,9 @@ def test_a_wait_past_the_ceiling_is_logged_once(
     assert warned == [clamped] * warnings
 
 
-def test_the_wait_defaults_to_10_seconds() -> None:
+def test_a_client_with_no_policy_does_not_wait_by_default() -> None:
     unset = OpalServerConfig(prefix="OPAL_UNSET_FOR_DEFAULTS_")
-    assert unset.SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS == 10.0
+    assert unset.SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS == 0.0
 
 
 # --- the marks the wait reads -------------------------------------------------------
