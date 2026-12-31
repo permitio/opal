@@ -753,12 +753,12 @@ time.
   action groups, and for `==` between two IP ranges, decisions can change. Before you upgrade,
   load your own policies and data into the new image. See
   [cedar-agent 0.3.0](/tutorials/cedar#cedar-agent-030) for what to check.
-- **The `permitio/opal-client-cedar` image runs cedar-agent with `MIMALLOC_PURGE_DELAY=0`**, as
-  cedar-agent's own image does. cedar-agent 0.3.0 is a static build that uses the mimalloc
-  allocator: with this setting it gives freed memory back at once, and without it the agent needs
-  about twice the memory. In exchange, decisions that bring entities are some 25% slower.
-  opal-client passes the variable on to the agent, so set it to another value in the container's
-  environment if you prefer speed to memory.
+- **The `permitio/opal-client-cedar` image runs cedar-agent for speed, not for the least memory.**
+  cedar-agent 0.3.0 keeps memory that it freed for a while. Set `MIMALLOC_PURGE_DELAY=0` in the
+  container's environment to have it give that back at once: the agent then needs about half the
+  memory, and decisions that bring entities are some 25% slower. cedar-agent's own image sets it,
+  and so did 0.10.1-rc.2. Check the memory limit of the container before you
+  upgrade. See [Memory of the agent](/tutorials/cedar#agent-memory).
 - **When the agent does not enforce its token, opal-client no longer lists the other
   `CEDAR_AGENT_*` variables that are set.** cedar-agent 0.3.0 does not start with an invalid one,
   where 0.2.2 ignored them all, the token included, and opal-client logs the agent's reason. See

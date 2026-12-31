@@ -201,6 +201,14 @@ the client's environment, without the `OPAL_*` variables and those that look lik
 - A request body can have 32 MiB, up from 1 MiB, so larger data fits. To raise the limit, set
   `CEDAR_AGENT_MAX_BODY_SIZE` (such as `64MiB`) in the client's environment.
 
+### Memory of the agent {#agent-memory}
+
+cedar-agent 0.3.0 keeps memory that it freed for a while, to use it again without asking the
+system for it. To save memory, set `MIMALLOC_PURGE_DELAY=0` in the environment of the
+`permitio/opal-client-cedar` container. opal-client passes it on to the agent, which then gives
+freed memory back at once. It needs about half the memory, and decisions that bring entities are
+some 25% slower. cedar-agent's own image sets it, and the OPAL image does not.
+
 ### Policies that you add to the agent yourself
 
 A full policy update from OPAL deletes every policy and template in the agent that is not in the
