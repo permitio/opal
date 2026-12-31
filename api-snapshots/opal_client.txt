@@ -407,6 +407,7 @@ opal_client.policy.api:init_policy_router function (policy_updater)
 opal_client.policy.fetcher module
 opal_client.policy.fetcher:PolicyFetcher class ()
 opal_client.policy.fetcher:PolicyFetcher.__init__ function (backend_url=..., token=...)
+opal_client.policy.fetcher:PolicyFetcher.attempt_now function ()
 opal_client.policy.fetcher:PolicyFetcher.fetch_policy_bundle async function (directories=..., base_hash=...)
 opal_client.policy.fetcher:PolicyFetcher.fetch_policy_bundle_once async function (directories, base_hash=...)
 opal_client.policy.fetcher:PolicyFetcher.policy_endpoint_url attribute

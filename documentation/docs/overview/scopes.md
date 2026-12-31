@@ -408,7 +408,8 @@ says what the scope's clients get:
   until the scope is back; a data update published between two of those
   connections is missed, and the next connect's fetch makes up for it. A client
   that starts while its scope is missing loads no policy until the scope is
-  back.
+  back. The client asks for the policy again too, with waits that grow up to 2
+  minutes, so it also gets a scope back that no message told it of.
 
 With authentication on, a token is answered this only for the scopes its
 `allowed_scopes` claim lists (see [Tokens limited to some scopes](#tokens-limited-to-some-scopes)):

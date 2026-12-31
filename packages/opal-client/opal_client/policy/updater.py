@@ -1,8 +1,10 @@
 import asyncio
 from dataclasses import dataclass
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Self
 
 import pydantic
+from fastapi import HTTPException
 from fastapi_websocket_pubsub import PubSubClient
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.callbacks.reporter import CallbacksReporter
@@ -207,11 +209,14 @@ class PolicyUpdater:
     ) -> None:
         """Queues a policy update of the directories (None: the subscribed ones).
 
+        A fetch that is waiting for its next attempt makes it at once.
+
         Args:
             directories: the policy repo directories to fetch.
             force_full_update: fetch the full bundle, ignoring the store's hash.
         """
         await self._policy_update_queue.put((directories, force_full_update))
+        self._policy_fetcher.attempt_now()
 
     def require_full_update(self) -> None:
         """Makes every update a full one, until a full bundle is in the store.
@@ -409,7 +414,7 @@ class PolicyUpdater:
             )
         except Exception as err:  # noqa: BLE001  # any failure is the transaction's remote status
             bundle_error = describe_error(err)
-            if retry_may_help(err):
+            if self._policy_may_come(err, directories):
                 self._fetch_again_later(directories, "fetched")
         else:
             await run_to_end(self._store_fetched_bundle(bundle, directories))
@@ -442,6 +447,19 @@ class PolicyUpdater:
             msg = "the server moved to another commit between the two requests of a policy update"
             raise RuntimeError(msg)
         return self._half_stored.add_left_out(bundle, full)
+
+    def _policy_may_come(self, error: Exception, directories: list[str]) -> bool:
+        """Whether to ask for the policy of ``directories`` again after ``error``.
+
+        A 404 says that the server does not store the scope, or that the policy repo lacks one
+        of the directories. Both can change. But each later update asks for the directories of
+        the one that failed too, and one that never comes would fail them all: only what the
+        client subscribes to is asked for again.
+        """
+        if isinstance(error, HTTPException) and error.status_code == HTTPStatus.NOT_FOUND:
+            subscribed = {*self._subscription_directories, *default_subscribed_policy_directories()}
+            return subscribed.issuperset(directories)
+        return retry_may_help(error)
 
     def _fetch_again_later(self, directories: list[str], failed_step: str) -> None:
         """Has handle_policy_updates fetch the policy of the directories again."""
@@ -476,7 +494,7 @@ class PolicyUpdater:
                 self._policy_fetcher.fetch_policy_bundle_once, missed.directories, base_hash
             )
         except Exception as err:  # noqa: BLE001  # whatever failed, the next retry may not
-            if retry_may_help(err):
+            if self._policy_may_come(err, missed.directories):
                 logger.info(
                     "Retry {retries} of the policy fetch failed: {err}",
                     retries=missed.retries,

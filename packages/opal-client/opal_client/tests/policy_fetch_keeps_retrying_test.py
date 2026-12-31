@@ -4,7 +4,8 @@ A client fetches the policy when it connects and when the server tells it of a n
 server tells it of each commit once. A server whose first clone outlasts the fetch's own attempts
 (OPAL_POLICY_UPDATER_CONN_RETRY) answers 503 to all of them, and sends nothing once the clone is
 there. The client asks again, with a growing wait, until it has the policy, until a newer update's
-fetch brings it, or until the server gives an answer that asking again would not change.
+fetch brings it, or until the server gives an answer that asking again would not change. A 404 is
+none of those: the scope may be stored again, or the directory added.
 
 A failed retry is one request and one INFO line: the failed update is recorded in the policy store
 and logged once, so /healthy says the same during the retries as after the first failure.
@@ -34,6 +35,12 @@ ATTEMPTS = 2
 STORED = "a" * 40
 NEWEST = "b" * 40
 STUCK = 30
+#: What the server sends when the policy changed.
+_NOTICE = {
+    "old_policy_hash": STORED,
+    "new_policy_hash": NEWEST,
+    "changed_directories": ["."],
+}
 
 
 class _PolicyServer:
@@ -160,10 +167,15 @@ def _loud(logs: CapturedLogs) -> list[str]:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_retries")
+@pytest.mark.parametrize("status", [503, 404])
 async def test_the_client_gets_the_policy_once_the_server_recovers(
-    policy_server: _PolicyServer,
+    policy_server: _PolicyServer, status: int
 ) -> None:
-    """The server is down for longer than the fetch's own attempts, and sends no update after."""
+    """The server is down for longer than the fetch's own attempts, and sends no update after.
+
+    Or it does not store the client's scope for that long.
+    """
+    policy_server.status = status
     store = _Store()
     updater = _updater(store)
     with capture_logs() as logs:
@@ -232,6 +244,53 @@ async def test_a_newer_update_is_fetched_at_once_and_covers_the_one_that_failed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [404, 503])
+@pytest.mark.parametrize("answered", [True, False], ids=["waiting", "under-way"])
+async def test_an_update_ends_the_wait_between_two_attempts(
+    policy_server: _PolicyServer, monkeypatch: pytest.MonkeyPatch, status: int, *, answered: bool
+) -> None:
+    """The client starts before its scope is stored, and the server tells it once it is.
+
+    It has nothing to wait for then, also when it is told before the attempt was answered. The
+    waits here are an hour long.
+
+    Mutations: a wait that nothing ends asks no second time; one that stays ended uses up all the
+    attempts at the first update.
+    """
+    monkeypatch.setattr(
+        opal_client_config,
+        "POLICY_UPDATER_CONN_RETRY",
+        ConnRetryOptions(attempts=3, wait_time=3600),
+    )
+    policy_server.status = status
+    store = _Store()
+    updater = _updater(store)
+    retries = updater._policy_fetcher._retry_config
+    wait = retries["sleep"]
+    waits: list[float] = []
+
+    async def _wait(seconds: float) -> None:
+        waits.append(seconds)
+        await wait(seconds)
+
+    retries["sleep"] = _wait
+    if not answered:
+        policy_server.release.clear()
+    async with _handling_updates(updater):
+        await updater.trigger_update_policy()
+        await _until(lambda: waits == [3600] if answered else policy_server.holding)
+        await updater._update_policy_callback(_NOTICE, topic="policy:.")
+        policy_server.release.set()
+        await _until(lambda: waits == [3600, 3600])
+
+        policy_server.status = 200
+        await updater._update_policy_callback(_NOTICE, topic="policy:.")
+        await _until(lambda: len(store.transactions) == 3)
+
+    assert store.transactions == [True, True, True]
+
+
+@pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_retries")
 async def test_the_retry_of_updates_that_failed_one_after_another_covers_them_all(
     policy_server: _PolicyServer,
@@ -267,7 +326,7 @@ async def test_a_retry_asks_for_a_full_bundle_only_when_one_is_needed(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_retry_comes_due")
-@pytest.mark.parametrize("status", [401, 403, 404])
+@pytest.mark.parametrize("status", [401, 403])
 async def test_an_answer_that_would_come_again_is_not_asked_for_again(
     policy_server: _PolicyServer, status: int
 ) -> None:
@@ -295,7 +354,7 @@ async def test_the_retries_end_when_the_server_gives_such_an_answer(
         async with _handling_updates(updater):
             await updater.trigger_update_policy()
             await _until(lambda: store.transactions == [False])
-            policy_server.status = 404
+            policy_server.status = 403
             await _until(lambda: updater._missed_fetch is None)
 
     assert store.transactions == [False]
@@ -320,6 +379,46 @@ async def test_a_refused_newer_update_leaves_the_retries_of_the_one_that_failed(
         missed = updater._missed_fetch
         assert missed is not None
         assert missed.directories == ["service-a"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_a_404_does_not_end_the_retries(policy_server: _PolicyServer) -> None:
+    """The server is back before the scope is stored again."""
+    store = _Store()
+    updater = _updater(store)
+    async with _handling_updates(updater):
+        await updater.trigger_update_policy()
+        await _until(lambda: store.transactions == [False])
+        policy_server.status = 404
+        answered = len(policy_server.asked)
+        await _until(lambda: len(policy_server.asked) >= answered + 3)
+
+        policy_server.status = 200
+        await _until(lambda: store.transactions == [False, True])
+
+    assert store.version == NEWEST
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_a_directory_that_is_missing_does_not_fail_the_updates_after_it(
+    policy_server: _PolicyServer,
+) -> None:
+    """The client does not subscribe to it, so nothing says that it will ever come."""
+    policy_server.status = 404
+    store = _Store()
+    updater = _updater(store)
+    async with _handling_updates(updater):
+        await updater.trigger_update_policy(["no-such-directory"])
+        await _until(lambda: store.transactions == [False])
+
+        policy_server.status = 200
+        await updater.trigger_update_policy()
+        await _until(lambda: store.transactions == [False, True])
+
+    assert policy_server.asked[-1] == (["."], None)
+    assert len(policy_server.asked) == ATTEMPTS + 1
 
 
 @pytest.mark.asyncio

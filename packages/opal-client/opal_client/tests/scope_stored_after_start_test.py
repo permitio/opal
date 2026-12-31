@@ -50,6 +50,7 @@ from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_client.policy_store.opa_client import OpaTransactionLogState
 from opal_client.policy_store.schemas import PolicyStoreTypes
+from opal_common import retry_waits
 from opal_common.schemas.policy import PolicyBundle  # read at runtime, see set_policies
 from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.keyless_start import free_port
@@ -200,10 +201,12 @@ def _run_client(scope_id: str, server_port: int, port: int) -> None:
     opal_client_config.SERVER_URL = f"http://127.0.0.1:{server_port}"
     opal_client_config.SERVER_PUBSUB_URL = f"ws://127.0.0.1:{server_port}/ws"
     opal_client_config.DATA_UPDATER_ENABLED = False
-    # One attempt per policy fetch: with the default five, a retry of the
-    # first fetch could run after the PUT and load the scope's policy without
-    # the message the PUT's sync publishes, which is what is tested.
+    # One attempt per policy fetch, and none later: a retry of the first fetch
+    # could run after the PUT and load the scope's policy without the message
+    # the PUT's sync publishes, which is what is tested.
     opal_client_config.POLICY_UPDATER_CONN_RETRY = ConnRetryOptions(attempts=1, wait_time=0)
+    for wait in ("FIRST_RETRY_WAIT_SECONDS", "MAX_RETRY_WAIT_SECONDS"):
+        setattr(retry_waits, wait, 3600)
     store = _PolicyKeepingStore()
     client = OpalClient(policy_store_type=PolicyStoreTypes.MOCK, policy_store=store)
 

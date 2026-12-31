@@ -89,6 +89,9 @@ class _Fetcher:
 
     policy_endpoint_url = "http://opal-server.example.com/policy"
 
+    def attempt_now(self) -> None:
+        """It makes no second attempt."""
+
     async def fetch_policy_bundle(
         self, _directories: list[str], base_hash: str | None = None
     ) -> PolicyBundle:

@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
@@ -31,11 +33,8 @@ if TYPE_CHECKING:
 
 def _retry_on_fetch_errors(error: BaseException) -> bool:
     # tenacity hands BaseExceptions too: cancellation must end the fetch, a
-    # bundle over the size limit would be refused again, a server
-    # certificate that did not verify would fail again, and a server with no
-    # policy for the request (404) would answer the same
-    if isinstance(error, HTTPException):
-        return error.status_code != status.HTTP_404_NOT_FOUND
+    # bundle over the size limit would be refused again, and a server
+    # certificate that did not verify would fail again
     return isinstance(error, Exception) and not isinstance(
         error, (FetchedResponseTooLargeError, FetchCertificateError)
     )
@@ -78,6 +77,9 @@ class PolicyFetcher:
         self._retry_config = opal_client_config.POLICY_UPDATER_CONN_RETRY.toTenacityConfig()
         self._retry_config["reraise"] = True  # This is currently not configurable
         self._retry_config["retry"] = retry_if_exception(_retry_on_fetch_errors)
+        self._retry_config["sleep"] = self._wait_for_attempt
+        # Set when the server has something new since the last attempt began
+        self._has_news = asyncio.Event()
 
         scope_id = opal_client_config.SCOPE_ID
 
@@ -97,6 +99,19 @@ class PolicyFetcher:
         """The URL of the server's policy endpoint (the scope's, with a scope id)."""
         return self._policy_endpoint_url
 
+    def attempt_now(self) -> None:
+        """Has a fetch that is under way make its next attempt at once, without the wait before it.
+
+        For when the server says that there is something new: what failed until now, such as a
+        scope that was not stored, may work.
+        """
+        self._has_news.set()
+
+    async def _wait_for_attempt(self, seconds: float) -> None:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(seconds):
+                await self._has_news.wait()
+
     async def fetch_policy_bundle(
         self,
         directories: list[str] = ["."],  # noqa: B006  # public default, never mutated
@@ -111,6 +126,8 @@ class PolicyFetcher:
         Returns:
             The bundle.
         """
+        # A new one: it belongs to the event loop it was awaited in
+        self._has_news = asyncio.Event()
         attempter: Callable[..., Awaitable[PolicyBundle]] = retry(**self._retry_config)(
             self._fetch_policy_bundle
         )
@@ -156,6 +173,7 @@ class PolicyFetcher:
         URL requested takes the proxy that the environment gives it, as ``trust_env`` takes it
         (see ``get_through_env_proxy``).
         """
+        self._has_news.clear()
         params = {"path": directories}
         if base_hash is not None:
             params["base_hash"] = base_hash

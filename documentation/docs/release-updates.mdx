@@ -356,6 +356,14 @@ opal-client, tracing and statistics:
   1001 or 1012). Shorter connections, refusals, errors and lost connections still make the wait
   longer. The fix is in the client: it needs opal-client 0.10.2, or fastapi-websocket-pubsub 2.0.2
   beside an opal-client 0.10.1.
+- **opal-client asks for its policy again after a 404.** The server answers 404 for a scope that it
+  does not store, with `OPAL_SCOPES_MISSING_SCOPE=not_found`. In 0.10.0 and 0.10.1 the client then
+  asked only at the next update or reconnect, so it could stay without a policy after the scope was
+  back. Now it makes the attempts of
+  [`OPAL_POLICY_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_policy_updater_conn_retry),
+  and then asks again with waits that grow up to 2 minutes, as after other failures. When the server
+  tells it of a policy meanwhile, it asks at once, also between two of those attempts and after
+  other failures. A client whose scope was deleted for good keeps asking until you stop it.
 - **A data source that doesn't answer no longer holds back later updates of the same data.**
   opal-client fetched and saved the updates of one path, and of the paths above and under it, one
   after the other. One fetch that hung held back all the later ones until it timed out, after 10
