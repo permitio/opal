@@ -2331,9 +2331,14 @@ names that are gone are under [Removed](#removed).
   of memory. After an error code the client waits as before, half a second and longer each time, up
   to 10 seconds, but not when the engine ran for 10 seconds or more.
 - **A started inline engine gets its policy and data sooner.** The client waited one more second
-  after the engine was healthy, and noticed that only half a second after the start. It now checks
-  after 0.05 seconds and starts to load at once, at its own start and after each restart of the
-  engine.
+  after the engine was healthy, and checked for that after 0.5, 1.5, 3.5 seconds and then every 2.
+  It now checks after 0.05 seconds, then at least four times a second, and starts to load at once,
+  at its own start and after each restart of the engine. An engine that is not healthy after 60
+  seconds is an ERROR, as before.
+- **`/healthy` says sooner that the policy store is back.** A policy store that does not answer is
+  probed every second, and no longer only every
+  [`OPAL_POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS`](/getting-started/configuration#opal_policy_store_liveness_probe_interval_seconds)
+  (10 by default).
 - **The inline OPA stays up whatever it logs.** With an `OPAL_INLINE_OPA_LOG_FORMAT` other than
   `none` and OPA's decision logs on its console, a query whose input held a number of more than 4300
   digits made the client lose OPA: the client read no more of its output, so OPA stopped answering,

@@ -1810,7 +1810,9 @@ polling does not translate into proportional load on the policy store.
 
 Default: `10`
 
-Interval (in seconds) between background liveness probes against the policy store.
+Interval (in seconds) between background liveness probes against the policy store. While the
+policy store does not answer, it is probed every second, so that `/healthy` soon says that it is
+back.
 
 #### OPAL_POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS
 

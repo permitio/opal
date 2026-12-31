@@ -24,6 +24,9 @@ import aiohttp
 from opal_client.config import opal_client_config
 from opal_client.logger import logger
 
+# An engine that does not answer is looked at this often, so that its return shows soon.
+_UNREACHABLE_INTERVAL_SECONDS = 1
+
 
 class LivenessProbeMixin:
     """Runs a background liveness probe of a policy store client's engine."""
@@ -202,4 +205,4 @@ class LivenessProbeMixin:
                     reachable=reachable,
                 )
 
-            await asyncio.sleep(interval_seconds)
+            await asyncio.sleep(interval_seconds if reachable else _UNREACHABLE_INTERVAL_SECONDS)
