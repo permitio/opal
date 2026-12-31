@@ -184,6 +184,10 @@ async def _serving(
     Its backbone subscription is ``held``, ``lost`` (a gap) or ``never held``
     (the backbone was down when the reader started). Servers given the same
     ``shared`` backbone send each other their publishes, and lose it alone.
+
+    A gap that is still open ends before the broadcaster closes, which then sends the
+    broadcasts it holds. It would go on trying to send them after the test otherwise, and
+    open a connection while the event loop ends, which nothing closes.
     """
     if backbone not in _BACKBONE:
         msg = f"unknown backbone state {backbone!r}: one of {_BACKBONE}"
@@ -198,7 +202,10 @@ async def _serving(
             await until(lambda: server.broadcaster.is_connected)
         if backbone == "lost":
             await server.lose_the_backbone()
-        yield server
+        try:
+            yield server
+        finally:
+            server.links.restore()
 
 
 def _entries(received: list[Any]) -> list[Any]:
