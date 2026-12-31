@@ -59,6 +59,15 @@ def _running(tasks: Iterable[asyncio.Task[Any]]) -> list[asyncio.Task[Any]]:
     return [task for task in tasks if not task.done()]
 
 
+def _all_pollers() -> set[asyncio.Task[Any]]:
+    """Those that run, also one that the updater no longer knows of."""
+    return {
+        task
+        for task in asyncio.all_tasks()
+        if getattr(task.get_coro(), "__name__", None) == "repeated_call"
+    }
+
+
 @pytest.mark.asyncio
 async def test_a_failed_config_fetch_leaves_polling_running() -> None:
     updater = _updater()
@@ -112,13 +121,7 @@ async def test_concurrent_reloads_leave_one_poller_per_entry() -> None:
 
     assert len(updater._polling_update_tasks) == 2
     assert len(_running(updater._polling_update_tasks)) == 2
-    # nor does a poller run that the updater no longer knows of
-    pollers = {
-        task
-        for task in asyncio.all_tasks()
-        if getattr(task.get_coro(), "__name__", None) == "repeated_call"
-    }
-    assert pollers == set(updater._polling_update_tasks)
+    assert _all_pollers() == set(updater._polling_update_tasks)
     await updater._stop_polling_update_tasks()
 
 
@@ -277,6 +280,62 @@ async def test_a_failed_list_request_is_told_when_only_an_older_one_was_loaded()
     assert older.done()
     with pytest.raises(OSError, match="server down"):
         await newer
+    await updater.stop()
+
+
+async def _updater_that_polls() -> tuple[DataUpdater, _Lists]:
+    updater = _updater()
+    lists = updater.get_policy_data_config = _Lists()
+    load = asyncio.create_task(updater.get_base_policy_data())
+    await loop_turns()
+    lists.asked[0].set_result(PERIODIC_CONFIG)
+    await load
+    await loop_turns()
+    assert len(_all_pollers()) == 2
+    return updater, lists
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turns", [None, *range(12)])
+async def test_a_load_that_is_under_way_at_a_stop_leaves_no_poller(turns: int | None) -> None:
+    """Its configuration comes after the stop (None), or so many turns of the loop before it."""
+    updater, lists = await _updater_that_polls()
+    load = asyncio.create_task(updater.get_base_policy_data())
+    await loop_turns()
+
+    if turns is None:
+        await updater.stop()
+        lists.asked[1].set_result(PERIODIC_CONFIG)
+    else:
+        lists.asked[1].set_result(PERIODIC_CONFIG)
+        await loop_turns(turns)
+        await updater.stop()
+    await load
+    await loop_turns()
+
+    assert not _all_pollers()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turns", range(12))
+async def test_a_load_that_is_cancelled_did_all_of_it_or_does_not_count(turns: int) -> None:
+    """The connection is lost while its load begins: an older request's failure matters then."""
+    updater, lists = await _updater_that_polls()
+    older = asyncio.create_task(updater.get_base_policy_data())
+    await loop_turns()
+    reconnect = asyncio.create_task(updater.on_connect(MagicMock(), MagicMock()))
+    await loop_turns()
+
+    lists.asked[2].set_result(_config("newer"))
+    await loop_turns(turns)
+    reconnect.cancel()
+    await loop_turns()
+    lists.asked[1].set_exception(OSError("server down"))
+    [outcome] = await asyncio.gather(older, return_exceptions=True)
+
+    is_loaded = "https://data.example/newer" in _fetched(updater)
+    assert is_loaded == (outcome is None)
+    assert is_loaded or isinstance(outcome, OSError)
     await updater.stop()
 
 

@@ -1299,6 +1299,40 @@ async def test_what_an_older_load_saved_does_not_count_where_a_new_entry_writes_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("is_saved_before", [False, True])
+async def test_an_older_load_does_not_count_for_what_another_source_brought_then(
+    client: _HeldClient, *, is_saved_before: bool
+) -> None:
+    """The newer configurations have one source fewer: another brings its data from then on."""
+    users, log = _config_entry(USERS, "/users"), _config_entry(LOG, "/log")
+    client.serve(_config_entry(BOB, "/users/bob"), users, log)
+    await client.updater.get_base_policy_data()
+    (await client.sources.begun(BOB)).answer({"version": 1})
+    older = await client.sources.begun(USERS)
+    if is_saved_before:
+        older.answer(_users(alice=1))
+        await _until(lambda: client.store.document == {"users": _users(alice=1)})
+
+    client.serve(log, users)
+    await client.updater.get_base_policy_data()
+    await client.updater.get_base_policy_data()
+    if not is_saved_before:
+        older.answer(_users(alice=1))
+    client.sources.documents[LOG] = {"last": 1}
+    for fetch in client.sources.under_way():
+        if fetch.url == LOG:
+            fetch.answer({"last": 1})
+    await _until(lambda: client.store.document == {"users": _users(alice=1), "log": {"last": 1}})
+    await loop_turns()
+
+    assert not client.updater.data_sources_loaded
+    client.sources.documents[USERS] = _users(alice=1, bob=1)
+    (await client.sources.begun(USERS)).answer(_users(alice=1, bob=1))
+    await _until(lambda: client.updater.data_sources_loaded)
+    assert client.store.document["users"] == _users(alice=1, bob=1)
+
+
+@pytest.mark.asyncio
 async def test_what_a_write_of_the_configuration_before_may_undo_does_not_count(
     client: _HeldClient,
 ) -> None:

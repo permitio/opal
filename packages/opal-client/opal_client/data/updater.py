@@ -342,10 +342,11 @@ class DataUpdater:
         # before one is loaded), and whether they all were: see data_sources_loaded
         self._unsaved_config_entries: EntrySet | None = None
         self._config_entries_saved = False
-        # Those that were saved, by this load of it or an older one, those that count when an
-        # older one saves them, and the last load that began before the store lost its data
+        # Those that were saved, by this load of it or an older one, the paths that more than one
+        # entry of a configuration wrote to, and the last load that began before the store lost
+        # its data
         self._saved_config_entries = EntrySet()
-        self._separate_config_entries = EntrySet()
+        self._shared_config_paths: set[str] = set()
         self._last_lost_load = 0
         # The entries that were not saved. Each has a task that tries again, and takes
         # a slot for it: whoever waits longest goes first.
@@ -586,6 +587,8 @@ class DataUpdater:
             )
             return
         async with self._base_data_lock:
+            if self._stopping:
+                return
             if request < self._loaded_config_request or (
                 is_reload and self._loaded_since_reload_was_due()
             ):
@@ -597,15 +600,21 @@ class DataUpdater:
     async def _load_config_entries(
         self, sources_config: DataSourceConfig, data_fetch_reason: str
     ) -> None:
-        """Fetches and polls the entries of a data sources configuration, not any older one's."""
+        """Fetches and polls the entries of a data sources configuration, not any older one's.
+
+        It waits for nothing before all of them are on their way: a load that is cancelled, as its
+        connection is lost, has either done all of that or nothing.
+        """
+        # Only now that the config is in hand, stop the old periodic tasks
+        old_polling_tasks, self._polling_update_tasks = self._polling_update_tasks, []
+        for task in old_polling_tasks:
+            task.cancel()
+
         # This load fetches every source anew, and again until its data is saved
         config_load = self._pending.start_config_load(sources_config.entries)
         self._forget_lost(*self._lost)
         if not self._config_entries_saved:
             self._wait_for_config_entries(sources_config.entries)
-
-        # Only now that the config is in hand, stop the old periodic tasks
-        await self._stop_polling_update_tasks()
 
         init_entries, periodic_entries = [], []
         for entry in sources_config.entries:
@@ -632,6 +641,8 @@ class DataUpdater:
             )
             self._polling_update_tasks.append(asyncio.create_task(repeat_process_entry))
 
+        await asyncio.gather(*old_polling_tasks, return_exceptions=True)
+
     @property
     def data_sources_loaded(self) -> bool:
         """Whether every entry of the data sources configuration this updater loaded was saved.
@@ -644,8 +655,8 @@ class DataUpdater:
         follow (on a reconnect, say) do not count again. A reload before then
         waits for the entries of the configuration it loaded instead, but for
         those that an older load saved, or saves yet. An older load does not
-        count for an entry whose path is under or above another one's: the
-        newer load may write over what it saved.
+        count for an entry whose path is, or was, under or above another one's:
+        the newer load may write over what it saved, or bring more.
         """
         return self._config_entries_saved
 
@@ -657,20 +668,22 @@ class DataUpdater:
         self._config_entries_saved = False
         self._unsaved_config_entries = None
         self._saved_config_entries = EntrySet()
+        self._shared_config_paths = set()
         self._last_lost_load = self._pending.config_load
         self._conditional_fetches.clear()
 
     def _wait_for_config_entries(self, entries: Sequence[DataSourceEntry]) -> None:
         configured = EntrySet(entry for entry in entries if self._subscribed_to(entry))
         separate = with_data_of_their_own(configured)
-        # What another entry of this configuration or the one before writes too may be written
+        self._shared_config_paths |= {e.dst_path for e in configured if e not in separate}
+        # What another entry of this configuration, or of an older one, writes too may be written
         # over yet. So may one that a configuration in between lacked.
         saved = EntrySet(
             entry
             for entry in self._saved_config_entries
-            if entry in separate and entry in self._separate_config_entries
+            if entry in configured and entry.dst_path not in self._shared_config_paths
         )
-        self._saved_config_entries, self._separate_config_entries = saved, separate
+        self._saved_config_entries = saved
         self._unsaved_config_entries = EntrySet(entry for entry in configured if entry not in saved)
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
@@ -1739,13 +1752,15 @@ class DataUpdater:
         - the load began before the store lost its data: newer data that the store lost with it
           may have been left out of it.
         - another entry of the configuration writes the same data, or a part of it: the newer load
-          may write that one over it, and bring its data only later, or not at all.
+          may write that one over it, and bring its data only later, or not at all. Or one of a
+          configuration since the store lost its data did: what that one brought may come from
+          this entry's source now, which the older load asked too early for that.
         """
         load = item.config_load
         if load is not None:
             is_older = load < self._pending.config_load
             if load <= self._last_lost_load or (
-                is_older and item.entry not in self._separate_config_entries
+                is_older and item.entry.dst_path in self._shared_config_paths
             ):
                 return
         self._config_entry_saved(item.entry)
