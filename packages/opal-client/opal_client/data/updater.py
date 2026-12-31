@@ -1635,6 +1635,8 @@ class DataUpdater:
                 entry=self._name(older.entry),
             )
             self._config_entry_saved(older.entry)
+            # one that failed in an early turn has not reported that yet, and counts as saved now
+            older.early_report = None
         if len(replaced) > 1:
             logger.info(
                 "{count} data entries were not saved, and the newer data for {entry} replaces them",

@@ -240,6 +240,35 @@ async def test_the_older_updates_are_fetched_after_all_if_the_newest_fails(
 
 
 @pytest.mark.asyncio
+async def test_a_newest_that_failed_counts_as_saved_once_newer_data_replaces_it(
+    client: _HeldClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its report is sent in its own turn, and the store has newer data by then."""
+    _retry_after(monkeypatch, 3600)
+    entries = [_of_update(number) for number in (1, 2, 3, 4)]
+    first, updates = await _send_all_while_busy(client, "/users/alice", *entries[:3])
+    first.answer({"version": 0})
+
+    fetch = await client.sources.begun(ALICE)
+    updates.append(await client.send(entries[3]))
+    fetch.fail()
+    (await client.sources.begun(ALICE)).answer({"version": 1})
+    (await client.sources.begun(ALICE)).answer({"version": 4})
+    reports = [await client.first_report(update) for update in updates]
+    await loop_turns()
+
+    assert [_outcome(report) for report in reports] == [
+        [(True, True)],
+        [(False, True)],
+        [(False, True)],
+        [(True, True)],
+    ]
+    assert _requests(client) == [_request(entries[number]) for number in (2, 0, 3)]
+    assert client.has_no_retry_left()
+    assert _versions(client.store.history) == [0, 1, 4]
+
+
+@pytest.mark.asyncio
 async def test_the_newest_is_not_reported_as_saved_when_its_source_refuses_it(
     client: _HeldClient,
 ) -> None:
