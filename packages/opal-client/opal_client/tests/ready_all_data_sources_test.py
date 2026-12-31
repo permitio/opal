@@ -624,13 +624,13 @@ async def test_with_cedar_ready_waits_until_the_second_entry_is_saved(
     release_b = sources.hold(B)
     client = make_client(
         sources,
-        [_entry(A, dst_path=""), _entry(B, dst_path="")],
+        [_entry(A, dst_path="", data=sources.document(A)), _entry(B, dst_path="")],
         CedarClient(cedar_server_url=engine.url()),
     )
     await client.load_policy()
 
     await client.updater.get_base_policy_data()
-    # The update saves its entries in turn: A is saved once B is asked for.
+    # A brings its data, so it has its turn before B, and is saved once B is asked for.
     await sources.asked[B].wait()
     assert await client.ready() == 503
 
@@ -695,13 +695,13 @@ async def test_with_policy_updates_off_ready_waits_for_the_data_only(
     release_b = sources.hold(B)
     client = make_client(
         sources,
-        [_entry(A, dst_path=""), _entry(B, dst_path="")],
+        [_entry(A, dst_path="", data=sources.document(A)), _entry(B, dst_path="")],
         make_store(engine.url(), policy_updater_enabled=False),
     )
     assert await client.ready() == 503
 
     await client.updater.get_base_policy_data()
-    # The update saves its entries in turn: A is saved once B is asked for.
+    # A brings its data, so it has its turn before B, and is saved once B is asked for.
     await sources.asked[B].wait()
     assert await client.ready() == (503 if waits_for_all else 200)
 
