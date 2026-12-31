@@ -2324,10 +2324,16 @@ names that are gone are under [Removed](#removed).
   - a server that does not answer the client's load limit request in time;
   - a webhook that the server refuses with 401, with its address and the reason. Each server worker
     logs an address at most once a minute, and at most ten addresses a minute.
-- **An inline engine that ends right after its start is not started again at once.** One that ended
-  with return code 0 or by a signal was, without end. The client now waits half a second, and longer
-  each time, up to 10 seconds, as it did for an engine that ended with an error code. An engine that
-  ran for 10 seconds or more is started again at once, however it ended.
+- **An inline engine that never becomes healthy is not started again without end.** One that ended
+  with return code 0 or by a signal was, at once each time. When it ends so before it is healthy,
+  the client now starts it again at once the first time, and after half a second each further time.
+  An engine that was healthy is still started again at once after a signal, such as a kill for want
+  of memory. After an error code the client waits as before, half a second and longer each time, up
+  to 10 seconds, but not when the engine ran for 10 seconds or more.
+- **A started inline engine gets its policy and data sooner.** The client waited one more second
+  after the engine was healthy, and noticed that only half a second after the start. It now checks
+  after 0.05 seconds and starts to load at once, at its own start and after each restart of the
+  engine.
 - **The inline OPA stays up whatever it logs.** With an `OPAL_INLINE_OPA_LOG_FORMAT` other than
   `none` and OPA's decision logs on its console, a query whose input held a number of more than 4300
   digits made the client lose OPA: the client read no more of its output, so OPA stopped answering,

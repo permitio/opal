@@ -52,7 +52,6 @@ from opal_client.engine.runner import (
     CedarRunner,
     OpaRunner,
     PolicyEngineRunner,
-    _EngineExitError,
     engine_environment,
 )
 from opal_client.policy_store.opa_client import OpaClient
@@ -60,7 +59,6 @@ from opal_client.tests.opa_argv_real_binary_test import OPA_BINARY, requires_opa
 from opal_common.confi.confi import UnreadableSettingError
 from opal_common.tests.keyless_start import free_port
 from opal_common.tests.redaction_fixtures import capture_logs
-from tenacity import stop_after_attempt
 
 type _AddressInfo = list[
     tuple[Literal[socket.AddressFamily.AF_INET], socket.SocketKind, int, str, tuple[str, int]]
@@ -167,24 +165,20 @@ def _read_env(path: Path) -> dict[str, str]:
     return env
 
 
-async def _run_engine_once(runner: PolicyEngineRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+async def _run_engine_once(runner: PolicyEngineRunner) -> None:
     async def healthy() -> bool:
         return True
 
     async def no_callbacks() -> None:
         return None
 
-    # The engine's exit is an error however long its run took.
-    monkeypatch.setattr("opal_client.engine.runner._LONGEST_RESTART_WAIT_SECONDS", 3600)
     runner.health_check = healthy
     runner._run_start_callbacks = no_callbacks
-    run_once = runner._run_process_until_terminated.retry_with(
-        stop=stop_after_attempt(1), reraise=True
-    )
-    with pytest.raises(_EngineExitError) as ended:
-        await run_once(runner)
-    assert ended.value.args == (0,)
-    await asyncio.wait_for(runner._engine_ready.wait(), timeout=30)
+    async with asyncio.timeout(30):
+        await runner._run_process_until_terminated()
+        await runner._engine_ready.wait()
+    assert runner._process is not None
+    assert runner._process.returncode == 0
 
 
 @pytest.mark.asyncio
@@ -207,7 +201,7 @@ async def test_the_engine_gets_no_opal_or_secret_variables(
     monkeypatch.setattr(opal_client_config, "INLINE_ENGINE_ENV_PASSTHROUGH", [], raising=False)
     monkeypatch.setattr(opal_client_config, exec_path_setting, str(_env_dumping_engine(tmp_path)))
 
-    await _run_engine_once(runner_factory(), monkeypatch)
+    await _run_engine_once(runner_factory())
 
     engine_env = _read_env(tmp_path / "env.txt")
     assert not [name for name in engine_env if name.startswith("OPAL_")]
@@ -258,7 +252,7 @@ async def test_listed_names_reach_the_engine_anyway(
     )
 
     with capture_logs() as logs:
-        await _run_engine_once(OpaRunner(options=OpaServerOptions()), monkeypatch)
+        await _run_engine_once(OpaRunner(options=OpaServerOptions()))
 
     engine_env = _read_env(tmp_path / "env.txt")
     assert engine_env["AWS_SECRET_ACCESS_KEY"] == "aws-secret-value"
