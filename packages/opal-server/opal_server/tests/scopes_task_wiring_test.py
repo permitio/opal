@@ -128,7 +128,7 @@ def _task(
     t._service = cast(ScopesService, service)
     t._purger = cast(LeaderScopePurger, service if purger is None else purger)
     t._tasks = []
-    t._webhook_tasks = []
+    t._webhook_tasks = set()
     t._should_stop = None
     t._leader_sub_id = None
     t._passes = _SyncPassQueue(t._run_pass)
@@ -766,7 +766,7 @@ async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
         pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     t = _task(_StuckService(), purger=purger)
-    t._webhook_tasks.append(asyncio.create_task(t.trigger(topic=_TOPIC, data=None)))
+    t._webhook_tasks.add(asyncio.create_task(t.trigger(topic=_TOPIC, data=None)))
 
     await holding.wait()
     await purger.handle(None, _purge_cmd(sid, confirmed=False))  # queues behind the lock

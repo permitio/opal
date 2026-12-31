@@ -35,7 +35,9 @@ class BasePolicyWatcherTask:
         self._tasks: list[asyncio.Task[object]] = []
         self._should_stop: asyncio.Event | None = None
         self._pubsub_endpoint = pubsub_endpoint
-        self._webhook_tasks: list[asyncio.Task[None]] = []
+        # The triggers under way. A set: at a high rate of webhooks thousands wait here at
+        # once, and each has to come and go without a look at the others.
+        self._webhook_tasks: set[asyncio.Task[None]] = set()
 
     async def __aenter__(self) -> Self:
         await self.start()
@@ -51,13 +53,10 @@ class BasePolicyWatcherTask:
 
     async def _on_webhook(self, topic: Topic, data: object) -> None:
         logger.debug("Webhook listener triggered ({})", len(self._webhook_tasks))
-        # Rebuild rather than remove-while-iterating: list.remove() inside a
-        # `for t in self._webhook_tasks` loop skips the element after each removal,
-        # so finished tasks accumulate.
-        self._webhook_tasks = [t for t in self._webhook_tasks if not t.done()]
         trigger = asyncio.create_task(self.trigger(topic, data))
+        self._webhook_tasks.add(trigger)
+        trigger.add_done_callback(self._webhook_tasks.discard)
         trigger.add_done_callback(_log_failed_trigger)
-        self._webhook_tasks.append(trigger)
 
     async def _on_webhook_message(self, subscription: Subscription, data: object) -> None:
         """Take a message on the webhook topic; the pub/sub library passes its subscription."""
@@ -110,10 +109,11 @@ class BasePolicyWatcherTask:
     async def stop(self) -> None:
         """Stops all policy watcher tasks."""
         logger.info("Stopping policy watcher")
-        for task in self._tasks + self._webhook_tasks:
+        tasks = [*self._tasks, *self._webhook_tasks]
+        for task in tasks:
             if not task.done():
                 task.cancel()
-        await asyncio.gather(*self._tasks, *self._webhook_tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def trigger(self, topic: Topic, data: object) -> None:
         """Triggers the policy watcher from outside to check for changes (git pull).

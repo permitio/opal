@@ -58,7 +58,7 @@ async def _until_checks(source: _BlockingSource, count: int) -> None:
         await source.started.wait_for(lambda: source.checks >= count)
 
 
-async def _drain(tasks: list[asyncio.Task[None]]) -> None:
+async def _drain(tasks: set[asyncio.Task[None]]) -> None:
     await asyncio.wait_for(asyncio.gather(*tasks), timeout=30)
 
 
