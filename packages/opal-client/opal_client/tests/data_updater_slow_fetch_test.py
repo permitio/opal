@@ -1013,14 +1013,14 @@ async def test_sources_that_hang_leave_slots_and_workers_for_other_paths(
     """There are ten slots and six workers, and a fetch times out after ten seconds by default.
 
     A path takes one of each while its source hangs. The later updates that go ahead take more,
-    and would soon have them all.
+    and would soon have them all. Each comes once those before it had the time to be fetched: of
+    updates that wait together only the newest is.
     """
     for _ in range(12):
         for path in range(paths):
             await client.send(_entry(f"https://data.example/{path}", f"/hangs/{path}"))
-    await loop_turns()
-    for _ in range(9):
-        clock.advance(1)
+        await loop_turns()
+        clock.advance(0.75)
         await loop_turns()
 
     assert len(client.sources.under_way()) == most
@@ -1040,14 +1040,16 @@ async def test_a_path_whose_source_hangs_leaves_two_of_few_slots_or_workers(
     workers: int,
     most: int,
 ) -> None:
-    """Of less than four, it takes only one, as before."""
+    """Of less than four, it takes only one, as before.
+
+    Each update comes once those before it had the time to be fetched.
+    """
     monkeypatch.setattr(opal_common_config, "FETCHING_WORKER_COUNT", workers)
     client.updater._max_concurrent_data_updates = slots
     client.updater._make_slots()
     for _ in range(6):
         await client.send(_entry(ALICE, "/users/alice"))
-    await loop_turns()
-    for _ in range(5):
+        await loop_turns()
         clock.advance(1)
         await loop_turns()
 

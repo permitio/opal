@@ -242,15 +242,18 @@ class _PathGatedStore(_SlowConcurrencyTrackingStore):
         self.writes += 1
 
 
-def _data_update(update_id: str, *dst_paths: str) -> DataUpdate:
+def _data_update(update_id: str, *dst_paths: str, brings_data: bool = False) -> DataUpdate:
+    """An update of each path. One that brings its data is written, whatever waits after it."""
+    url = f"http://example/{update_id}"
     update = DataUpdate(
         reason="burst",
         entries=[
             DataSourceEntry(
-                url=f"http://example/{update_id}",
+                url=url,
                 topics=DATA_TOPICS,
                 dst_path=dst_path,
                 save_method="PUT",
+                data={"value": url} if brings_data else None,
             )
             for dst_path in dst_paths
         ],
@@ -270,7 +273,8 @@ async def test_updates_queued_on_one_path_do_not_hold_back_another_path() -> Non
     updater = _make_updater(store, cap=cap)
 
     for i in range(cap + 2):
-        await updater.trigger_data_update(_data_update(f"shared{i}", "/shared"))
+        update = _data_update(f"shared{i}", "/shared", brings_data=True)
+        await updater.trigger_data_update(update)
     await updater.trigger_data_update(_data_update("other", "/other"))
 
     try:
@@ -343,6 +347,14 @@ async def _let_tasks_run() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cap", [0, 1, 10])
 @pytest.mark.parametrize(
+    ("brings_data", "written"),
+    [
+        pytest.param(True, ["slow", "first", "second", "third"], id="with-data"),
+        # only the newest of those that wait is fetched, as it replaces the others
+        pytest.param(False, ["slow", "third"], id="from-a-url"),
+    ],
+)
+@pytest.mark.parametrize(
     "spellings",
     [
         ("/shared", "/shared", "/shared", "/shared"),
@@ -351,34 +363,34 @@ async def _let_tasks_run() -> None:
     ids=["one-spelling", "spellings-of-one-path"],
 )
 async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(
-    cap: int, spellings: tuple[str, str, str, str]
+    cap: int, spellings: tuple[str, str, str, str], written: list[str], *, brings_data: bool
 ) -> None:
     """A slow update writes /shared.
 
     One update to /shared arrives while it writes and two more in the loop turn its write
-    ends: the three are saved in the order they arrived, so the last to arrive is the value
-    kept. This holds with no cap, with one update slot, and with slots to spare, and for
-    dst_paths that spell /shared differently.
+    ends. The three are saved in the order they arrived, or only the last of them when they
+    are to be fetched, so the last to arrive is the value kept. This holds with no cap, with
+    one update slot, and with slots to spare, and for dst_paths that spell /shared
+    differently.
     """
-    slow, first, second, third = spellings
+    names = ("slow", "first", "second", "third")
+    slow, first, second, third = (
+        _data_update(name, spelling, brings_data=brings_data)
+        for name, spelling in zip(names, spellings, strict=True)
+    )
     store = _FirstWriteGatedStore()
     updater = _make_updater(store, cap=cap)
 
-    await updater.trigger_data_update(_data_update("slow", slow))
+    await updater.trigger_data_update(slow)
     await asyncio.wait_for(store.first_write_started.wait(), timeout=30)
-    await updater.trigger_data_update(_data_update("first", first))
+    await updater.trigger_data_update(first)
     await _let_tasks_run()
     store.release.set()
-    await updater.trigger_data_update(_data_update("second", second))
-    await updater.trigger_data_update(_data_update("third", third))
+    await updater.trigger_data_update(second)
+    await updater.trigger_data_update(third)
     await asyncio.wait_for(updater._tasks.shutdown(), timeout=30)
 
-    assert [data["value"] for data in store.saved] == [
-        "http://example/slow",
-        "http://example/first",
-        "http://example/second",
-        "http://example/third",
-    ]
+    assert [data["value"] for data in store.saved] == [f"http://example/{name}" for name in written]
 
 
 def _put(document: dict[str, Any], path: str, data: JsonableValue) -> None:
