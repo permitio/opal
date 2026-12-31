@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from itertools import count
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from opal_client.data._entry_set import EntrySet
 from opal_client.data.dst_path import normalize_data_path
 from opal_client.policy_store.data_files import (
     ABSENT,
@@ -824,9 +825,7 @@ class PendingEntries:
             if late.kept_bytes or late in with_newer or late in waited_for
         ]
 
-    def start_config_load(
-        self, entries: Sequence[DataSourceEntry], *, last_lost_load: int = 0
-    ) -> int:
+    def start_config_load(self, entries: Iterable[DataSourceEntry]) -> int:
         """Forgets the entries of the data sources configurations loaded before not saved yet.
 
         One of an older load keeps its turn if the newer configuration has the same: the client
@@ -836,26 +835,21 @@ class PendingEntries:
 
         Args:
             entries: the entries of the newer configuration.
-            last_lost_load: the last load that began before the policy store lost its data. None
-                of the entries up to it keeps its turn.
 
         Returns:
             The number of the load that replaces them.
         """
         self.config_load += 1
+        configured = EntrySet(entries)
         of_older_loads = [item for item in self._queued if item.config_load is not None]
-        goes_on = self._nearest_of_each(
-            item
-            for item in of_older_loads
-            if (item.config_load or 0) > last_lost_load and item.entry in entries
-        )
+        goes_on = self._nearest_of_each(item for item in of_older_loads if item.entry in configured)
         left_out = [item for item in of_older_loads if item not in goes_on]
         for item in left_out:
             item.is_left_out = True
         self.drop(*left_out, *(item for item in self._late if item.config_load is not None))
         return self.config_load
 
-    def _nearest_of_each(self, items: Iterable[PendingEntry]) -> list[PendingEntry]:
+    def _nearest_of_each(self, items: Iterable[PendingEntry]) -> set[PendingEntry]:
         """Of the items with the same entry, the one that is likely to be saved first.
 
         That is one whose fetch has begun, be it in its own turn or in that of an older one. If
@@ -868,10 +862,12 @@ class PendingEntries:
             before[item.update.id] += 1
             place = 0 if self.is_fetched_to_save(item) else before[item.update.id]
             places.append((place, item))
-        nearest: list[PendingEntry] = []
+        nearest: set[PendingEntry] = set()
+        found = EntrySet()
         for _, item in sorted(places, key=lambda place: place[0]):
-            if all(item.entry != other.entry for other in nearest):
-                nearest.append(item)
+            if item.entry not in found:
+                found.add(item.entry)
+                nearest.add(item)
         return nearest
 
     def clear(self) -> None:

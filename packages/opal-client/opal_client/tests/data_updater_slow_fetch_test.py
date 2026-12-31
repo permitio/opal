@@ -1107,6 +1107,28 @@ async def test_each_entry_is_saved_while_each_load_is_replaced_before_its_first_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["answers", "fails"])
+async def test_what_the_newer_configuration_lacks_is_not_reported_as_saved(
+    client: _HeldClient, ends: str
+) -> None:
+    client.serve(_config_entry(USERS, "/users"))
+    await client.updater.get_base_policy_data()
+    users = await client.sources.begun(USERS)
+    client.serve(_config_entry(LOG, "/log"))
+    await client.updater.get_base_policy_data()
+
+    if ends == "answers":
+        users.answer(_users(alice=1))
+    else:
+        users.fail()
+    await _until(lambda: len(client.reports) == 1)
+
+    assert _saved(client.reports[0]) == [False]
+    assert client.store.document == {}
+    assert client.has_no_retry_left()
+
+
+@pytest.mark.asyncio
 async def test_an_older_load_that_hangs_holds_back_no_newer_one(
     client: _HeldClient, clock: LoopClock
 ) -> None:
@@ -1128,10 +1150,10 @@ async def test_an_older_load_that_hangs_holds_back_no_newer_one(
 
 
 @pytest.mark.asyncio
-async def test_what_was_saved_before_the_store_lost_its_data_does_not_count(
+async def test_a_load_from_before_the_store_lost_its_data_goes_on_but_does_not_count(
     client: _HeldClient,
 ) -> None:
-    """Nor does what an entry of that time needs not write, as newer data replaced it."""
+    """It fills the store sooner. What newer data had replaced may be missing in it, though."""
     client.serve(_config_entry(USERS, "/users"), _config_entry(LOG, "/log"))
     await client.updater.get_base_policy_data()
     before = await client.sources.begun(USERS)
@@ -1144,7 +1166,7 @@ async def test_what_was_saved_before_the_store_lost_its_data_does_not_count(
     users = await client.sources.begun(USERS)
     await loop_turns()
 
-    assert client.store.document == {}
+    assert client.store.document == {"users": _users(alice=1)}
     assert not client.updater.data_sources_loaded
     users.answer(_users(alice=2))
     (await client.sources.begun(LOG)).answer({"last": 2})
@@ -1176,15 +1198,19 @@ async def test_a_part_saved_after_the_store_lost_the_rest_does_not_count(
         await client.updater.get_base_policy_data()
     await _answer_long_before_newer(older, {"users": _users(alice=1), "log": {"last": 1}}, clock)
     await _until(lambda: len(client.reports) == 2)
-    assert client.store.document == ({} if reloads_first else {"log": {"last": 1}})
+    assert client.store.document == {"log": {"last": 1}}
     assert not client.updater.data_sources_loaded
     if not reloads_first:
         await client.updater.get_base_policy_data()
         assert not client.updater.data_sources_loaded
 
-    (await client.sources.begun(USERS)).answer({"users": _users(alice=2), "log": {"last": 2}})
+    newest: dict[str, JsonableValue] = {"users": _users(alice=2), "log": {"last": 2}}
+    (await client.sources.begun(USERS)).answer(newest)
+    if reloads_first:
+        # that fetch began before the older one had ended, so it is made again
+        (await client.sources.begun(USERS)).answer(newest)
     await _until(lambda: client.updater.data_sources_loaded)
-    assert client.store.document == {"users": _users(alice=2), "log": {"last": 2}}
+    assert client.store.document == newest
 
 
 @pytest.mark.asyncio

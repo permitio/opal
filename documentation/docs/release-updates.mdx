@@ -395,6 +395,12 @@ opal-client, tracing and statistics:
   several older loads, one at most goes on with an entry. With
   [`OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES`](/getting-started/configuration#opal_ready_waits_for_all_data_sources)
   on, `/ready` counts what an older load saved of the newest configuration's entries.
+  A load that began before the policy engine restarted fills the engine again too, but does not
+  count for `/ready`.
+- **A server that stops answering no longer holds back the load after a reconnect.** When the server
+  took the request for the data sources configuration and never answered it, in a load after a
+  restart of the policy engine for example, opal-client 0.10.0 and 0.10.1 waited up to 5 minutes for
+  it before they loaded the data from the server they had reconnected to.
 - **Of the updates that wait with a document for one path, opal-client fetches only the newest.**
   It fetched every one, so after a burst of updates of a few objects, with loads of all of them in
   between, a new object waited for all those fetches. Now the newest is fetched and saved in the

@@ -27,6 +27,7 @@ from fastapi_websocket_pubsub import PubSubClient
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.callbacks.reporter import CallbacksReporter
 from opal_client.config import opal_client_config
+from opal_client.data._entry_set import EntrySet
 from opal_client.data.conditional_fetches import ConditionalFetches, KeptFetch
 from opal_client.data.dst_path import normalize_data_path
 from opal_client.data.fetch_providers import DEFAULT_FETCH_PROVIDER, refused_fetch_provider
@@ -339,11 +340,11 @@ class DataUpdater:
         self._loaded_config_request = 0
         # The entries of the loaded data sources configuration not saved yet (None
         # before one is loaded), and whether they all were: see data_sources_loaded
-        self._unsaved_config_entries: list[DataSourceEntry] | None = None
+        self._unsaved_config_entries: EntrySet | None = None
         self._config_entries_saved = False
         # Those that were saved, by this load of it or an older one, and the last load that began
         # before the store lost its data
-        self._saved_config_entries: list[DataSourceEntry] = []
+        self._saved_config_entries = EntrySet()
         self._last_lost_load = 0
         # The entries that were not saved. Each has a task that tries again, and takes
         # a slot for it: whoever waits longest goes first.
@@ -597,9 +598,7 @@ class DataUpdater:
     ) -> None:
         """Fetches and polls the entries of a data sources configuration, not any older one's."""
         # This load fetches every source anew, and again until its data is saved
-        config_load = self._pending.start_config_load(
-            sources_config.entries, last_lost_load=self._last_lost_load
-        )
+        config_load = self._pending.start_config_load(sources_config.entries)
         self._forget_lost(*self._lost)
         if not self._config_entries_saved:
             self._wait_for_config_entries(sources_config.entries)
@@ -654,17 +653,18 @@ class DataUpdater:
         """
         self._config_entries_saved = False
         self._unsaved_config_entries = None
-        self._saved_config_entries = []
+        self._saved_config_entries = EntrySet()
         self._last_lost_load = self._pending.config_load
         self._conditional_fetches.clear()
 
     def _wait_for_config_entries(self, entries: Sequence[DataSourceEntry]) -> None:
         # one that a configuration in between lacked may have been written over
-        saved = [entry for entry in self._saved_config_entries if entry in entries]
+        configured = EntrySet(entries)
+        saved = EntrySet(entry for entry in self._saved_config_entries if entry in configured)
         self._saved_config_entries = saved
-        self._unsaved_config_entries = [
-            entry for entry in entries if self._subscribed_to(entry) and entry not in saved
-        ]
+        self._unsaved_config_entries = EntrySet(
+            entry for entry in configured if self._subscribed_to(entry) and entry not in saved
+        )
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
 
@@ -676,10 +676,8 @@ class DataUpdater:
         """
         if self._unsaved_config_entries is None or entry not in self._unsaved_config_entries:
             return
-        self._saved_config_entries.append(entry)
-        self._unsaved_config_entries = [
-            unsaved for unsaved in self._unsaved_config_entries if unsaved != entry
-        ]
+        self._saved_config_entries.add(entry)
+        self._unsaved_config_entries.discard(entry)
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
 
@@ -1728,10 +1726,10 @@ class DataUpdater:
 
         An entry of a load that a newer one replaced counts too. With a connection that is lost
         faster than a load takes, no other would. One of a load that began before the store lost
-        its data does not: it may have been saved before that.
+        its data does not: newer data that the store lost with it may have been left out of it.
         """
         is_lost = item.config_load is not None and item.config_load <= self._last_lost_load
-        if not is_lost and not item.is_left_out:
+        if not is_lost:
             self._config_entry_saved(item.entry)
 
     def _after_failed_fetch(self, item: PendingEntry, error: Exception) -> None:
