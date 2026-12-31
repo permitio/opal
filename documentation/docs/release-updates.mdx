@@ -345,6 +345,14 @@ opal-client, tracing and statistics:
   data: of entries that are fetched at the same time, the newest is saved first. A `PATCH` of data
   that OPA doesn't have yet waits for the fetch that brings it. See
   [`OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES`](/getting-started/configuration#opal_data_updater_max_concurrent_updates).
+- **Of the updates that wait with a document for one path, opal-client fetches only the newest.**
+  It fetched every one, so after a burst of updates of a few objects, with loads of all of them in
+  between, a new object waited for all those fetches. Now the newest is fetched and saved in the
+  turn of the oldest. The others are reported as saved without a fetch (`fetched: false`,
+  `saved: true`). A `PATCH`, and data that came inside an update, keep their turn. The log has one
+  INFO line with the number of the entries that were replaced, and a line for each only at DEBUG.
+  See
+  [`OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES`](/getting-started/configuration#opal_data_updater_max_concurrent_updates).
 - **A `PATCH` from a url that is tried again is fetched once more when an older update of the same data
   was saved meanwhile.** It could bring back an older value until the next update came.
 - **opal-client asks for a new answer when it fetches an entry again because its answer may be
