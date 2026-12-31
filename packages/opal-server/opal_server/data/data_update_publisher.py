@@ -3,7 +3,6 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
-from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.topics.publisher import ServerSideTopicPublisher, TopicPublisher
@@ -11,6 +10,7 @@ from opal_server.backbone import (
     POSTGRES_NOTIFY_MAX_BYTES,
     FreezingPubSubEndpoint,
     backbone_is_postgres,
+    broadcast_bytes,
     topics_for_log,
 )
 from opal_server.config import opal_server_config
@@ -78,16 +78,6 @@ class TooBigForTheBackbone(HTTPException):
         )
 
 
-def _broadcast_bytes(topic: str, payload: object) -> int:
-    """How many bytes the broadcast of ``payload`` on ``topic`` takes.
-
-    That is as the broadcaster sends it to the backbone (with a notifier id of
-    its own).
-    """
-    notification = BroadcastNotification(notifier_id="0" * 32, topics=[topic], data=payload)
-    return len(notification.model_dump_json().encode())
-
-
 def largest_broadcast_bytes(update: DataUpdate) -> int:
     """The size of the biggest broadcast publishing ``update`` sends to the backbone.
 
@@ -102,7 +92,7 @@ def largest_broadcast_bytes(update: DataUpdate) -> int:
     """
     parts = _parts_by_topic(update.model_copy(deep=True))
     return max(
-        (_broadcast_bytes(topic, payload) for topics, payload in parts for topic in topics),
+        (broadcast_bytes(topic, payload) for topics, payload in parts for topic in topics),
         default=0,
     )
 
@@ -262,7 +252,7 @@ def refuse_too_big_for_the_backbone(topics: list[str], payload: object) -> None:
     """
     if not backbone_is_postgres(opal_server_config.BROADCAST_URI):
         return
-    size = max((_broadcast_bytes(topic, payload) for topic in topics), default=0)
+    size = max((broadcast_bytes(topic, payload) for topic in topics), default=0)
     if size < POSTGRES_NOTIFY_MAX_BYTES:
         return
     log_refusal(

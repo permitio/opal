@@ -9,7 +9,7 @@ Check out our [demo app that uses Cedar-Agent and OPAL here](https://github.com/
 :::
 
 :::caution Upgrading from OPAL 0.10.0
-The Cedar client image of OPAL 0.10.1 runs cedar-agent 0.3.0 and Cedar 4, which refuse some
+The Cedar client image of OPAL 0.10.2 runs cedar-agent 0.3.0 and Cedar 4, which refuse some
 policies, data and settings that the agent accepted before. See
 [cedar-agent 0.3.0](#cedar-agent-030).
 :::
@@ -93,11 +93,11 @@ a list of entities, such as
 
 ## cedar-agent 0.3.0 {#cedar-agent-030}
 
-From OPAL 0.10.1, the `permitio/opal-client-cedar` image runs cedar-agent 0.3.0. OPAL 0.10.0 ran
+From OPAL 0.10.2, the `permitio/opal-client-cedar` image runs cedar-agent 0.3.0. OPAL 0.10.0 ran
 0.2.2. cedar-agent 0.3.0 moves from Cedar 2.5 to Cedar 4.16, and refuses policies, data and
 settings that 0.2.2 accepted or ignored. OPAL's own calls to the agent work as before.
 
-Before you upgrade, run the 0.10.1 client image with your own policy repository, data sources and
+Before you upgrade, run the 0.10.2 client image with your own policy repository, data sources and
 settings, and check that all your policies and data load. The sections below list what a Cedar
 user of OPAL may have to change, and
 [cedar-agent's changelog](https://github.com/permitio/cedar-agent/blob/0.3.0/CHANGELOG.md) has
@@ -200,6 +200,14 @@ the client's environment, without the `OPAL_*` variables and those that look lik
   module. Update any log filter that reads them.
 - A request body can have 32 MiB, up from 1 MiB, so larger data fits. To raise the limit, set
   `CEDAR_AGENT_MAX_BODY_SIZE` (such as `64MiB`) in the client's environment.
+
+### Memory of the agent {#agent-memory}
+
+cedar-agent 0.3.0 keeps memory that it freed for a while, to use it again without asking the
+system for it. To save memory, set `MIMALLOC_PURGE_DELAY=0` in the environment of the
+`permitio/opal-client-cedar` container. opal-client passes it on to the agent, which then gives
+freed memory back at once. It needs about half the memory, and decisions that bring entities are
+some 25% slower. cedar-agent's own image sets it, and the OPAL image does not.
 
 ### Policies that you add to the agent yourself
 

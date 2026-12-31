@@ -30,6 +30,7 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+from opal_server.tests.scope_fakes import PutNewOnPut
 from pydantic import ValidationError
 
 _REFUSED = [
@@ -59,7 +60,7 @@ _TAKEN = [
 ]
 
 
-class _Scopes:
+class _Scopes(PutNewOnPut):
     def __init__(self) -> None:
         self.records: dict[str, Scope] = {}
 

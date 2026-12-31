@@ -25,7 +25,472 @@ Read more about **[OPAL+ here](/opal-plus/introduction)**.
 
 ---
 
+## OPAL - 0.10.2
+
+This release is about scopes: a policy change reaches every client it is for, a new client gets
+its first policy sooner, and a server can go on serving while a git host is down or a branch is
+gone. The fixes for scopes are in the server, so clients of an earlier release get them too. Every
+new setting is off by default.
+
+0.10.1 was published as release candidates only, so this is the first release after 0.10.0, and it
+holds everything of 0.10.1. Coming from 0.10.0 or earlier, read [what changed in 0.10.1](#opal---0101)
+too, before you upgrade.
+
+#### Check before you upgrade to 0.10.2
+
+- **A new client no longer waits for a fetch by default.** The default of
+  [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds)
+  is now `0`; it was `10`. A client with no policy gets the one the server has, at once, and a
+  newer commit about as soon as the server has fetched it. Set it to `10` if a new client must not
+  start on an older policy, not even for that moment.
+- **opal-client no longer waits before it reloads after a reconnect.** The default of
+  [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds)
+  is now `0`; it was `5`. After a server restart, each client loads its whole policy and data as
+  soon as it is connected again, as opal-client 0.9 does. Set it to `5` on the clients if that is
+  too much at once for the server or a data source.
+- **Policies with the whole `import future.keywords`, coming from opal-client 0.9.** From OPA 1.20.0
+  on, a `not` in such a file is also true when something inside it is missing. The images from
+  0.10.0 on have such an OPA; those of 0.9 have OPA 1.9.0. So
+  `allow { not data.blocked[input.user.id] }` refused a request without a user id, and now allows
+  it. Import only the keywords the file uses, such as `import future.keywords.in`, or take the value
+  out first: `allow { id := input.user.id; not data.blocked[id] }`. Both decide the same on the old
+  and the new OPA. `opa check` does not find such a file: see
+  [what to look for, and how](/tutorials/opa-version-migration#opa-bundled-in-the-client-image).
+- **A Redis user limited by an ACL.** In scopes mode the server uses new keys: the hashes
+  `permit.io/ScopeFilterChanges`, `permit.io/ScopeMoves` and `permit.io/ScopeTokenCutoffs`. The
+  user needs them, and the commands `HGET`, `HSCAN`, `HSET`, `HDEL` and `EVAL`. Change the ACL
+  before the first server of 0.10.2 starts. Without these rights, a `PUT /scopes` that creates or
+  moves a scope or changes its filters, and a `DELETE`, fail and change nothing, and each policy
+  request gets the whole policy instead of a difference. Token cutoffs are not applied either: each
+  worker logs one WARNING, and the counter `opal_server.scopes.token_cutoff_read_errors` goes up.
+  With `OPAL_SCOPES_KEEP_LAST_POLICY=redis` the user also needs the keys `permit.io/PolicyCopy:*`,
+  `permit.io/PolicyCopies` and `permit.io/PolicyCopiesWanted`, and the commands `EXISTS`,
+  `EXPIRE`, `GETRANGE` and `HINCRBY`.
+- **`OPAL_ENABLE_DATADOG_APM=true` together with `DD_TRACE_ENABLED=false`.** OPAL sent traces with
+  these two until now, and no longer does. Unset `DD_TRACE_ENABLED` to keep them.
+- **opal-client with `OPAL_POLICY_UPDATER_ENABLED=false` and a readiness probe on `/ready`.** The
+  probe never passed. It now does, so the client starts to get traffic.
+- **A probe or script that compares the whole body of the server's `/healthcheck`** with
+  `{"status": "ok"}`. With `OPAL_SCOPES_READY_REQUIRED_REPOS` set the body can now have one more
+  field. Compare the status code, or the `status` field.
+- **Monitors on logs and metrics:**
+  - `opal_server.scopes.git_op_failures` also counts the tries that the server makes by itself
+    after a failed refresh: up to one a minute for each clone while a git host is down.
+    `opal_server.scopes.repo_fetch_failures` doesn't count them for the first 24 hours.
+  - `opal_server.policy_repo.history_rewritten` counts a force push once for each branch, not once
+    for each scope on it, and its WARNING starts with the branch.
+  - `Triggering policy update for scope` is logged at INFO only for the first scope told of a
+    change, and at DEBUG for the others. `Told <n> scopes of <m> new commits` (INFO) sums it up.
+  - The two warnings of a clone's purge with the text `confirming defensively` now say
+    `not confirming`.
+  - A scope source whose clone or fetch keeps failing for the same reason is logged at ERROR once an
+    hour while it goes on. Before, it was logged at ERROR once and then at DEBUG only, so an alert
+    that counts these lines now sees one an hour for each failing source. The tries between stay at
+    DEBUG, and so do the lines that each try logs (`Cloning repo at`, `Repo not found at`,
+    `Stopped git` and others).
+  - The line of such a failure ends with `(repo:<repo>; failures in a row: <n>)`. `<repo>` is the
+    `repo` tag of `opal_server.scopes.repo_fetch_failures` and
+    `opal_server.scopes.repo_fetch_age_seconds`, so the metric leads to the repository. It is not
+    shown for a URL that holds a credential itself. A log filter that matches the end of these lines
+    needs a change. See
+    [From a `repo` tag to its repository](/tutorials/monitoring_opal#repo-tag), with an example of an
+    alert for one repository.
+  - `Source <url> recovered after <n> failures` (INFO) has the same number: it counts the tries that
+    the server makes by itself too, and also comes when only those failed.
+- **A service that reads a scope with `GET /scopes/<scope_id>` and sends it back with
+  `PUT /scopes`.** It now stores `***` in the inline `data` of the scope's entries too, as it
+  already did in their `config`. Send the original instead.
+- **A script or probe that gives a `/ws` handshake less than 5 seconds.** When its token is
+  refused, it now sees a timeout and no longer a 403.
+- **A data source that takes longer than half a second to answer opal-client.** It may get up to
+  three requests for the same data at once while updates of that data come in: they no longer wait
+  for each other.
+- **A scope with the id `summary`.** `GET /scopes/summary` is a route of its own now. The other
+  routes of such a scope work as before.
+
+While servers of both releases run, a `revision` and a token cutoff protect nothing yet, and a
+server of an earlier release that takes a `PUT /scopes` with other filters leaves the clients on the
+old ones. Use these three once every server runs 0.10.2.
+
+**To go back to 0.10.0 or a release candidate of 0.10.1**, install it again. It reads the stored
+scopes and uses the clones on the disk. It ignores the new settings and the new Redis keys, which
+can stay. Know this first:
+
+- **Token cutoffs no longer count**, so the tokens they ended are accepted again until they expire.
+  Before you go back, list the ones that must stay refused, by `jti` or `sub`, in
+  [`OPAL_AUTH_REVOKED_TOKEN_IDS`](/getting-started/configuration#opal_auth_revoked_token_ids).
+- **A `revision` is not compared**, and a `PUT /scopes` removes the one that is stored. When you
+  upgrade again, send each scope once more with its number.
+- **The new routes are gone.** A `GET /scopes/summary` asks for a scope with the id `summary`, and
+  the token cutoff routes answer 404.
+
+#### Added in 0.10.2
+
+- **A server can serve what it has on its disk after a restart**, while the git host is down. With
+  `OPAL_SCOPES_KEEP_LAST_POLICY=disk`, a server that finds a usable clone in `OPAL_BASE_DIR`
+  fetches nothing before its workers start, and clones only what is missing or damaged. Its first
+  sync pass then fetches the clones and tells the clients what changed. The policy served until then
+  can be older than the repository; an INFO line says how old. By default, a server waits at its
+  start until each clone's fetch has timed out. `OPAL_BASE_DIR` has to outlive the restart. See
+  [A restart while the git host is down](/overview/scopes#start-from-disk).
+
+- **A new server can serve a branch that its repository lost.** With
+  `OPAL_SCOPES_KEEP_LAST_POLICY=redis`, which also does what `disk` does, the servers whose clone
+  has such a branch keep an encrypted copy of its policy in Redis for those without. A client that
+  holds another commit than the copy's gets a 503 and keeps the policy it has. Clients that were
+  refused before there was a copy are told once there is one. The counter
+  `opal_server.scopes.policy_from_copy` says how often a copy was served. A copy goes when the
+  repository has the branch again, and otherwise 7 days after the last check that found it gone. It
+  needs `OPAL_SCOPES_SECRETS_KEY` and the regular check below. All copies together take
+  at most `OPAL_SCOPES_KEEP_LAST_POLICY_MAX_MB` (200 by default). It does not cover a new server
+  with an empty disk while the git host is down. See
+  [Copies of lost branches' policies in Redis](/overview/scopes#policy-copies).
+
+- **A regular check of every scope repository.** With
+  [`OPAL_SCOPES_REMOTE_CHECK_INTERVAL`](/getting-started/configuration#opal_scopes_remote_check_interval)
+  above 0, each server asks every repository for the list of its branches once per interval, which
+  downloads no history. It finds a branch that scopes name and the repository no longer has (one
+  WARNING, and the gauge `opal_server.scopes.lost_branches`), a commit that nobody announced, and a
+  git host that is down or back again. It fetches the commits it finds and tells the clients. Leave
+  it off if your refresh call decides when a policy goes out. See
+  [Checking the repositories regularly](/overview/scopes#remote-check).
+
+- **`/healthcheck` says when new policy cannot arrive.** While a repository in
+  [`OPAL_SCOPES_READY_REQUIRED_REPOS`](/getting-started/configuration#opal_scopes_ready_required_repos)
+  cannot be fetched, the body is `{"status": "ok", "policy_updates": "degraded"}`, and the gauge
+  `opal_server.scopes.policy_updates_degraded` is 1. The status code stays 200: the server serves
+  the policy it has. See
+  [Degraded policy updates](/tutorials/monitoring_opal#degraded-policy-updates).
+
+- **A scope can carry a `revision`, so that an older `PUT /scopes` can't replace a newer one.** A
+  PUT with a lower number than the stored one is answered 200 with
+  `{"ignored": true, "revision": <stored>}`, and stores nothing. One with the stored number is a
+  repeat. Both have the scope's clients told of the stored scope's policy and data again, so sending
+  a PUT that failed once more makes up for it, also after a newer one was stored. A PUT with a
+  number answers 503 with `Retry-After: 5` when its data update reached no client, because the
+  server that took it has lost the broadcaster's backbone: the scope is stored, and the repeat sends
+  the data entries. A scope without a number is stored as before. See
+  [Keep an older version of a scope from replacing a newer one](/overview/scopes#scope-revision).
+
+- **`GET /scopes/summary` lists the scopes with their branches and commits**, up to 1,000 per page,
+  without credentials and data entries. `commit` is what the answering server has of the branch.
+  See [List the scopes with their commits](/overview/scopes#scopes-summary).
+
+- **`PUT /scopes/<scope_id>/token-cutoff` ends all older tokens of a scope**, without a change of
+  the key or a restart. Tokens that name the scope in `allowed_scopes` and were issued before the
+  given time are refused, and their open `/ws` connections are closed with code 1008. Each server
+  follows within about 10 seconds. `DELETE` of the same path removes the cutoff. See
+  [Ending a scope's older tokens](/overview/scopes#ending-a-scopes-older-tokens).
+
+- **A smaller repack for large scope clones.** With
+  [`OPAL_SCOPES_GIT_REPACK_MODE=geometric`](/getting-started/configuration#opal_scopes_git_repack_mode)
+  git merges only a clone's small packs and keeps the large ones, so the clone's fetches wait for
+  less time. A merge of everything still comes by itself, rarely. It needs git 2.42 or later, which
+  the official images have, and an `OPAL_SCOPES_GIT_REPACK_PACK_LIMIT` of 32 or more. The metrics
+  `opal_server.scopes.git_repack` and `git_repack_seconds` have a new tag, `mode`.
+
+- **A second request beside one that stays silent.** With
+  [`OPAL_HTTP_FETCHER_SECOND_REQUEST_AFTER`](/getting-started/configuration#opal_http_fetcher_second_request_after)
+  above 0, opal-client sends a request to a data source again when nothing has come for that long,
+  before the answer or in the middle of it, and uses the first answer that arrives whole. The first
+  request goes on, so a slow source is loaded no later than before, but it gets more requests.
+  Without the setting, a request or an answer that stays silent takes all of
+  `OPAL_HTTP_FETCHER_TIMEOUT`. Off by default.
+
+#### Fixed in 0.10.2
+
+Clients that were not told of a policy change:
+
+- **A notice that did not go out is sent again.** When it failed, or fell into a gap of the
+  broadcast backbone, the scope's clients heard of the change only with the branch's next commit.
+  The leader now tries again after 5, 10, 20 and 40 seconds and then every minute, and at once when
+  the gap ends. A message that the broker took and then lost is still not noticed.
+- **The data entries of a `PUT /scopes` reach all of the scope's clients after a gap.** A worker that
+  has lost the broadcast backbone alone sends a data update to no client, and after the gap only its
+  own clients load their data again. The clients of the other workers kept the old data until they
+  next connected. Now the worker sends the stored scope's entries once its gap is over, for at most
+  1,000 scopes; a worker that restarts in the gap forgets them. See
+  [A scope's data sources](/overview/scopes#a-scopes-data-sources).
+- **A fetch tells every scope whose branch it moved.** Scopes on one repository share a clone, but a
+  refresh told only the clients of the scope it named. Now one refresh is enough for all scopes on
+  the branch. The same goes for a clone that had to be made again.
+- **A `PUT /scopes` that changes only which files a scope serves reaches its clients at once.** A
+  change of `directories`, `extensions`, `manifest` or `bundle_ignore` comes with no commit, so the
+  clients were told nothing, and kept files that the change left out. They now get the whole policy,
+  also at each reconnect until the branch has a commit dated more than a day after the change. For a
+  change made before the upgrade, delete the scope and create it again. When a server starts with
+  another `OPAL_POLICY_REPO_MANIFEST_PATH`, `GET /scopes/default/policy` with a `base_hash` answers
+  with the whole policy too; `opal-client` doesn't use that request. See
+  [Changing which files a scope serves](/overview/scopes#scope-filters).
+- **A client that was refused its policy is told once the server has it.** It asks for some seconds
+  and then waits for a notice, which did not always come before the branch's next commit. A leader
+  that stops forgets which scopes were refused.
+- **A refresh with a `hinted_hash` fetches when the scope's branch doesn't have that commit**, also
+  when another branch of the clone does.
+- **After a rename, a client holds the same files as a new client.** A policy file moved to where
+  `bundle_ignore` leaves it out stayed in the client's OPA, and one moved out of the `directories`
+  was still sent.
+- **A name that is not UTF-8 no longer hides the other changes.** When a push touched such a file, of
+  any type, the clients weren't told of the push and kept the older policy. A folder with such a name
+  kept the clients of a new or moved scope from being told at all. A policy file with a newline in
+  its name was missing from an update. A client that missed changes this way before the upgrade gets
+  them when it restarts.
+
+Policy files that are not UTF-8:
+
+- **A policy file whose path or contents are not UTF-8 is a 409 that you can act on.** With such a
+  `.rego` or `data.json` file in the commit, `GET /scopes/<scope_id>/policy` answered 503
+  "temporarily unavailable" for good, and `GET /policy` 500; nothing said which file it was. Both now
+  answer 409 and name the commit, and the server logs the file at ERROR, at most once in 10 minutes
+  for a scope. The policy is not served without the file. Fix the file, or leave it out with
+  `bundle_ignore` (`OPAL_BUNDLE_IGNORE` without scopes). See
+  [A policy file that is not UTF-8](/overview/scopes#not-utf8).
+- **A file that is in no bundle may have any encoding.** A `.json` file that is not a `data.json` was
+  read all the same, and one that is not UTF-8 stopped the whole policy.
+
+A client's first policy:
+
+- **A policy request goes on as soon as its fetch is done.** It also waited while the server measured
+  the clone, which can take longer than the fetch when a repository has very many branches.
+- **Many scopes on one branch cost one fetch.** A server worker asked for one for each scope whose
+  client had no policy.
+- **A scope that moves to another branch gets that branch as it is now.** A server that had fetched
+  the branch some time ago served that older policy first. Now the request waits up to 10 seconds
+  for a fetch, or `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS` when that is longer. If none works in
+  time, the client gets what the server has, and a WARNING names the scope. See
+  [Moving a scope to another branch](/overview/scopes#scope-moves).
+- **A branch that the server doesn't have yet is a 503 with `Retry-After`, not a 409.** The server
+  asks for the branch. The 409 comes only when a fetch worked and didn't bring it.
+- **A new client gets its policy at once, and the server fetches in the background.** The first
+  request of a client with no policy waited up to 10 seconds for a fetch of its branch, so many
+  clients that started together all got their first policy late. The default of
+  `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS` is now `0`: no wait. With a value above 0 such a
+  client waits as before, for the newest commit in its first policy.
+- **A client that holds a newer commit than the server is never sent the older policy**, also with
+  that setting at `0`. It waits up to 10 seconds for a fetch, and then gets a 503 and keeps the
+  policy it has.
+- **A new client that got an older policy is told of the newest commit first.** A client with no
+  policy is answered while the server still fetches, when it doesn't wait or its wait ran out. On a
+  branch with thousands of scopes it then waited for its notice in line with all the others. Now
+  every server tells the scopes of such clients first, up to 100 for each second and server worker.
+  There are no more fetches than before, and no notice when the fetch brings nothing new.
+- A policy request whose scope, or the scope `default` in its place, can't be read from Redis is
+  a 503 with `Retry-After: 5`. It was a 500.
+
+Fetches and git:
+
+- **A refresh whose fetch failed is tried again.** When the git host doesn't answer, the leader
+  fetches again after 5, 10, 20 and 40 seconds and then every minute, for 24 hours; then the
+  source's failure backoff sets the pace. A refused key, or a repository that is gone, is not tried
+  again by itself. A scope that was moved to another branch meanwhile is told once a fetch of its
+  repository works again. A fetch that worked without bringing the commit of `hinted_hash` is
+  repeated every 30 seconds for up to 10 minutes.
+- **A refresh is no longer lost when the server can't read the scope from Redis.** The leader logged
+  the error, and the scope's clients kept the older policy until the next refresh. Now it fetches the
+  scope's branch once Redis answers, and tells the clients. After a `PUT` that moved the scope or
+  changed its filters, it tells them to fetch the whole policy.
+- **`DELETE /scopes/<scope_id>` and `POST /scopes/<scope_id>/refresh` answer 503 with
+  `Retry-After: 5` while Redis doesn't answer.** It was a 500. Send the request again: a delete that
+  was done already is a 204.
+- **`DELETE /scopes/<scope_id>` deletes a stored record that the server can't read**, such as one
+  that is damaged, or encrypted with a key that is lost. It was a 500 each time, and the record had to
+  be deleted in Redis by hand. The server logs a WARNING. The scope's clone stays until the orphan
+  sweep removes it, which is on by default; with `OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL=0` it stays for
+  good. See [A record that does not open](/overview/scopes#a-record-that-does-not-open).
+- **Refreshes with a `hinted_hash` share one fetch after a failed one**, as other refreshes do. While
+  the git host was down, each of them fetched for itself, one after the other, and each failure made
+  the source's failure backoff longer.
+- **A server that missed a refresh catches up.** A server whose fetch brings new commits tells the
+  other servers, and one that lacks them fetches.
+- **Repositories with `poll_updates` are polled while a long sync pass runs**, and each poll reads
+  only the scopes it polls from Redis. With `OPAL_POLICY_REFRESH_INTERVAL` set, a server that missed
+  the message of a `PUT` or a `DELETE` finds out when it reads every scope, once in 10 minutes. It
+  then tells the clients of a scope that moved to another branch or repository, or whose filters
+  changed.
+- **One stored record that is not a scope no longer stops the polls.** The read of every scope failed
+  at it, and with it each poll, until the record was repaired. Now the server logs an ERROR and polls
+  the scopes that it knows to poll. After a restart it knows of none until the record is repaired.
+- **A commit on a branch that many scopes use costs less.** The change is compared, and its message
+  built, once and not once for each scope.
+- **A commit on a branch that many scopes share reaches them faster while the clone is busy.** Between
+  two fetches of a clone, 8 of its scopes were told; now up to 64 are. It matters when other branches
+  of the repository are pushed without a pause. In return, a commit on a branch of its own may wait for
+  up to 64 scopes in line before it. The number of Redis connections does not change.
+- **Thousands of `PUT /scopes` or refreshes in a row cost the scopes leader less.** For each one that
+  came, it went through all those that were still waiting.
+- **Git sends TCP keepalives over http(s)**, as it does over ssh, so a connection that the git host
+  has forgotten ends after about 75 seconds. This needs git 2.50 or later, built with libcurl 8.9 or
+  later, which the official images have. With an older libcurl it takes about 150 seconds on Linux.
+- **A damaged clone is replaced, and no longer deleted first.** It stays until its new clone is
+  complete, and the scopes on its branches that can still be read are served from it meanwhile.
+  Before, one lost commit left every scope on the clone without a policy until the git host answered.
+  The server logs `Replacing invalid repo: <path> stays until its new clone is complete` at INFO. The
+  WARNING `Deleting invalid repo` now comes only when the damaged clone does go first: when the disk
+  limits leave no room for both, or when the clone may hold what another scope's credentials fetched.
+  `opal_server.scopes.clone_deletions` counts all of them.
+- **A scope stored with the branch `HEAD` no longer costs its clone.** `PUT /scopes` refuses
+  `HEAD`, but scopes stored with it earlier are still served. Each sync of such a scope deleted the
+  clone, which other scopes share, and cloned the repository again.
+- **A full disk no longer fails the liveness probe.** The scopes leader could not write its
+  heartbeat, so `/healthz/live` answered 503 after 5 minutes, and the restart did not help: the
+  startup probe waited for the heartbeat too. Now the leader sets the time of the file that is
+  there, and the server goes on serving what it has. A server that has never written the file still
+  needs room for it. See [Health checks](/tutorials/monitoring_opal#opal-server).
+- **A repack stays inside its clone.** With `OPAL_BASE_DIR` inside another git repository, the
+  repack of a clone that git could no longer read worked on that outer repository.
+- **The orphan sweep removes an unused clone at its second look**, as documented. It could take one
+  look more.
+- **A delete or a repoint of a scope on a shared clone reads fewer stored scopes.** It stops at the
+  first other scope that uses the clone. When it can't tell whether there is one, because a stored
+  scope can't be read, the clone stays on the disk, and the workers keep what they know of it.
+
+Scope routes:
+
+- `GET /scopes` and `GET /scopes/<scope_id>` show every string in an entry's inline `data` as `***`,
+  as they do in its `config`.
+- `GET /scopes/<scope_id>/policy` and `GET /scopes/<scope_id>/data` answer a `listener` token 403, as
+  `/ws` does. Clients use a `client` token.
+- A POST to `OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL` that failed holds its scope back for 10 seconds,
+  not 5 minutes. After a POST that timed out, found no connection or got an answer other than 2xx, a
+  worker posts the scope again at the first request for it that comes 10 seconds or more after that
+  POST began. It still doesn't retry by itself, posts a scope at most once per 5 minutes after a POST
+  that worked, and never posts one scope twice at the same time. The WARNING of a failed POST comes
+  once a minute at most for each worker, with the number that failed since the last one. Count
+  failures with [`opal_server.scopes.missing_scope_webhook`](/tutorials/monitoring_opal), not with
+  the WARNING.
+- When Redis fails the read of the scope that a `PUT /scopes` replaces, the server reads it once more
+  before it stores the new one. A single failed read made all the scope's clients load their data
+  again.
+- A data update, or another publish, that fails is logged at ERROR when it fails: `A publish failed
+  and reached no client or only some: <error>`. Before, only Python's own `Task exception was never
+  retrieved` told of it, some time later.
+- The server logs a WARNING at start when the clients of a missing scope are redirected with their
+  token in the URL. It names the settings that avoid the redirect. See
+  [A scope's data sources](/overview/scopes#a-scopes-data-sources).
+
+opal-client, tracing and statistics:
+
+- **opal-client is back within a second while the servers are replaced one after the other.** A
+  client can land on a server that is stopped next. In 0.10.1 each connection that ended within a
+  minute made its next wait longer: up to 1 second, then 2, 4 and so on, 120 at most. Now the waits
+  start again after a connection of 5 seconds or more that the server closed in order (code 1000,
+  1001 or 1012). Shorter connections, refusals, errors and lost connections still make the wait
+  longer. The fix is in the client: it needs opal-client 0.10.2, or fastapi-websocket-pubsub 2.0.2
+  beside an opal-client 0.10.1.
+- **opal-client reloads as soon as its connection to the server is back.** It waited up to 5
+  seconds first, and decided with old policy and data meanwhile. See
+  [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds).
+- **opal-client asks for its policy again after a 404.** The server answers 404 for a scope that it
+  does not store, with `OPAL_SCOPES_MISSING_SCOPE=not_found`. In 0.10.0 and 0.10.1 the client then
+  asked only at the next update or reconnect, so it could stay without a policy after the scope was
+  back. Now it makes the attempts of
+  [`OPAL_POLICY_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_policy_updater_conn_retry),
+  and then asks again with waits that grow up to 2 minutes, as after other failures. When the server
+  tells it of a policy meanwhile, it asks at once, also between two of those attempts and after
+  other failures. A client whose scope was deleted for good keeps asking until you stop it.
+- **A directory that is gone from the policy repository no longer stops the updates of the others.**
+  This is for clients without a scope that list several directories in
+  [`OPAL_POLICY_SUBSCRIPTION_DIRS`](/getting-started/configuration#opal_policy_subscription_dirs).
+  The server answers 404 when one of them is not in the repository. In 0.10.0 and 0.10.1 the client
+  then got no update of the others either, and in all releases a client that started then got no
+  policy. Now it gets the files of the directories that are there, and a WARNING says which it asked
+  for. The policies of the directory that is gone leave the policy store. This works with a server
+  of any release.
+- **A data source that doesn't answer no longer holds back later updates of the same data.**
+  opal-client fetched and saved the updates of one path, and of the paths above and under it, one
+  after the other. One fetch that hung held back all the later ones until it timed out, after 10
+  seconds by default. Now they go ahead of a fetch that takes longer than half a second, while no
+  more than two entries are being fetched. What the slow source brings in the end undoes no newer
+  data: of entries that are fetched at the same time, the newest is saved first. A `PATCH` of data
+  that OPA doesn't have yet waits for the fetch that brings it. See
+  [`OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES`](/getting-started/configuration#opal_data_updater_max_concurrent_updates).
+- **A connection that is lost again and again no longer keeps the data sources' data away.** Each
+  reconnect loads all data sources again, and dropped what the load before had not saved yet. With a
+  connection that was lost faster than a load takes, nothing was saved. Now the older load goes on
+  with the entries that the newer one has too, and the newer one fetches them once more after it. Of
+  several older loads, one at most goes on with an entry. With
+  [`OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES`](/getting-started/configuration#opal_ready_waits_for_all_data_sources)
+  on, `/ready` counts what an older load saved of the newest configuration's entries, but not where
+  one entry's `dst_path` is under another's.
+  A load that began before the policy engine restarted fills the engine again too, but does not
+  count for `/ready`.
+- **A server that stops answering no longer holds back the load after a reconnect.** When the server
+  took the request for the data sources configuration and never answered it, in a load after a
+  restart of the policy engine for example, opal-client 0.10.0 and 0.10.1 waited up to 5 minutes for
+  it before they loaded the data from the server they had reconnected to.
+- **Of the updates that wait with a document for one path, opal-client fetches only the newest.**
+  It fetched every one, so after a burst of updates of a few objects, with loads of all of them in
+  between, a new object waited for all those fetches. Now the newest is fetched and saved in the
+  turn of the oldest. The others are reported as saved without a fetch (`fetched: false`,
+  `saved: true`). A `PATCH`, and data that came inside an update, keep their turn. The log has one
+  INFO line with the number of the entries that were replaced, and a line for each only at DEBUG.
+  When one data sources configuration has two sources for one path, `/ready` now answers 200 once the
+  last of them is saved, and no longer once the first is. If the last one fails, the first is fetched
+  after it, and `/ready` answers 200 at most one fetch timeout later than before. See
+  [`OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES`](/getting-started/configuration#opal_data_updater_max_concurrent_updates).
+- **A `PATCH` from a url that is tried again is fetched once more when an older update of the same data
+  was saved meanwhile.** It could bring back an older value until the next update came.
+- **opal-client asks for a new answer when it fetches an entry again because its answer may be
+  outdated.** It sends `Cache-Control: no-cache`, as a source that keeps its answers may give the old
+  one again. For a source that refuses this header, set a `Cache-Control` of your own in the entry's
+  `config`: it is sent instead. See
+  [`OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES`](/getting-started/configuration#opal_data_updater_max_concurrent_updates).
+- **A commit that changes no data file no longer writes the data files to OPA again.** Each commit that
+  changed only policy files sent every `data.json` of the repository to OPA, which takes long for
+  large ones.
+- **With `OPAL_HTTP_FETCHER_PROVIDER_CLIENT=httpx`, a fetch that ends during the TLS handshake closes
+  its connection.** The connection to a source that was silent there stayed open after
+  `OPAL_FETCHING_CALLBACK_TIMEOUT` had ended the fetch.
+- **In offline mode, a stop no longer logs `failed to backup policy store`.** The regular backup could
+  come due after the inline policy engine was stopped. It now ends first, and the backup that the
+  stop makes no longer waits for one that is being written.
+- **A client whose token is refused no longer keeps the server busy.** opal-client 0.9 connects
+  again as soon as its `/ws` handshake is refused, hundreds of times a second, until it has a valid
+  token. The server now answers a refused handshake after 5 seconds. When 512 of them wait in one
+  worker, it answers further ones at once, and logs one WARNING a minute.
+- **opal-client's `/ready` answers 200 with policy updates off.** With
+  `OPAL_POLICY_UPDATER_ENABLED=false` it waited for a policy update that never comes. In offline mode
+  the same holds for `/healthy`, and both wait for the backup to be loaded, when there is one. With
+  data updates off as well, `/healthy` doesn't wait for it: it answers 200 once OPA can be reached.
+  Code that starts the client with `OpalClient(policy_updater=False)` or `data_updater=False` gets
+  the same answers as with the settings.
+- **`/ready` answers 503 when OPA was replaced while the client loaded it.** With
+  `OPAL_POLICY_STORE_REHYDRATION_ENABLED=true` it could answer 200 for an empty OPA for up to
+  `OPAL_POLICY_STORE_REHYDRATION_INTERVAL_SECONDS`.
+- **`DD_TRACE_ENABLED=false` turns tracing off**, as documented. OPAL turned the tracer on again.
+- **The statistics drop a client that left while another worker had lost the backbone.** Such a
+  client stayed listed until its worker stopped.
+
+Known limit, in earlier releases too:
+
+- **OPA can refuse a policy file that moved to another path for good.** The client then keeps the old
+  file, also after later commits, until OPA starts without it. See
+  [When the engine refuses a policy file](/getting-started/running-opal/run-opal-server/policy-repo-location#when-the-engine-refuses-a-policy-file).
+
+#### Code that imports the packages, in 0.10.2
+
+- `opal_server.git_cli.note_clone_size` is gone. `measure_clone` takes its place, and returns the
+  size.
+- `RepoInterface.create_local_branch_ref` (`opal_server.git_fetcher`) is gone. The local branch
+  `scopes/<scope_id>` in a clone now moves only after the scope's clients were told.
+- `diffed_file_has_extension` and `diffed_file_is_under_directories`
+  (`opal_common.git_utils.diff_viewer`) are gone. OPAL no longer used them.
+- `PolicyFetcherCallbacks` (`opal_server.git_fetcher`) has a new method, `on_fetched`, which does
+  nothing by default.
+- The other functions that changed only took new optional arguments. The new names are in
+  [`api-snapshots`](https://github.com/permitio/opal/tree/master/api-snapshots).
+
+#### Dependencies and images of 0.10.2
+
+- All three packages require fastapi-websocket-pubsub 2.0.2 or later, below 2.1.
+- `opal-server` requires `pygit2` 1.21.1, which bundles libgit2 1.9.8, a security release of libgit2.
+- The images have `ddtrace` 4.18.0, `fastapi` 0.168.4 and `typer` 0.29.5.
+
+---
+
 ## OPAL - 0.10.1
+
+0.10.1 was published as release candidates only. Its changes are in 0.10.2.
 
 #### Pub/sub libraries
 
@@ -332,12 +797,12 @@ time.
   action groups, and for `==` between two IP ranges, decisions can change. Before you upgrade,
   load your own policies and data into the new image. See
   [cedar-agent 0.3.0](/tutorials/cedar#cedar-agent-030) for what to check.
-- **The `permitio/opal-client-cedar` image runs cedar-agent with `MIMALLOC_PURGE_DELAY=0`**, as
-  cedar-agent's own image does. cedar-agent 0.3.0 is a static build that uses the mimalloc
-  allocator: with this setting it gives freed memory back at once, and without it the agent needs
-  about twice the memory. In exchange, decisions that bring entities are some 25% slower.
-  opal-client passes the variable on to the agent, so set it to another value in the container's
-  environment if you prefer speed to memory.
+- **The `permitio/opal-client-cedar` image runs cedar-agent for speed, not for the least memory.**
+  cedar-agent 0.3.0 keeps memory that it freed for a while. Set `MIMALLOC_PURGE_DELAY=0` in the
+  container's environment to have it give that back at once: the agent then needs about half the
+  memory, and decisions that bring entities are some 25% slower. cedar-agent's own image sets it,
+  and so did 0.10.1-rc.2. Check the memory limit of the container before you
+  upgrade. See [Memory of the agent](/tutorials/cedar#agent-memory).
 - **When the agent does not enforce its token, opal-client no longer lists the other
   `CEDAR_AGENT_*` variables that are set.** cedar-agent 0.3.0 does not start with an invalid one,
   where 0.2.2 ignored them all, the token included, and opal-client logs the agent's reason. See
@@ -824,7 +1289,7 @@ which has the details and the setting that keeps the 0.9 behaviour.
 | `bundle-limits` | **An API policy bundle's size and files are capped** | With an API policy source, a bundle over 1 GiB to download, one that unpacks to over 4 GiB, or one that holds over 100,000 files, folders and links (each folder on a file's path counts, listed in the bundle or not), is refused before anything of it is unpacked, with an ERROR that names the setting. So is one whose tar headers are far larger than its files need: over 1 MiB for one file, or, for all of them, over 1 MiB of memory with 4 KiB more for each file. The last policy stays served, and the next check asks for the bundle again; a server that starts without a policy has none until it gets a bundle within the limits. | [`OPAL_POLICY_BUNDLE_MAX_BYTES`](/getting-started/configuration#opal_policy_bundle_max_bytes), [`OPAL_POLICY_BUNDLE_MAX_UNPACKED_BYTES`](/getting-started/configuration#opal_policy_bundle_max_unpacked_bytes) and [`OPAL_POLICY_BUNDLE_MAX_FILES`](/getting-started/configuration#opal_policy_bundle_max_files) (new): `1073741824`, `4294967296` and `100000` | Set each to `0`, for no limit. Or raise it. |
 | `scope-url-credentials-refused` | **A credential in a scope source's URL parameters is refused** | A scope whose source URL gives a value to a parameter of its query string, its fragment or its path (`;private_token=...`) named like a credential is not cloned or fetched, counted as reason `source_refused`: git would put the value on its command line and in its errors. Such a name ends in `token`, `secret`, `signature`, `credential`, `password`, `api_key` or `apikey` (`client_secret`, `refresh_token`, `X-Amz-Signature`), or is one of `key`, `sig`, `auth`, `authorization`, `jwt`, `passwd`, `pwd` and `credentials`, in any case and with `-` read as `_`. | A scope's `policy.url` | None: give the credential in the scope's `policy.auth`. After the `PUT`, the scope syncs into a new clone, and the orphan sweep ([`OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL`](/getting-started/configuration#opal_scopes_orphan_sweep_interval)) removes the old one at its second look. Until then, a clone that 0.10.0-rc.7 made of such a URL is still served at the commit it holds, never fetched; so is an earlier one while [`OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS`](/getting-started/configuration#opal_scopes_git_clone_per_credentials) is off. |
 | `github-token-auth-https` | **`github_token` auth needs an http(s) URL** | `PUT /scopes` answers 422 (`github_token auth needs an http(s) URL`) for a scope with `github_token` auth and an SSH URL (`ssh://`, `git+ssh://`, `ssh+git://` or scp-like), and a scope stored that way fails each clone and fetch with that reason (`source_refused`). Such a scope never connected: ssh gets no token. A scope with `ssh` auth and a URL that is not an SSH URL is accepted as before, and `PUT /scopes` logs a WARNING that its key is not used. | A scope's `policy.auth` | None: give the scope an `https://` URL, or `ssh` auth with a key. |
-| `client-ahead-503` | **A client ahead of the server gets a 503, not an older policy** | A client that holds a newer commit than the server it asks (another server, fetched later, served it) no longer gets that server's older full bundle when it sends the commit as `base_hash`. `GET /scopes/<scope_id>/policy` first waits for a fetch of the scope's branch, and `GET /policy`, from a git policy repository, asks the server to pull; while the clone has not caught up, either answers 503 with `Retry-After: 5`, and opal-client keeps the policy it has. A commit that a recent fetch still did not bring (a force push took it off the branch) gets the full bundle, as before. Each worker finds that out for itself, so after a force push a client can get a 503 from each of them first. | [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds) (new): `10` | For a scope, set it to `0`: the request is served what the clone holds, and a client with no policy yet does not wait for a fetch either. `GET /policy` has no setting. |
+| `client-ahead-503` | **A client ahead of the server gets a 503, not an older policy** | A client that holds a newer commit than the server it asks (another server, fetched later, served it) no longer gets that server's older full bundle when it sends the commit as `base_hash`. `GET /scopes/<scope_id>/policy` first waits for a fetch of the scope's branch, and `GET /policy`, from a git policy repository, asks the server to pull; while the clone has not caught up, either answers 503 with `Retry-After: 5`, and opal-client keeps the policy it has. A commit that a recent fetch still did not bring (a force push took it off the branch) gets the full bundle, as before. Each worker finds that out for itself, so after a force push a client can get a 503 from each of them first. | [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds) (new): `0` since 0.10.2. It was `10` in 0.10.0 | None since 0.10.2: such a client waits up to 10 seconds with the setting at `0` too. In 0.10.0, for a scope, `0`: the request is served what the clone holds. `GET /policy` has no setting. |
 | `local-data-fetch-refused` | **Data fetches to local addresses are refused** | opal-client refuses, with a WARNING, a data source entry whose host is, or resolves to, a loopback, link-local, `0.0.0.0/8` or cloud metadata address, or `localhost`. Private ranges stay allowed. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) (new): `false` | Set it to `true`. An entry on the policy store's port stays refused when it names the store's host, an address that host resolves to or another name for it, or, with the store on the client's machine, a local address or one of the machine's own. |
 | `callback-host-rules` | **A data update's callbacks are held to the same rules** | opal-client drops, with a WARNING, a callback that a data update message names when its host is, or resolves to, a loopback, link-local, `0.0.0.0/8` or cloud metadata address, or `localhost`, or when it is on the policy store's address. The update is still applied, and its report goes to the other callbacks. The client's own callbacks (`OPAL_DEFAULT_UPDATE_CALLBACKS`, the `/callbacks` API) are not checked. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) (new): `false` | Set it to `true`. A message's callback on the policy store's address stays refused. |
 | `inline-engine-env` | **The inline engines get no credentials from the environment** | The inline OPA and Cedar agent no longer get `OPAL_*` variables or variables named like credentials (`*_KEY`, `*_TOKEN`, `*_SECRET`, `PGPASSWORD`, `SECRET_*`; see [Inline policy engine](#inline-policy-engine)): an OPA config or policy that reads one, such as an S3 bundle's `AWS_SECRET_ACCESS_KEY`, stops working. | [`OPAL_INLINE_ENGINE_ENV_PASSTHROUGH`](/getting-started/configuration#opal_inline_engine_env_passthrough) (new): empty | List the variables the engine needs in the setting. |
@@ -1096,7 +1561,7 @@ so the two need not change at the same time. Upgrade the servers first, then the
   [`OPAL_DATA_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_data_updater_conn_retry)),
   with the WARNING `Not following a redirect from <url> to <redirect url>: <reason>` on each
   attempt: update alerts on that line.
-- **After a reconnect, opal-client waits a random time of up to 5 seconds** before its full reload. See [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds).
+- **After a reconnect, opal-client waits a random time of up to 5 seconds** before its full reload. Since 0.10.2 it does not by default. See [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds).
 - **A `/ws` peer may subscribe to at most 1000 topics per call and 10000 in all, of at most 1024 characters each**; an unsubscribe and a publish are held to the same per-call limits, and their topics de-duplicated. A call past these is refused and closes the connection. See [`OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE`](/getting-started/configuration#opal_pubsub_client_max_topics_per_subscribe), [`OPAL_PUBSUB_CLIENT_MAX_TOPICS`](/getting-started/configuration#opal_pubsub_client_max_topics) and [`OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH`](/getting-started/configuration#opal_pubsub_client_max_topic_length).
 - **A `/ws` peer that leaves more than 64 MiB of messages unacknowledged is disconnected**; a peer with nothing pending always gets the next message. See [`OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES`](/getting-started/configuration#opal_pubsub_client_max_pending_bytes). How many messages a peer leaves unacknowledged is not limited unless [`OPAL_PUBSUB_CLIENT_MAX_PENDING`](/getting-started/configuration#opal_pubsub_client_max_pending) is set. 0.10.0-rc.7 closed a peer at 1000, and so closed opal-client 0.9 under a burst of data updates, as it acknowledges one message at a time.
 - **One WARNING and one close for a peer past its limit or its reply timeout.** A `/ws` peer past
@@ -1635,7 +2100,8 @@ names that are gone are under [Removed](#removed).
   [`OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES`](/getting-started/configuration#opal_scopes_git_cli_narrow_fetch_max_branches)
   (1000). A client with no policy yet waits up to
   [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds)
-  (10 seconds) for a fetch of its scope's branch, so it does not start on an old head, and so does
+  (10 seconds; since 0.10.2 the default is 0, no wait) for a fetch of its scope's branch, so it
+  does not start on an old head, and so does
   a client that holds a commit the clone has not reached (see
   [Before you upgrade](#before-you-upgrade)). Each server worker asks for such a fetch at most
   once per scope, clone and branch in that time, and a scope that a `PUT /scopes` moves to
@@ -1938,10 +2404,21 @@ names that are gone are under [Removed](#removed).
   - a server that does not answer the client's load limit request in time;
   - a webhook that the server refuses with 401, with its address and the reason. Each server worker
     logs an address at most once a minute, and at most ten addresses a minute.
-- **An inline engine that ends right after its start is not started again at once.** One that ended
-  with return code 0 or by a signal was, without end. The client now waits half a second, and longer
-  each time, up to 10 seconds, as it did for an engine that ended with an error code. An engine that
-  ran for 10 seconds or more is started again at once, however it ended.
+- **An inline engine that never becomes healthy is not started again without end.** One that ended
+  with return code 0 or by a signal was, at once each time. When it ends so before it is healthy,
+  the client now starts it again at once the first time, and after half a second each further time.
+  An engine that was healthy is still started again at once after a signal, such as a kill for want
+  of memory. After an error code the client waits as before, half a second and longer each time, up
+  to 10 seconds, but not when the engine ran for 10 seconds or more.
+- **A started inline engine gets its policy and data sooner.** The client waited one more second
+  after the engine was healthy, and checked for that after 0.5, 1.5, 3.5 seconds and then every 2.
+  It now checks after 0.05 seconds, then at least four times a second, and starts to load at once,
+  at its own start and after each restart of the engine. An engine that is not healthy after 60
+  seconds is an ERROR, as before.
+- **`/healthy` says sooner that the policy store is back.** A policy store that does not answer is
+  probed every second, and no longer only every
+  [`OPAL_POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS`](/getting-started/configuration#opal_policy_store_liveness_probe_interval_seconds)
+  (10 by default).
 - **The inline OPA stays up whatever it logs.** With an `OPAL_INLINE_OPA_LOG_FORMAT` other than
   `none` and OPA's decision logs on its console, a query whose input held a number of more than 4300
   digits made the client lose OPA: the client read no more of its output, so OPA stopped answering,
@@ -2146,7 +2623,7 @@ names that are gone are under [Removed](#removed).
   data entries at a time and lets go of each when done.
 - **Clients do not all reload at once.** After a reconnect, each waits a random time up to
   [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds)
-  before its full reload.
+  before its full reload. Since 0.10.2 the default is `0`, no wait.
 - **Fewer Redis connections.** The Redis broadcaster keeps one pool of at most 10 connections per
   worker, and the gunicorn master closes its own before it starts the workers.
 - **Fewer INFO lines** for each data update and policy push.

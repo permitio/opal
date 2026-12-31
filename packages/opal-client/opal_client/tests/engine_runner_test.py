@@ -154,6 +154,7 @@ async def test_an_engine_that_is_slow_to_start_is_checked_until_it_is_healthy(
 
     monkeypatch.setattr(runner, "health_check", healthy_after_a_hundred_checks)
     monkeypatch.setattr(asyncio, "sleep", no_wait)
+    monkeypatch.setattr("opal_client.engine.runner._LATE_ENGINE_SECONDS", 0)
     runner.register_process_initial_start_callbacks([dependent_tasks])
 
     with capture_records() as records:
@@ -161,7 +162,30 @@ async def test_an_engine_that_is_slow_to_start_is_checked_until_it_is_healthy(
             await started.wait()
 
     [late] = [record for record in records.deployed if record["level"].name == "ERROR"]
-    assert late["message"].startswith("The policy engine is not healthy after 30 checks")
+    assert late["message"].startswith("The policy engine is not healthy after 0 seconds")
+
+
+@pytest.mark.asyncio
+async def test_the_checks_of_an_engine_that_starts_are_never_far_apart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _engine(tmp_path, monkeypatch, "exec sleep 60")
+    waits: list[float] = []
+    sleep = asyncio.sleep
+
+    async def healthy_after_five_waits() -> bool:
+        return len(waits) >= 5
+
+    async def no_wait(seconds: float) -> None:
+        waits.append(seconds)
+        await sleep(0)
+
+    monkeypatch.setattr(runner, "health_check", healthy_after_five_waits)
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    async with asyncio.timeout(30), runner:
+        pass
+
+    assert waits == [0.05, 0.1, 0.2, 0.25, 0.25]
 
 
 @pytest.mark.parametrize("runner_class", [OpaRunner, CedarRunner])
@@ -181,7 +205,7 @@ async def test_the_error_for_an_engine_that_is_not_healthy_says_why(
     monkeypatch.setattr(
         opal_client_config, "INLINE_CEDAR_EXEC_PATH", opal_client_config.INLINE_OPA_EXEC_PATH
     )
-    monkeypatch.setattr("opal_client.engine.runner._HEALTH_CHECKS_BEFORE_ERROR", 1)
+    monkeypatch.setattr("opal_client.engine.runner._LATE_ENGINE_SECONDS", 0)
     # the check's answer, not its time limit, says why
     monkeypatch.setattr(
         opal_client_config, "POLICY_STORE_CONN_RETRY", ConnRetryOptions(wait_time=_AN_HOUR)
@@ -534,26 +558,114 @@ class _RestartWaits:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("command", "code"), [("exit 3", 3), ("exit 0", 0), ("kill -9 $$", -9)], ids=str
+    ("command", "code", "expected"),
+    [
+        ("exit 3", 3, [0.5, 1, 2, 4, 8, 10, 10]),
+        ("exit 0", 0, [0, 0.5, 0.5, 0.5, 0.5]),
+        ("kill -9 $$", -9, [0, 0.5, 0.5, 0.5, 0.5]),
+    ],
+    ids=str,
 )
-async def test_an_engine_that_ends_by_itself_is_one_warning_and_starts_again_after_a_wait(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, code: int
+async def test_an_engine_that_ends_before_it_is_healthy_is_one_warning_and_starts_again(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    command: str,
+    code: int,
+    expected: list[float],
 ) -> None:
+    """An error code is followed by longer and longer waits, a signal or code 0 is not."""
     runner = _engine(tmp_path, monkeypatch, f"echo >> {tmp_path}/starts\n{command}")
     _never_healthy(runner, monkeypatch)
     waits = _RestartWaits(monkeypatch)
 
     with capture_records() as records:
         runner.start()
-        (await waits.next_one()).set_result(None)
-        await waits.next_one()  # after the second engine, which is not started again
+        for _ in expected[1:]:
+            (await waits.next_one()).set_result(None)
+        await waits.next_one()  # after the last engine, which is not started again
         await asyncio.wait_for(runner.stop(), timeout=30)
 
     exits = _lines(records, "Policy engine exited")
-    assert exits == [("WARNING", f"Policy engine exited with return code: {code}")] * 2
-    assert _starts(tmp_path) == 2
+    warning = f"Policy engine exited with return code: {code}"
+    assert exits == [("WARNING", warning)] * len(expected)
+    assert _starts(tmp_path) == len(expected)
     assert _lines(records, "Could not run the policy engine") == []
-    assert waits.asked[0] >= 0.5
+    assert waits.asked == expected
+
+
+async def _healthy() -> bool:
+    return True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", [signal.SIGKILL, signal.SIGTERM])
+async def test_a_healthy_engine_that_is_killed_again_and_again_starts_again_without_a_wait(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ending: signal.Signals
+) -> None:
+    """However short its runs are: a kill for want of memory comes while it loads."""
+    runner = _engine(tmp_path, monkeypatch, "exec sleep 60")
+    monkeypatch.setattr(runner, "health_check", _healthy)
+    waits = _RestartWaits(monkeypatch)
+    loads: asyncio.Queue[int] = asyncio.Queue()
+
+    async def load() -> None:
+        assert runner._process is not None
+        loads.put_nowait(runner._process.pid)
+
+    runner.register_process_initial_start_callbacks([load])
+    runner.register_process_restart_callbacks([load])
+
+    engines: list[int] = []
+    async with asyncio.timeout(30), runner:
+        for _ in range(5):
+            engines.append(await loads.get())
+            os.killpg(engines[-1], ending)
+        engines.append(await loads.get())
+
+    assert len(set(engines)) == 6
+    assert waits.asked == []
+
+
+@pytest.mark.asyncio
+async def test_a_healthy_engine_that_ends_with_an_error_code_starts_again_after_a_wait(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Such as an OPA that panics on each policy it gets."""
+    runner = _engine(tmp_path, monkeypatch, f"while [ ! -e {tmp_path}/end ]; do :; done; exit 2")
+    monkeypatch.setattr(runner, "health_check", _healthy)
+    waits = _RestartWaits(monkeypatch)
+
+    async with asyncio.timeout(30), runner:
+        (tmp_path / "end").touch()
+        await waits.next_one()
+
+    assert waits.asked == [0.5]
+
+
+@pytest.mark.asyncio
+async def test_a_healthy_engine_is_loaded_at_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _engine(tmp_path, monkeypatch, "exec sleep 60")
+    monkeypatch.setattr(runner, "health_check", _healthy)
+    waits: list[float] = []
+    sleep = asyncio.sleep
+
+    async def no_wait(seconds: float) -> None:
+        waits.append(seconds)
+        await sleep(0)
+
+    loaded = asyncio.Event()
+
+    async def load() -> None:
+        loaded.set()
+
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    runner.register_process_initial_start_callbacks([load])
+    async with asyncio.timeout(30), runner:
+        await loaded.wait()
+
+    assert waits == []
 
 
 @pytest.mark.asyncio

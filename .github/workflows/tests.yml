@@ -99,6 +99,11 @@ jobs:
         "$opa" version
         dirname -- "$opa" >>"$GITHUB_PATH"
     - name: Test with pytest
+      env:
+        # The tests that need the job's Redis fail without it, where they would skip.
+        TESTS_REQUIRE_REDIS: "1"
+        # So do those of the geometric repacks, with a git older than 2.42.
+        TESTS_REQUIRE_GEOMETRIC_REPACK: "1"
       run: uv run --locked pytest --junitxml="$RUNNER_TEMP/pytest-unit.xml"
     - name: Upload the unit test report
       if: ${{ !cancelled() }}
@@ -414,10 +419,12 @@ jobs:
       # network. The checkout's packages come first on PYTHONPATH, since the tests import each
       # other as opal_server.tests modules, which the installed package leaves out. --init
       # reaps the processes the tests orphan, as a pod's init does. TESTS_REQUIRE_SSHD=1 fails
-      # a test that needs sshd where none starts, instead of skipping it.
+      # a test that needs sshd where none starts, instead of skipping it, and
+      # TESTS_REQUIRE_GEOMETRIC_REPACK=1 one that needs a newer git than the image's.
       - name: Run the git CLI tests in the server image
         run: >-
           docker run --rm --init --user 1000:1000 --network none -e TESTS_REQUIRE_SSHD=1
+          -e TESTS_REQUIRE_GEOMETRIC_REPACK=1
           -e PYTHONPATH=/src/packages/opal-common:/src/packages/opal-server
           -v "$PWD:/src:ro" -w /src opal-server-test:ci
           python -m pytest -p no:cacheprovider -q -ra
@@ -425,6 +432,7 @@ jobs:
           packages/opal-server/opal_server/tests/git_cli_fetch_test.py
           packages/opal-server/opal_server/tests/git_cli_isolation_test.py
           packages/opal-server/opal_server/tests/git_cli_lifecycle_test.py
+          packages/opal-server/opal_server/tests/git_cli_list_branches_test.py
           packages/opal-server/opal_server/tests/git_cli_pass_test.py
           packages/opal-server/opal_server/tests/git_cli_narrow_fetch_test.py
           packages/opal-server/opal_server/tests/git_cli_ref_clash_test.py
@@ -770,7 +778,7 @@ jobs:
       - name: Post to Slack
         id: post
         if: ${{ always() }}
-        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d  # v1.0.0
+        uses: permitio/actions/slack-notify@b38f402c198e473bcacc5c4ab2ed2844cf31f090  # v1.1.0
         with:
           webhook-url: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
           message: checks

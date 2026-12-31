@@ -55,11 +55,16 @@ from opal_server.publisher import setup_broadcaster_keepalive_task
 from opal_server.pubsub import PubSub
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.last_policy import note_start_from_disk
 from opal_server.scopes.loader import load_scopes
+from opal_server.scopes.missing_scope import MissingScopeMode, missing_scope_mode
+from opal_server.scopes.policy_copies import PolicyCopies
 from opal_server.scopes.purge import subscribe_worker_purge_handler
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.scopes.source_changes import SourceChanges
 from opal_server.scopes.source_url import allowed_hosts
+from opal_server.scopes.token_cutoffs import TokenCutoffs
 from opal_server.security.api import init_security_router
 from opal_server.security.jwks import JwksStaticEndpoint
 from opal_server.startup_checks import (
@@ -117,6 +122,12 @@ def configure_rpc_library_logs() -> None:
         logging.getLogger(RPC_LIBRARY_LOGGER_NAME).setLevel(logging.INFO)
 
 
+async def _cancelled(task: asyncio.Task[None]) -> None:
+    """Cancel ``task``, and wait until it ended."""
+    task.cancel()
+    await asyncio.wait({task})
+
+
 def _log_statistics_failure(task: asyncio.Task[None]) -> None:
     """Log why the task that starts the statistics failed.
 
@@ -132,6 +143,19 @@ def _log_statistics_failure(task: asyncio.Task[None]) -> None:
             "restarts: {err}",
             err=describe_error(error),
         )
+
+
+def _redirects_missing_scopes() -> bool:
+    """Whether ``GET /scopes/{scope_id}/data`` redirects for a scope that is not stored.
+
+    It redirects to the external data config source, with the caller's token in the URL.
+    """
+    return (
+        bool(opal_server_config.DATA_CONFIG_SOURCES.external_source_url)
+        and not opal_server_config.DATA_CONFIG_EXTERNAL_SOURCE_FETCH
+        and not opal_server_config.SCOPES_MISSING_SCOPE_DATA_NOT_FOUND
+        and missing_scope_mode() is not MissingScopeMode.not_found
+    )
 
 
 class OpalServer:
@@ -232,9 +256,7 @@ class OpalServer:
         check_scopes_settings()
         refuse_to_start_on_policy_repo_ssh(init_policy_watcher=self._init_policy_watcher)
         if opal_server_config.SCOPES:
-            # SSH key files of a worker that died (SIGKILL, an OOM kill) before
-            # it could remove them; the pre-fork preload sweeps them too.
-            remove_dead_key_dirs()
+            self._prepare_for_git()
         metrics.increment("startup")
 
         self.data_sources_config: ServerDataSourceConfig = (
@@ -310,6 +332,9 @@ class OpalServer:
         self.watcher: BasePolicyWatcherTask | None = None
         self.leadership_lock: NamedLock | None = None
 
+        # Only in scopes mode, like the task that keeps this worker's copy current.
+        self._token_cutoffs: TokenCutoffs | None = None
+        self._token_cutoffs_task: asyncio.Task[None] | None = None
         if opal_server_config.SCOPES:
             self._connect_scopes()
 
@@ -334,6 +359,16 @@ class OpalServer:
 
         # init fastapi app
         self.app: FastAPI = self._init_fast_api_app()
+
+    @staticmethod
+    def _prepare_for_git() -> None:
+        """Do what comes before any git of a scopes worker."""
+        # SSH key files of a worker that died (SIGKILL, an OOM kill) before
+        # it could remove them; the pre-fork preload sweeps them too.
+        remove_dead_key_dirs()
+        # Changes nothing where the pre-fork preload noted it. Not left to the
+        # watcher's start: that listens for requests to sync a scope first.
+        note_start_from_disk()
 
     @staticmethod
     def _signer_from_settings() -> JWTSigner:
@@ -408,6 +443,10 @@ class OpalServer:
         """Connect to the scopes repository, and warn of the scopes settings that need it."""
         self._redis_db = RedisDB(opal_server_config.REDIS_URL)
         self._scopes = ScopeRepository(self._redis_db)
+        self._token_cutoffs = TokenCutoffs(
+            self._redis_db, on_change=self.pubsub.close_refused_peers
+        )
+        self.signer.set_cutoff_check(self._token_cutoffs.refuses)
         logger.info("OPAL Scopes: server is connected to scopes repository")
         if opal_server_config.SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES and allowed_hosts() is None:
             logger.warning(
@@ -418,6 +457,16 @@ class OpalServer:
                 "whoever can write a scope can have the server connect to any "
                 "of them. Set OPAL_SCOPES_GIT_ALLOWED_HOSTS to the hosts of your "
                 "git servers when scope writers are not fully trusted."
+            )
+        if self.signer.enabled and _redirects_missing_scopes():
+            logger.warning(
+                "OPAL_DATA_CONFIG_SOURCES has an external_source_url: a client that asks for "
+                "the data of a scope that is not stored is redirected there with its token in "
+                "the URL, where proxy and access logs record it. Set "
+                "OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND=true or "
+                "OPAL_SCOPES_MISSING_SCOPE=not_found to answer 404 instead, or "
+                "OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=true to have the server fetch the "
+                "config itself, with the token in a header."
             )
         if not self._init_policy_watcher:
             # The flag's name reads as "single-repo watcher", but in scopes
@@ -537,10 +586,12 @@ class OpalServer:
         )
 
         if opal_server_config.SCOPES:
+            source_changes = SourceChanges(self._redis_db)
             scopes_service = ScopesService(
                 base_dir=Path(opal_server_config.BASE_DIR),
                 scopes=self._scopes,
                 pubsub_endpoint=self.pubsub.endpoint,
+                source_changes=source_changes,
             )
             # Held so shutdown can drain it. THIS is the instance DELETE runs on
             # (api.py -> scopes_service.delete_scope), so this is the one whose
@@ -552,7 +603,13 @@ class OpalServer:
             self._scopes_service = scopes_service
             app.include_router(
                 init_scope_router(
-                    self._scopes, authenticator, self.pubsub.endpoint, scopes_service
+                    self._scopes,
+                    authenticator,
+                    self.pubsub.endpoint,
+                    scopes_service,
+                    token_cutoffs=self._token_cutoffs,
+                    source_changes=source_changes,
+                    policy_copies=PolicyCopies.if_on(self._scopes, scopes_service),
                 ),
                 tags=["Scopes"],
                 prefix="/scopes",
@@ -592,7 +649,8 @@ class OpalServer:
 
         On app startup we launch our long running processes (async tasks)
         on the event loop. On app shutdown, whether the app stops cleanly or
-        on an error, we stop these long running tasks.
+        on an error, we stop these long running tasks. The worker takes no
+        request before it looked for the scopes' token cutoffs.
         """
         logger.info("*** OPAL Server Startup ***")
 
@@ -607,6 +665,7 @@ class OpalServer:
             raise SystemExit(1) from error
 
         try:
+            await self._start_token_cutoffs()
             yield
         finally:
             logger.info("triggered shutdown event")
@@ -614,6 +673,16 @@ class OpalServer:
                 await self.stop_server_background_tasks()
             finally:
                 await self._loop_watchdog.stop()
+
+    async def _start_token_cutoffs(self) -> None:
+        """Read the scopes' token cutoffs, and start the task that keeps them as they are stored.
+
+        In scopes mode, on every worker. With authentication off there is no token to refuse.
+        """
+        if self._token_cutoffs is None or not self.signer.enabled:
+            return
+        await self._token_cutoffs.first_look()
+        self._token_cutoffs_task = asyncio.create_task(self._token_cutoffs.run())
 
     async def start_server_background_tasks(self) -> None:
         """Starts the background processes (as asyncio tasks) if such are configured.
@@ -724,6 +793,8 @@ class OpalServer:
             tasks.append(asyncio.create_task(self.broadcast_keepalive.stop()))
         if self.opal_statistics is not None:
             tasks.append(asyncio.create_task(self.opal_statistics.stop()))
+        if self._token_cutoffs_task is not None:
+            tasks.append(asyncio.create_task(_cancelled(self._token_cutoffs_task)))
 
         try:
             await asyncio.gather(*tasks)

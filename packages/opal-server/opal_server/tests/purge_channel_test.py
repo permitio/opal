@@ -3,7 +3,7 @@ import contextlib
 import datetime as dt
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any, Never, cast, override
+from typing import Any, Never, cast
 
 import pygit2
 import pytest
@@ -14,10 +14,10 @@ from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
 from fastapi_websocket_rpc import RpcRefusedError
 from fastapi_websocket_rpc.rpc_channel import RpcChannel
 from opal_common.config import opal_common_config
-from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource
 from opal_common.schemas.scopes import Scope
-from opal_common.tests.loop_clock import loop_turns
+from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_fetcher import (
     GitPolicyFetcher,
@@ -33,8 +33,10 @@ from opal_server.scopes.purge import (
     purge_local_memory,
     subscribe_worker_purge_handler,
 )
+from opal_server.scopes.record_encryption import ScopeRecordError
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.tests.git_clone import cleared_fetcher_caches
+from opal_server.tests.scope_fakes import FirstOnAll
 from opal_server.tests.scope_fakes import TopicListPubSub as _RecordingPubSub
 from opal_server.tests.scope_fakes import git_scope as _scope
 
@@ -179,6 +181,8 @@ async def test_handle_purge_message_tolerates_garbage_payload() -> None:
     ("topics", "rejected"),
     [
         pytest.param([opal_server_config.SCOPES_PURGE_CHANNEL], True, id="purge"),
+        # Between a server's workers and their leader only.
+        pytest.param([opal_server_config.SCOPES_REFUSED_TOPIC], True, id="refused-scopes"),
         pytest.param(
             ["policy:some_dir", opal_server_config.SCOPES_PURGE_CHANNEL],
             True,
@@ -205,7 +209,7 @@ async def test_purge_channel_restriction_for_an_external_peer(
         await PubSub._reject_external_purge_channel(topics, cast(RpcChannel, object()))
 
 
-class FakeScopeRepository:
+class FakeScopeRepository(FirstOnAll):
     def __init__(self, scopes: Iterable[Scope]) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
 
@@ -339,102 +343,139 @@ async def test_leader_confirms_even_while_a_git_op_is_in_flight(tmp_path: Path) 
     assert not purger._pending_purges, "nothing should be queued after the purge"
 
 
-@pytest.mark.asyncio
-async def test_leader_purges_defensively_when_sibling_check_raises(tmp_path: Path) -> None:
-    """If the store scan raises on a delete, the leader purges anyway.
+class _FailingStore(FirstOnAll):
+    """A store whose every read raises ``error``."""
 
-    PR2 semantics transfer: if the store scan raises, purge anyway —
-    under-purging is a permanent leak, over-purging self-heals via re-clone.
-    The warning gives the error's message, which a Redis error's repr leaves
-    out from redis-py 7.2 on.
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    async def all(self) -> Never:
+        raise self._error
+
+
+class _SilentStore(FirstOnAll):
+    """A store that never answers a read; ``asked`` is set by the first one."""
+
+    def __init__(self) -> None:
+        self.asked = asyncio.Event()
+
+    async def all(self) -> list[Scope]:
+        self.asked.set()
+        await asyncio.Event().wait()
+        return []
+
+
+async def _leader_that_knows(
+    sid: str, store: FirstOnAll, base_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> LeaderScopePurger:
+    """The leader's purger over ``store``, in a process that has fetched source ``sid``.
+
+    Its endpoint runs the handler every worker has, so a confirmed purge drops what the
+    process knows of the source.
     """
-
-    class BrokenRepo(FakeScopeRepository):
-        @override
-        async def all(self) -> Never:
-            msg = "Connection closed by server."
-            raise redis.exceptions.ConnectionError(msg)
-
-    dead = _scope("dead", "https://git/repo-a.git")
-    sid = GitPolicyFetcher.source_id(dead.policy)
-    clone = _make_clone(tmp_path, dead.policy)
-
-    pubsub = _RecordingPubSub()
-    purger = LeaderScopePurger(
-        base_dir=tmp_path,
-        scopes=cast(ScopeRepository, BrokenRepo([])),
-        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(base_dir))
+    GitPolicyFetcher.repos_last_fetched[sid] = dt.datetime.now(dt.UTC)
+    monkeypatch.setitem(GitPolicyFetcher.scope_branches, sid, {"sibling": "main"})
+    endpoint = PubSubEndpoint()
+    await subscribe_worker_purge_handler(endpoint)
+    return LeaderScopePurger(
+        base_dir=base_dir, scopes=cast(ScopeRepository, store), pubsub_endpoint=endpoint
     )
-    warnings = []
-    sink_id = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
-    try:
-        task = await purger.handle(
-            None,
-            ScopePurgeCommand(
-                source_id=sid, clone_path=str(clone), scope_id="dead", reason="delete"
-            ).model_dump(),
-        )
-        assert task is not None
-        await task
-    finally:
-        logger.remove(sink_id)
 
-    assert _confirmations(pubsub), "a raising scan withheld the purge on a delete"
-    assert clone.exists(), "the leader must not mutate the clone tree"
-    assert any(
-        "confirming defensively" in w and "ConnectionError: Connection closed by server." in w
-        for w in warnings
-    ), f"not emitted: {warnings}"
+
+def _assert_nothing_was_purged(sid: str) -> None:
+    assert GitPolicyFetcher.scope_branches.get(sid) == {"sibling": "main"}, (
+        "a check without an answer purged a source a sibling may still use"
+    )
+    assert sid in GitPolicyFetcher.repos_last_fetched
+    assert sid not in GitPolicyFetcher.repo_locks, "left a lock on a source nobody may use"
 
 
 @pytest.mark.asyncio
-async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(
+async def test_a_confirmed_purge_drops_what_the_process_knows_of_the_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Repoint's old-source purge must not fail open when the sibling check raises.
-
-    Repoint's old-source purge must NOT fail open when the sibling check
-    raises: the record for the reused source_id still exists (it was just
-    repointed elsewhere), so a defensive purge would delete a clone a live
-    scope may still reference. Delete keeps its fail-open (the tested
-    behavior above): its record is already gone, so under-purging leaks
-    forever while over-purging self-heals via re-clone.
-    """
-    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
-
-    class RaisingRepo:
-        async def all(self) -> Never:
-            msg = "Connection closed by server."
-            raise redis.exceptions.ConnectionError(msg)
-
+    """Control for the two tests below: a check that finds no scope does purge."""
     sid = _real_sid()
-    clone = Path(_derived_path(tmp_path, sid))
-    await asyncio.to_thread(clone.mkdir, parents=True)
-    pubsub = _RecordingPubSub()
-    purger = LeaderScopePurger(
-        base_dir=Path(tmp_path),
-        scopes=cast(ScopeRepository, RaisingRepo()),
-        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
-    )
-    warnings: list[str] = []
-    sink_id = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
-    try:
-        await purger.purge_source_if_unshared(
-            ScopePurgeCommand(source_id=sid, clone_path=str(clone), scope_id="s1", reason="repoint")
-        )
-    finally:
-        logger.remove(sink_id)
-    # The observable effect is the WITHHELD confirmation. Asserting clone.exists()
-    # alone pinned nothing once the leader lost its disk role — nothing in the
-    # process could have deleted it, so that assertion was true by construction.
-    assert not _confirmations(pubsub), (
-        "repoint fail-open authorized a fleet-wide purge on a raising scan"
-    )
-    assert await asyncio.to_thread(clone.exists)
-    assert any(
-        "not confirming" in w and "ConnectionError: Connection closed by server." in w
-        for w in warnings
-    ), f"not emitted: {warnings}"
+    purger = await _leader_that_knows(sid, FakeScopeRepository([]), tmp_path, monkeypatch)
+
+    await purger.purge_source_if_unshared(_cmd(sid=sid))
+
+    assert sid not in GitPolicyFetcher.scope_branches
+    assert sid not in GitPolicyFetcher.repos_last_fetched
+
+
+@pytest.mark.parametrize("reason", ["delete", "repoint"])
+@pytest.mark.parametrize(
+    ("error", "shown"),
+    [
+        pytest.param(
+            redis.exceptions.ConnectionError("Connection closed by server."),
+            "ConnectionError: Connection closed by server.",
+            id="store-down",
+        ),
+        pytest.param(
+            ScopeRecordError("other", "k9", "does not open"),
+            "ScopeRecordError: The stored record of scope 'other' does not open",
+            id="record-not-readable",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_sibling_check_that_fails_confirms_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str, error: Exception, shown: str
+) -> None:
+    """A check that failed does not know whether another scope uses the source.
+
+    So nothing is purged, after a delete as after a repoint: the scopes that do use the
+    source would lose what every worker knows of it. The WARNING gives the error's
+    message, which a Redis error's repr leaves out from redis-py 7.2 on.
+
+    Mutation: taking the failure for "no scope uses it" (``sharer = None`` in place of the
+    return), for either reason, fails here.
+    """
+    sid = _real_sid()
+    purger = await _leader_that_knows(sid, _FailingStore(error), tmp_path, monkeypatch)
+    cmd = _cmd(sid=sid).model_copy(update={"reason": reason})
+
+    with capture_records() as logs:
+        await purger.purge_source_if_unshared(cmd)
+
+    _assert_nothing_was_purged(sid)
+    [line] = starting_with(logs.deployed, f"Sibling check for {sid} failed on a {reason};")
+    assert line["level"].name == "WARNING"
+    assert "not confirming" in line["message"]
+    assert shown in line["message"]
+
+
+@pytest.mark.parametrize("reason", ["delete", "repoint"])
+@pytest.mark.asyncio
+async def test_a_sibling_check_that_takes_too_long_confirms_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """The check ends after SCOPES_STORE_READ_TIMEOUT, and that is no answer either.
+
+    Mutation: ``sharer = None`` on the timeout, for either reason, fails here.
+    """
+    clock = LoopClock()
+    monkeypatch.setattr(opal_server_config, "SCOPES_STORE_READ_TIMEOUT", 3600.0)
+    sid = _real_sid()
+    store = _SilentStore()
+    purger = await _leader_that_knows(sid, store, tmp_path, monkeypatch)
+    cmd = _cmd(sid=sid).model_copy(update={"reason": reason})
+
+    with capture_records() as logs:
+        purge = asyncio.create_task(purger.purge_source_if_unshared(cmd))
+        async with asyncio.timeout(30):
+            await store.asked.wait()
+        clock.advance(3600)
+        async with asyncio.timeout(30):
+            await purge
+
+    _assert_nothing_was_purged(sid)
+    [line] = starting_with(logs.deployed, f"Sibling check for {sid} timed out after 3600.0s")
+    assert line["level"].name == "WARNING"
+    assert f"on a {reason}; not confirming" in line["message"]
 
 
 @pytest.mark.asyncio

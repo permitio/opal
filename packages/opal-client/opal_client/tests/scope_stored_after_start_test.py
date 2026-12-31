@@ -50,6 +50,7 @@ from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_client.policy_store.opa_client import OpaTransactionLogState
 from opal_client.policy_store.schemas import PolicyStoreTypes
+from opal_common import retry_waits
 from opal_common.schemas.policy import PolicyBundle  # read at runtime, see set_policies
 from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.keyless_start import free_port
@@ -94,8 +95,9 @@ def _redis_answers() -> bool:
 
 
 pytestmark = [
+    # With TESTS_REQUIRE_REDIS=1, as in CI, the tests run and fail without one.
     pytest.mark.skipif(
-        not _redis_answers(),
+        os.environ.get("TESTS_REQUIRE_REDIS") != "1" and not _redis_answers(),
         reason=(
             f"no Redis answers PING on {REDIS_HOST}:{REDIS_PORT} without a password: "
             "the scopes server stores its scopes there. Skipped rather than passed."
@@ -199,10 +201,12 @@ def _run_client(scope_id: str, server_port: int, port: int) -> None:
     opal_client_config.SERVER_URL = f"http://127.0.0.1:{server_port}"
     opal_client_config.SERVER_PUBSUB_URL = f"ws://127.0.0.1:{server_port}/ws"
     opal_client_config.DATA_UPDATER_ENABLED = False
-    # One attempt per policy fetch: with the default five, a retry of the
-    # first fetch could run after the PUT and load the scope's policy without
-    # the message the PUT's sync publishes, which is what is tested.
+    # One attempt per policy fetch, and none later: a retry of the first fetch
+    # could run after the PUT and load the scope's policy without the message
+    # the PUT's sync publishes, which is what is tested.
     opal_client_config.POLICY_UPDATER_CONN_RETRY = ConnRetryOptions(attempts=1, wait_time=0)
+    for wait in ("FIRST_RETRY_WAIT_SECONDS", "MAX_RETRY_WAIT_SECONDS"):
+        setattr(retry_waits, wait, 3600)
     store = _PolicyKeepingStore()
     client = OpalClient(policy_store_type=PolicyStoreTypes.MOCK, policy_store=store)
 
@@ -324,7 +328,10 @@ def _db_without_scopes() -> int:
                     return db
             except redis.ResponseError:
                 continue  # the Redis has fewer databases
-    pytest.skip(f"every database of the Redis on {REDIS_HOST}:{REDIS_PORT} holds scopes")
+    message = f"every database of the Redis on {REDIS_HOST}:{REDIS_PORT} holds scopes"
+    if os.environ.get("TESTS_REQUIRE_REDIS") == "1":
+        pytest.fail(message)
+    pytest.skip(message)
 
 
 def _answers(url: str, status: int) -> Callable[[], bool]:

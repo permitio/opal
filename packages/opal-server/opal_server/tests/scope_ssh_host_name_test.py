@@ -34,6 +34,7 @@ from opal_server.scopes.source_url import (
     source_url_refusal,
 )
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+from opal_server.tests.scope_fakes import PutNewOnPut
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
 
 _LISTS = [
@@ -118,7 +119,7 @@ def test_a_stored_source_with_such_a_host_is_refused_before_an_op() -> None:
 # --- PUT /scopes ---------------------------------------------------------------
 
 
-class _Scopes:
+class _Scopes(PutNewOnPut):
     def __init__(self) -> None:
         self.scopes: dict[str, Scope] = {}
 

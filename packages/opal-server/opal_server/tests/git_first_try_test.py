@@ -27,7 +27,7 @@ import pytest
 from opal_common.git_utils.kill_leftovers import partial_downloads
 from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock
-from opal_server import git_cli, git_fetcher
+from opal_server import git_cli, git_fetcher, source_trouble
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
     CloneTooLargeError,
@@ -45,6 +45,7 @@ from opal_server.git_fetcher import (
     hung_marker_dir,
     run_git_cli_op,
 )
+from opal_server.source_trouble import TroubleKind
 from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import (
     clone_at,
@@ -262,6 +263,43 @@ async def test_a_git_past_its_first_try_starts_over_as_the_same_op(
     [line] = _info(log, kind)
     assert f" was not done after {_FIRST_TRY:g}s, its first try: stopped, " in line
     assert line.endswith(f"starting over on a new connection, with {_TIMEOUT:g}s")
+
+
+@pytest.mark.asyncio
+@_KINDS
+@pytest.mark.parametrize("grace", [30.0, 0.0], ids=["sigterm", "sigkill"])
+async def test_the_stops_of_a_source_that_keeps_failing_are_at_debug(
+    kind: str, grace: float, start: _Start, remote: _Remote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both tries run out as those of the source's last op did, whose failure was logged.
+
+    Mutation: leaving one of the lines at INFO: that git starts over, how each
+    of the two was stopped, or that what a fetch was downloading is removed.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", grace)
+    remote.stall(after=512 * 1024)  # past what a connection holds: git writes part of the pack
+    clock = LoopClock()
+    op = start(kind)
+    source_trouble.note_failure(op.path.name, TroubleKind.UNREACHABLE)
+
+    async def downloads() -> None:
+        await remote.stalled()
+        if kind == "fetch":
+            await _until(lambda: partial_downloads(op.path / ".git" / "objects")[0])
+
+    with capture_records() as log:
+        await downloads()
+        clock.advance(_FIRST_TRY)
+        await downloads()
+        clock.advance(_TIMEOUT)
+        with pytest.raises(GitCliTimeoutError):
+            await op.end()
+
+    assert len(starting_with(log.emitted, f"Stopped git {kind} ")) == 2
+    assert len(starting_with(log.emitted, f"git {kind} ")) == 1
+    # What a stopped clone was downloading goes with its directory.
+    assert bool(starting_with(log.emitted, "Removed ")) is (kind == "fetch")
+    assert [r["message"] for r in log.deployed] == []
 
 
 @pytest.mark.asyncio
@@ -638,7 +676,7 @@ async def test_no_other_git_starts_over_what_the_first_one_left(
 ) -> None:
     """What git left could not be removed: the op ends, for the next one to clean up."""
     monkeypatch.setattr(git_cli, "_empty_dir", lambda _path: False)
-    monkeypatch.setattr(git_cli, "remove_kill_leftovers", lambda _path: False)
+    monkeypatch.setattr(git_cli, "remove_kill_leftovers", lambda _path, **_kwargs: False)
     clock = LoopClock()
     op = start(kind)
     await remote.stalled()

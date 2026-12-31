@@ -64,9 +64,9 @@ class Store:
 
 class PubSub:
     def __init__(self) -> None:
-        self.published: list[tuple[list[str], Any]] = []
+        self.published: list[tuple[str | list[str], Any]] = []
 
-    async def publish(self, topics: list[str], data: object = None) -> None:
+    async def publish(self, topics: str | list[str], data: object = None) -> None:
         self.published.append((topics, data))
 
     def heads_told(self, since: int = 0) -> list[str]:
@@ -449,6 +449,7 @@ async def test_a_repoint_whose_notification_could_not_be_built_is_told_by_the_ne
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)
     await _moved_to_y_and_told(leader, store, x, y, pubsub)
+    x.commit()  # the notification of the head before was built already, and is kept
     store.put(_scope(x.url))
 
     def unreadable(path: str, *_args: Any, **_kwargs: Any) -> Never:

@@ -1,3 +1,6 @@
+import asyncio
+import contextlib
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
@@ -13,7 +16,8 @@ from opal_common.http_utils import (
 )
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error, describe_validation_error
-from opal_common.schemas.policy import PolicyBundle
+from opal_common.paths import PathUtils
+from opal_common.schemas.policy import DeletedFiles, PolicyBundle
 from opal_common.security.sslcontext import get_custom_ssl_context
 from opal_common.utils import (
     get_authorization_header,
@@ -31,11 +35,8 @@ if TYPE_CHECKING:
 
 def _retry_on_fetch_errors(error: BaseException) -> bool:
     # tenacity hands BaseExceptions too: cancellation must end the fetch, a
-    # bundle over the size limit would be refused again, a server
-    # certificate that did not verify would fail again, and a server with no
-    # policy for the request (404) would answer the same
-    if isinstance(error, HTTPException):
-        return error.status_code != status.HTTP_404_NOT_FOUND
+    # bundle over the size limit would be refused again, and a server
+    # certificate that did not verify would fail again
     return isinstance(error, Exception) and not isinstance(
         error, (FetchedResponseTooLargeError, FetchCertificateError)
     )
@@ -61,6 +62,31 @@ def force_valid_bundle(bundle: dict[str, Any], log_level: str = "WARNING") -> Po
         raise
 
 
+def _part_under(bundle: PolicyBundle, directories: list[str]) -> PolicyBundle:
+    """The files under the directories, of a bundle of the whole policy repo."""
+    roots = {Path(directory.removeprefix("/")) for directory in directories}
+
+    def is_under(file: str | Path) -> bool:
+        return PathUtils.is_child_of_directories(Path(file), roots)
+
+    def is_data_under(folder: str | Path) -> bool:
+        # a bundle names a data file by the folder that it is in
+        return is_under(Path(folder) / "data.json")
+
+    deleted = bundle.deleted_files or DeletedFiles()
+    return PolicyBundle(
+        manifest=[file for file in bundle.manifest if is_under(file)],
+        hash=bundle.hash,
+        old_hash=bundle.old_hash,
+        data_modules=[module for module in bundle.data_modules if is_data_under(module.path)],
+        policy_modules=[module for module in bundle.policy_modules if is_under(module.path)],
+        deleted_files=DeletedFiles(
+            data_modules=[folder for folder in deleted.data_modules if is_data_under(folder)],
+            policy_modules=[file for file in deleted.policy_modules if is_under(file)],
+        ),
+    )
+
+
 class PolicyFetcher:
     """Fetches policy from backend."""
 
@@ -78,9 +104,14 @@ class PolicyFetcher:
         self._retry_config = opal_client_config.POLICY_UPDATER_CONN_RETRY.toTenacityConfig()
         self._retry_config["reraise"] = True  # This is currently not configurable
         self._retry_config["retry"] = retry_if_exception(_retry_on_fetch_errors)
+        self._retry_config["sleep"] = self._wait_for_attempt
+        # Set when the server has something new since the last attempt began
+        self._has_news = asyncio.Event()
 
         scope_id = opal_client_config.SCOPE_ID
 
+        # The directories of a scope's policy are the scope's own, whatever the request names
+        self._server_reads_directories = scope_id == "default"
         if scope_id != "default":
             self._policy_endpoint_url = f"{self._backend_url}/scopes/{scope_id}/policy"
         else:
@@ -97,6 +128,19 @@ class PolicyFetcher:
         """The URL of the server's policy endpoint (the scope's, with a scope id)."""
         return self._policy_endpoint_url
 
+    def attempt_now(self) -> None:
+        """Has a fetch that is under way make its next attempt at once, without the wait before it.
+
+        For when the server says that there is something new: what failed until now, such as a
+        scope that was not stored, may work.
+        """
+        self._has_news.set()
+
+    async def _wait_for_attempt(self, seconds: float) -> None:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(seconds):
+                await self._has_news.wait()
+
     async def fetch_policy_bundle(
         self,
         directories: list[str] = ["."],  # noqa: B006  # public default, never mutated
@@ -111,6 +155,8 @@ class PolicyFetcher:
         Returns:
             The bundle.
         """
+        # A new one: it belongs to the event loop it was awaited in
+        self._has_news = asyncio.Event()
         attempter: Callable[..., Awaitable[PolicyBundle]] = retry(**self._retry_config)(
             self._fetch_policy_bundle
         )
@@ -150,6 +196,46 @@ class PolicyFetcher:
         """Fetches the bundle.
 
         May throw, in which case we retry again.
+
+        The server answers 404 for all the directories when the policy repo lacks one of them. The
+        files of the others are then taken from a bundle of the whole repo. A diff of the whole
+        repo also names the deleted files of a directory that is gone.
+        """
+        self._has_news.clear()
+        try:
+            return await self._request_bundle(directories, base_hash, failure_level)
+        except HTTPException:
+            if not self._server_reads_directories or len(directories) == 1:
+                raise
+            logger.info("Taking the policy of the paths that are there from the whole policy repo")
+            whole = await self._request_bundle(["."], base_hash, failure_level)
+            bundle = _part_under(whole, directories)
+            if (
+                bundle.policy_modules
+                or bundle.data_modules
+                or await self._has_any(directories, whole.hash)
+            ):
+                return bundle
+            raise
+
+    async def _has_any(self, directories: list[str], commit_hash: str) -> bool:
+        """Whether the policy repo has one of the directories.
+
+        Asks for what changed in each since the newest commit: nothing, or a 404.
+        """
+        for directory in directories:
+            with contextlib.suppress(HTTPException):
+                await self._request_bundle([directory], commit_hash, "INFO")
+                return True
+        return False
+
+    async def _request_bundle(
+        self, directories: list[str], base_hash: str | None, failure_level: str
+    ) -> PolicyBundle:
+        """Makes one request for the bundle.
+
+        Raises:
+            HTTPException: the server answered 404.
 
         The session has no ``trust_env``, which would also read ``~/.netrc`` for the server's host
         and refuse the request when it has credentials there beside the Authorization header. Each

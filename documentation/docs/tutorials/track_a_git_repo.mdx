@@ -126,6 +126,13 @@ The client will fetch a new policy bundle upon the following events:
   - After a disconnect from the OPAL server (e.g: if the server crashed, etc)
   - After receiving a [policy update message](#policy-update-message)
 
+:::note Policy files must be UTF-8
+This holds for the contents of each `.rego` and `data.json` file, and for its path. While the
+tracked branch has one that is not UTF-8, the server answers the requests for a bundle with that
+file with a 409, and logs the file's name at ERROR. It does not serve the policy without the file.
+Fix the file, or leave it out with [`OPAL_BUNDLE_IGNORE`](/getting-started/configuration#opal_bundle_ignore).
+:::
+
 #### Policy bundle manifest - serving dependent policy modules
 
 The policy bundle contains a `manifest` list that contains the paths of all the modules (.rego or data.json) that are included

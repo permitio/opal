@@ -55,13 +55,18 @@ def opa() -> _Opa:
 
 
 @pytest_asyncio.fixture
-async def store(opa: _Opa) -> AsyncIterator[OpaClient]:
+async def opa_url(opa: _Opa) -> AsyncIterator[str]:
     app = web.Application()
     app.router.add_put("/v1/policies/{name}", opa.put_policy)
     app.router.add_put("/v1/data{path:.*}", opa.put_data)
     async with TestServer(app) as server:
-        yield OpaClient(str(server.make_url("")).rstrip("/"))
+        yield str(server.make_url("")).rstrip("/")
         opa.goes_on.set()
+
+
+@pytest.fixture
+def store(opa_url: str) -> OpaClient:
+    return OpaClient(opa_url)
 
 
 def _stored(kind: TransactionType) -> StoreTransaction:
@@ -83,6 +88,41 @@ async def test_a_loaded_backup_makes_the_ready_rule_true(
     assert opa.policies[HEALTH_POLICY] == "false"
 
     await _load_backup(store, tmp_path)
+
+    assert await store.is_ready()
+    assert opa.policies[HEALTH_POLICY] == "true"
+
+
+@pytest.mark.asyncio
+async def test_with_policy_updates_off_the_ready_rule_waits_for_the_data_only(
+    opa: _Opa, opa_url: str
+) -> None:
+    store = OpaClient(opa_url, policy_updater_enabled=False)
+    await store.init_healthcheck_policy(HEALTH_POLICY, TEMPLATE)
+    assert opa.policies[HEALTH_POLICY] == "false"
+
+    await store.log_transaction(_stored(TransactionType.data))
+
+    assert opa.policies[HEALTH_POLICY] == "true"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backup", ["is loaded", "is skipped"])
+async def test_with_policy_updates_off_the_ready_rule_waits_for_an_expected_backup(
+    opa: _Opa, opa_url: str, tmp_path: Path, backup: str
+) -> None:
+    """The data alone is not enough: the policies come with the backup."""
+    store = OpaClient(opa_url, policy_updater_enabled=False)
+    store.expect_backup()
+    await store.init_healthcheck_policy(HEALTH_POLICY, TEMPLATE)
+    await store.log_transaction(_stored(TransactionType.data))
+    assert not await store.is_ready()
+    assert opa.policies[HEALTH_POLICY] == "false"
+
+    if backup == "is loaded":
+        await _load_backup(store, tmp_path)
+    else:
+        await store.skip_backup()
 
     assert await store.is_ready()
     assert opa.policies[HEALTH_POLICY] == "true"

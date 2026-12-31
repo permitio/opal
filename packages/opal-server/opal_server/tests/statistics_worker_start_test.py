@@ -620,7 +620,11 @@ async def test_after_a_quiet_time_the_records_go_out_after_the_usual_wait() -> N
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("long_waits")
 async def test_a_channel_that_left_before_the_records_go_out_is_not_sent() -> None:
-    """Mutation: sending the records the worker held when it was asked, it sent the first one."""
+    """Its removal goes out again, before the records.
+
+    Mutation: sending the records the worker held when it was asked, it sent the
+    first one.
+    """
     loop_clock = LoopClock()
     stats, endpoint, [left, stays] = await _with_clients(2)
 
@@ -633,6 +637,7 @@ async def test_a_channel_that_left_before_the_records_go_out_is_not_sent() -> No
     await _records_sent_again(stats)
 
     assert endpoint.published == [
+        ([REMOVE_CLIENT], left.rpc_id),
         ([REMOVE_CLIENT], left.rpc_id),
         ([ADD_CLIENT], stays.model_dump()),
     ]

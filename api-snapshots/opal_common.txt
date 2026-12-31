@@ -99,7 +99,9 @@ opal_common.authentication.verifier:JWTVerifier class ()
 opal_common.authentication.verifier:JWTVerifier.__init__ function (public_key, algorithm, audience, issuer, *, require_exp=..., revoked_token_ids=..., signing_kid=..., verification_keys=...)
 opal_common.authentication.verifier:JWTVerifier.enabled attribute
 opal_common.authentication.verifier:JWTVerifier.get_jwks function ()
+opal_common.authentication.verifier:JWTVerifier.is_before_cutoff function (claims)
 opal_common.authentication.verifier:JWTVerifier.requires_exp attribute
+opal_common.authentication.verifier:JWTVerifier.set_cutoff_check function (check)
 opal_common.authentication.verifier:JWTVerifier.signing_kid attribute
 opal_common.authentication.verifier:JWTVerifier.verify function (token)
 opal_common.authentication.verifier:Unauthorized class (fastapi.HTTPException)
@@ -150,7 +152,7 @@ opal_common.confi.confi:Confi.delay function (value)
 opal_common.confi.confi:Confi.entries attribute
 opal_common.confi.confi:Confi.enum function (key, enum_type, default=..., description=..., **kwargs)
 opal_common.confi.confi:Confi.export_options function ()
-opal_common.confi.confi:Confi.float function (key, default=..., description=..., *, finite=..., above=..., **kwargs)
+opal_common.confi.confi:Confi.float function (key, default=..., description=..., *, finite=..., above=..., at_least=..., **kwargs)
 opal_common.confi.confi:Confi.get_cli_object function (config_objects=..., typer_app=..., help=..., on_start=...)
 opal_common.confi.confi:Confi.int function (key, default=..., description=..., **kwargs)
 opal_common.confi.confi:Confi.list function (key, default=..., sub_cast=..., delimiter=..., strip=..., *, description=..., **kwargs)
@@ -168,9 +170,10 @@ opal_common.confi.confi:FloatOption.name attribute
 opal_common.confi.confi:FloatOption.numbers attribute
 opal_common.confi.confi:FloatRange class ()
 opal_common.confi.confi:FloatRange.__contains__ function (number)
-opal_common.confi.confi:FloatRange.__init__ function (*, finite, above)
+opal_common.confi.confi:FloatRange.__init__ function (*, finite, above, at_least=...)
 opal_common.confi.confi:FloatRange.__str__ function ()
 opal_common.confi.confi:FloatRange.above attribute
+opal_common.confi.confi:FloatRange.at_least attribute
 opal_common.confi.confi:FloatRange.finite attribute
 opal_common.confi.confi:HiddenValueError class (opal_common.confi.confi.UnreadableValueError)
 opal_common.confi.confi:HiddenValueError.__init__ function (problem, remedy)
@@ -327,6 +330,7 @@ opal_common.config:OpalCommonConfig.GIT_SSH_KEY_FILE attribute
 opal_common.config:OpalCommonConfig.GIT_SSH_KNOWN_HOSTS attribute
 opal_common.config:OpalCommonConfig.HTTP_FETCHER_MAX_RESPONSE_BYTES attribute
 opal_common.config:OpalCommonConfig.HTTP_FETCHER_PROVIDER_CLIENT attribute
+opal_common.config:OpalCommonConfig.HTTP_FETCHER_SECOND_REQUEST_AFTER attribute
 opal_common.config:OpalCommonConfig.HTTP_FETCHER_TIMEOUT attribute
 opal_common.config:OpalCommonConfig.HTTP_FETCHER_WARN_RESPONSE_BYTES attribute
 opal_common.config:OpalCommonConfig.LOG_COLORIZE attribute
@@ -550,6 +554,12 @@ opal_common.git_utils.bundle_maker:BundleMaker class ()
 opal_common.git_utils.bundle_maker:BundleMaker.__init__ function (repo, in_directories, extensions=..., root_manifest_path=..., bundle_ignore=...)
 opal_common.git_utils.bundle_maker:BundleMaker.make_bundle function (commit)
 opal_common.git_utils.bundle_maker:BundleMaker.make_diff_bundle function (old_commit, new_commit)
+opal_common.git_utils.bundle_maker:PolicyFileNotUtf8Error class (ValueError)
+opal_common.git_utils.bundle_maker:PolicyFileNotUtf8Error.__init__ function (commit, path, reason)
+opal_common.git_utils.bundle_maker:PolicyFileNotUtf8Error.__str__ function ()
+opal_common.git_utils.bundle_maker:PolicyFileNotUtf8Error.commit attribute
+opal_common.git_utils.bundle_maker:PolicyFileNotUtf8Error.path attribute
+opal_common.git_utils.bundle_maker:PolicyFileNotUtf8Error.reason attribute
 opal_common.git_utils.bundle_utils module
 opal_common.git_utils.bundle_utils:BundleUtils class ()
 opal_common.git_utils.bundle_utils:BundleUtils.MAX_INDEX attribute
@@ -618,8 +628,6 @@ opal_common.git_utils.diff_viewer:DiffViewer.modified_files function (filter=...
 opal_common.git_utils.diff_viewer:DiffViewer.renamed function (filter=...)
 opal_common.git_utils.diff_viewer:PathFilter attribute
 opal_common.git_utils.diff_viewer:apply_filter function (generator, filter=...)
-opal_common.git_utils.diff_viewer:diffed_file_has_extension function (diff, extensions=...)
-opal_common.git_utils.diff_viewer:diffed_file_is_under_directories function (diff, directories)
 opal_common.git_utils.env module
 opal_common.git_utils.env:GIT_SSH_USER_PREFIX attribute
 opal_common.git_utils.env:SSH_PREFIX attribute
@@ -636,7 +644,7 @@ opal_common.git_utils.kill_leftovers:PACK_TEMP_PREFIXES attribute
 opal_common.git_utils.kill_leftovers:file_names function (directory)
 opal_common.git_utils.kill_leftovers:killed_by_signal function (status)
 opal_common.git_utils.kill_leftovers:partial_downloads function (objects_dir)
-opal_common.git_utils.kill_leftovers:remove_kill_leftovers function (repo_path)
+opal_common.git_utils.kill_leftovers:remove_kill_leftovers function (repo_path, *, level=...)
 opal_common.git_utils.process_group module
 opal_common.git_utils.process_group:EPERM_MEANS_NO_LIVE_MEMBER attribute
 opal_common.git_utils.process_group:SH attribute
@@ -713,7 +721,7 @@ opal_common.http_utils:env_proxy_options async function (url, headers)
 opal_common.http_utils:get_through_env_proxy async function (session, url, headers, *, params=..., ssl=...)
 opal_common.http_utils:is_http_error_response function (response)
 opal_common.http_utils:is_sensitive_name function (name)
-opal_common.http_utils:read_limited_body async function (response, url, limit)
+opal_common.http_utils:read_limited_body async function (response, url, limit, *, on_chunk=...)
 opal_common.http_utils:read_limited_json async function (response, url, limit)
 opal_common.http_utils:redact_sensitive_text function (text, url=...)
 opal_common.http_utils:redact_url function (url)
@@ -921,7 +929,18 @@ opal_common.schemas.scopes:Scope class (opal_common.schemas.policy.BaseSchema)
 opal_common.schemas.scopes:Scope.data attribute
 opal_common.schemas.scopes:Scope.model_config attribute
 opal_common.schemas.scopes:Scope.policy attribute required
+opal_common.schemas.scopes:Scope.revision attribute
 opal_common.schemas.scopes:Scope.scope_id attribute required
+opal_common.schemas.scopes:ScopeSummary class (opal_common.schemas.policy.BaseSchema)
+opal_common.schemas.scopes:ScopeSummary.branch attribute required
+opal_common.schemas.scopes:ScopeSummary.commit attribute required
+opal_common.schemas.scopes:ScopeSummary.revision attribute
+opal_common.schemas.scopes:ScopeSummary.scope_id attribute required
+opal_common.schemas.scopes:ScopeSummary.url attribute required
+opal_common.schemas.scopes:ScopeSummaryPage class (opal_common.schemas.policy.BaseSchema)
+opal_common.schemas.scopes:ScopeSummaryPage.next attribute required
+opal_common.schemas.scopes:ScopeSummaryPage.scopes attribute required
+opal_common.schemas.scopes:ScopeSummaryPage.unreadable attribute required
 opal_common.schemas.scopes:scope_id_refusal function (scope_id)
 opal_common.schemas.security module
 opal_common.schemas.security:AccessToken class (opal_common.logging_utils.redaction.RedactedReprMixin, pydantic.BaseModel)
@@ -1078,10 +1097,12 @@ opal_common.topics.publisher:PeriodicPublisher.wait_until_done async function ()
 opal_common.topics.publisher:ScopedServerSideTopicPublisher class (opal_common.topics.publisher.ServerSideTopicPublisher)
 opal_common.topics.publisher:ScopedServerSideTopicPublisher.__init__ function (endpoint, scope_id)
 opal_common.topics.publisher:ScopedServerSideTopicPublisher.publish async function (topics, data=...)
+opal_common.topics.publisher:ScopedServerSideTopicPublisher.publish_and_wait async function (topics, data=...)
 opal_common.topics.publisher:ServerSideTopicPublisher class (opal_common.topics.publisher.TopicPublisher)
 opal_common.topics.publisher:ServerSideTopicPublisher.__init__ function (endpoint)
 opal_common.topics.publisher:ServerSideTopicPublisher.endpoint attribute
 opal_common.topics.publisher:ServerSideTopicPublisher.publish async function (topics, data=...)
+opal_common.topics.publisher:ServerSideTopicPublisher.publish_and_wait async function (topics, data=...)
 opal_common.topics.publisher:TopicPublisher class ()
 opal_common.topics.publisher:TopicPublisher.__aenter__ async function ()
 opal_common.topics.publisher:TopicPublisher.__aexit__ async function (exc_type, exc, tb)

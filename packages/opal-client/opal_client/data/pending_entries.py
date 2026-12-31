@@ -18,19 +18,32 @@ older value after a newer one. So:
   turn* until the entries of the update before it were tried. Meanwhile it counts as one that is
   not saved yet, so that an entry of a later update that is saved first is not undone by it. A
   patch also waits until the turn of an older patch of the same data is over, as it would for one
-  that is late.
+  that is late. So it does for an older document whose fetch is slow, if the store lacks what it
+  changes; if not, it goes ahead.
+- Of the entries that wait with one document to fetch for one path, the newest is fetched and
+  saved in the turn of the oldest, and replaces the others: see
+  ``PendingEntries.newest_to_fetch_for``. A burst of updates of one object is one fetch then.
+  A patch between them, or data that came with its update, keeps its turn, and so does what came
+  after it.
+- Two entries of the same data may be fetched at once, when the first fetch is slow. Which of them
+  has the newer data is not known then, so the newer entry is written first, and its data is put
+  into the older one: see ``PendingEntries.newer_fetches``. If its fetch takes too long to wait
+  for, the older one is written after all, and the newer one is fetched again: see
+  ``PendingEntries.outdate_fetches``.
 
-The caller holds the lock of an entry's path when it passes the entry here, so entries that
-overlap come one at a time.
+The caller holds the lock of an entry's path while it writes the entry, so writes that overlap
+come one at a time.
 """
 
 import asyncio
 import json
 from bisect import bisect_left, insort
+from collections import Counter
 from dataclasses import dataclass, field
 from itertools import count
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from opal_client.data._entry_set import EntrySet
 from opal_client.data.dst_path import normalize_data_path
 from opal_client.policy_store.data_files import (
     ABSENT,
@@ -45,7 +58,12 @@ from opal_common.synchronization._path_index import PathIndex, path_prefixes
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Sequence
 
-    from opal_common.schemas.data import DataSourceEntry, DataUpdate, JsonableValue
+    from opal_common.schemas.data import (
+        DataEntryReport,
+        DataSourceEntry,
+        DataUpdate,
+        JsonableValue,
+    )
 
 #: How many entries may be late at once, besides those of the data sources configuration, which
 #: are as many as it has. Each may hold its data, and a long outage can bring any number.
@@ -84,9 +102,9 @@ class Write:
         self.order = order
         self.is_patch = entry.save_method != "PUT"
         self._path = normalize_data_path(entry.dst_path)
-        base = parse_data_path(self._path)
-        self._is_split = split_root_data and not base
-        self._replaces_root = not (base or split_root_data or self.is_patch)
+        self._base = parse_data_path(self._path)
+        self._is_split = split_root_data and not self._base
+        self._replaces_root = not (self._base or split_root_data or self.is_patch)
         #: Whether to write it twice leaves the store as to write it once does.
         self.is_repeatable = not self.is_patch
         #: Its data as JSON, when that is kept.
@@ -96,8 +114,7 @@ class Write:
         # the index that has its entry at its paths, while that is late or waits for its turn
         self._index: PathIndex[PendingEntry] | None = None
         if entry.data is None or not self.know(entry.data):
-            # until its data is here, all at its path may change, and for all that is known stay
-            self._set_paths([base], [] if self.is_patch or self._is_split else [base])
+            self._set_unknown_paths()
 
     def know(self, data: object) -> bool:
         """Notes what of the store's data the entry's ``data`` changes.
@@ -138,6 +155,15 @@ class Write:
             for path in other.paths
         )
 
+    def is_same_document_as(self, other: Write) -> bool:
+        """Whether both write one whole document to one path."""
+        return not (self.is_patch or other.is_patch) and self._base == other._base
+
+    def forget_data(self) -> None:
+        """Forgets the entry's data, which is fetched anew: it may change other data then."""
+        self.text = None
+        self._set_unknown_paths()
+
     def merged(self, data: object, newer: Sequence[Write]) -> Any:  # noqa: ANN401  # any JSON
         """What to write for the store to end as if ``newer`` had been written after this.
 
@@ -175,6 +201,10 @@ class Write:
             for change in self._changes(json.loads(self.text))
             if _covers(path, change.path) or _covers(change.path, path)
         ]
+
+    def _set_unknown_paths(self) -> None:
+        """Until its data is here, all at its path may change, and for all that is known stay."""
+        self._set_paths([self._base], [] if self.is_patch or self._is_split else [self._base])
 
     def _set_paths(self, paths: Sequence[DataPath], replaced: Iterable[DataPath]) -> None:
         self.paths = frozenset(paths)
@@ -307,6 +337,8 @@ class PendingEntry:
     write: Write
     # the load of the data sources configuration it came in, if it came in one
     config_load: int | None = None
+    # whether a newer load of the configuration came before its turn was over, and ended it
+    is_left_out: bool = False
     # for a patch, until when later ones wait for it, on the event loop's clock
     deadline: float | None = None
     # whether its last attempt failed at the store, and not at its source
@@ -317,8 +349,22 @@ class PendingEntry:
     awaits_policy: bool = False
     # whether it was late before the store had that policy: it has waited for what it may lack
     was_late_before_policy: bool = False
-    # its order when its data was fetched: what is newer than that, the data may lack
-    fetched_order: int = 0
+    # when the last fetch of its data began, and when it ended, counted over all entries' fetches
+    fetch_began: int = 0
+    fetch_ended: int = 0
+    # when it began, on the event loop's clock
+    fetching_since: float = 0
+    # set, and replaced, when that fetch ends, or begins again, and once its data is saved or
+    # will not be
+    fetch_changed: asyncio.Event = field(default_factory=asyncio.Event)
+    # set when that data may be older than what the store has: the hash of the document that the
+    # store has at its path, or "" when it has something else there
+    outdated_by: str | None = None
+    # whether that was so for an answer to it, or may be so for one that its source kept as its
+    # early turn failed: its source is asked for a new one from then on
+    asks_anew: bool = False
+    # whether it is late and need not wait before it is fetched again: its source answers
+    is_due: bool = False
     # set once the first report of its update was sent
     reported: asyncio.Event = field(default_factory=asyncio.Event)
     # set once no later patch waits for it
@@ -336,6 +382,8 @@ class PendingEntry:
     gone: asyncio.Event = field(default_factory=asyncio.Event)
     # set once it no longer waits for its turn: it was saved, is late, or was forgotten
     turn_over: asyncio.Event = field(default_factory=asyncio.Event)
+    # what came of its turn, if it had that early, in the turn of an older entry
+    early_report: DataEntryReport | None = None
 
     @property
     def is_fetched(self) -> bool:
@@ -361,6 +409,20 @@ class PendingEntry:
         if self.config_load is not None or self.write.text is None:
             return 0
         return len(self.write.text)
+
+    @property
+    def was_answered(self) -> bool:
+        """Whether its last fetch has ended with its data."""
+        return self.fetch_ended > self.fetch_began
+
+    def is_outdated(self, data_hash: str) -> bool:
+        """Whether what was just fetched for it, with this hash, may be older than the store's data.
+
+        Not when the store has the very same.
+        """
+        if self.outdated_by is None:
+            return False
+        return not self.outdated_by or self.outdated_by != data_hash
 
     def is_same_fetch_as(self, other: PendingEntry) -> bool:
         """Whether one of both can be dropped, since they fetch one document to one path.
@@ -460,6 +522,9 @@ class PendingEntries:
         self._documents = PathIndex[PendingEntry]()
         self._newer_data = _NewerData()
         self._orders = count()
+        # the fetches of these entries that may still be saved, by when they began
+        self._fetches = PathIndex[PendingEntry]()
+        self._moments = count(1)
         # how many data sources configurations were loaded
         self.config_load = 0
 
@@ -498,6 +563,46 @@ class PendingEntries:
         patches = self._patches.older(write.order, write)
         return sorted(documents + patches, key=_order)
 
+    def queued_before(self, item: PendingEntry) -> list[PendingEntry]:
+        """Those of the older entries of the same data that wait for their turn, in order."""
+        return [older for older in self.older_than(item) if older in self._queued]
+
+    def newest_to_fetch_for(self, item: PendingEntry) -> PendingEntry | None:
+        """The entry to fetch and save in the turn of ``item``, as it then replaces that one.
+
+        It is the newest that waits for its turn with the same document, from a url. It does not
+        go before a patch of the same data, or before data that came with its update, whether
+        those are late or wait for their turn: they are written in the order they came.
+
+        Returns:
+            None when there is none, or when ``item`` does not wait for its turn any more.
+        """
+        if item.entry.data is not None or item not in self._queued:
+            return None
+
+        def may_go_first(newer: PendingEntry) -> bool:
+            return (
+                newer.write.order > item.write.order
+                and newer.write.is_same_document_as(item.write)
+                and newer.entry.data is None
+                and newer in self._queued
+                # its own turn has begun, and its fetch is slow
+                and not self.is_fetched_to_save(newer)
+                # not so for a document whose root keys are saved one by one
+                and newer.write.replaces(item.write)
+            )
+
+        newest = self._documents.newest(item.write, matches=may_go_first)
+        if newest is None:
+            return None
+        for between in self.older_than(newest):
+            is_newer = between.write.order > item.write.order
+            if is_newer and (between.write.is_patch or between.entry.data is not None):
+                return self._documents.newest(
+                    item.write, before=between.write.order, matches=may_go_first
+                )
+        return newest
+
     def newer_than(self, item: PendingEntry) -> list[Write]:
         """The saved data that ``item`` would undo, in order."""
         return self._newer_data.kept_for(item)
@@ -529,6 +634,74 @@ class PendingEntries:
         if item not in self:
             self._list(item)
         return True
+
+    def begin_fetch(self, item: PendingEntry) -> None:
+        """Notes that the data of ``item`` is fetched from now on."""
+        self.forget_fetch(item)
+        item.fetch_began = next(self._moments)
+        item.fetching_since = asyncio.get_running_loop().time()
+        item.outdated_by = None
+        self._fetches.add(item.fetch_began, item, item.write)
+
+    def end_fetch(self, item: PendingEntry) -> None:
+        """Notes that the data of ``item`` is here: its source had it before now."""
+        item.fetch_ended = next(self._moments)
+        self._fetch_changed(item)
+
+    def forget_fetch(self, item: PendingEntry) -> None:
+        """Notes that what was last fetched for ``item`` will not be saved, or was."""
+        if item.fetch_began in self._fetches:
+            self._fetches.remove(item.fetch_began)
+            self._fetch_changed(item)
+
+    @staticmethod
+    def _fetch_changed(item: PendingEntry) -> None:
+        item.fetch_changed.set()
+        item.fetch_changed = asyncio.Event()
+
+    def is_fetched_to_save(self, item: PendingEntry) -> bool:
+        """Whether what is fetched for ``item``, or was, may still be saved."""
+        return item.fetch_began in self._fetches
+
+    def other_fetches(self, item: PendingEntry) -> list[PendingEntry]:
+        """The other entries of the same data that were fetched, or are, in a turn not over yet."""
+        fetched = self._fetches.older(next(self._moments), item.write)
+        return [other for other in fetched if other is not item and self.is_queued(other)]
+
+    def newer_fetches(self, item: PendingEntry) -> list[PendingEntry]:
+        """The newer entries of the same data whose fetch began before the one of ``item`` ended.
+
+        Nothing tells which of two such answers the source made first, and a second fetch does
+        not always: a source may answer the same request with the same data again. If the newer
+        entry is written first, and its data is put into what ``item`` writes, the policy store
+        shows no older value whichever it was.
+
+        Two patches are written in the order they came.
+        """
+        return [
+            newer
+            for newer in self._fetches.older(item.fetch_ended, item.write)
+            if newer.write.order > item.write.order
+            and not (newer.write.is_patch and item.write.is_patch)
+        ]
+
+    def outdate_fetches(self, item: PendingEntry, data_hash: str) -> None:
+        """Notes that ``item`` is about to be written, so that no older data is written after it.
+
+        That is what a newer entry may have when its fetch began before the one of ``item`` had
+        ended, and took too long to be written first (see newer_fetches). Such an entry is
+        fetched again, unless it has the very document that is written now. Entries older than
+        ``item`` need no new fetch, as its data is put into what they write.
+
+        Args:
+            item: the entry. It counts from before the write, which may fail after the store took
+                the data, or a part of it.
+            data_hash: the hash of what is written, or "" when that is not the entry's own data.
+        """
+        for newer in self._fetches.older(item.fetch_ended, item.write):
+            if newer.write.order > item.write.order:
+                is_same = newer.write.is_same_document_as(item.write)
+                newer.outdated_by = data_hash if is_same else ""
 
     def prepare(self, item: PendingEntry, data: object) -> None:
         """Keeps the data that is about to be saved, if an older entry could undo it."""
@@ -578,7 +751,8 @@ class PendingEntries:
         item.write.order = self.next_order()
         if item.entry.data is None:
             # what it fetched may lack the newer data
-            item.write.text = None
+            item.write.forget_data()
+            item.outdated_by = ""
         item.refused = False
         item.passed.set()
         self._late.append(item)
@@ -609,6 +783,7 @@ class PendingEntries:
             else:
                 del self._late[bisect_left(self._late, item.write.order, key=_order)]
             self._unlist(item)
+            self.forget_fetch(item)
             self._newer_data.gone(item)
         for late in self._late:
             if late.refused and any(
@@ -650,15 +825,50 @@ class PendingEntries:
             if late.kept_bytes or late in with_newer or late in waited_for
         ]
 
-    def start_config_load(self) -> int:
+    def start_config_load(self, entries: Iterable[DataSourceEntry]) -> int:
         """Forgets the entries of the data sources configurations loaded before not saved yet.
+
+        One of an older load keeps its turn if the newer configuration has the same: the client
+        loads all anew on each reconnect, and with a connection that is lost faster than a load
+        takes, none would be saved. Of several older loads that have it, only the one that is
+        nearest to saving it does, so that they do not all ask its source.
+
+        Args:
+            entries: the entries of the newer configuration.
 
         Returns:
             The number of the load that replaces them.
         """
         self.config_load += 1
-        self.drop(*(item for item in [*self._late, *self._queued] if item.config_load is not None))
+        configured = EntrySet(entries)
+        of_older_loads = [item for item in self._queued if item.config_load is not None]
+        goes_on = self._nearest_of_each(item for item in of_older_loads if item.entry in configured)
+        left_out = [item for item in of_older_loads if item not in goes_on]
+        for item in left_out:
+            item.is_left_out = True
+        self.drop(*left_out, *(item for item in self._late if item.config_load is not None))
         return self.config_load
+
+    def _nearest_of_each(self, items: Iterable[PendingEntry]) -> set[PendingEntry]:
+        """Of the items with the same entry, the one that is likely to be saved first.
+
+        That is one whose fetch has begun, be it in its own turn or in that of an older one. If
+        there is none, it is the one whose update has the fewest others before it, as they are
+        fetched one after the other. Of two that are as near, it is the one that came first.
+        """
+        before = Counter[str | None]()
+        places: list[tuple[int, PendingEntry]] = []
+        for item in items:
+            before[item.update.id] += 1
+            place = 0 if self.is_fetched_to_save(item) else before[item.update.id]
+            places.append((place, item))
+        nearest: set[PendingEntry] = set()
+        found = EntrySet()
+        for _, item in sorted(places, key=lambda place: place[0]):
+            if item.entry not in found:
+                found.add(item.entry)
+                nearest.add(item)
+        return nearest
 
     def clear(self) -> None:
         """Forgets every late entry.

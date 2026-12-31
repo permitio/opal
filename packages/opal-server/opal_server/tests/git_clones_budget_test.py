@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from opal_common.monitoring import metrics
 from opal_common.tests.log_capture import capture_records
-from opal_server import git_cli
+from opal_server import git_cli, git_fetcher
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import LowDiskSpaceError, cli_fetch
 from opal_server.git_fetcher import GitPolicyFetcher
@@ -185,6 +185,23 @@ async def test_a_clone_removed_counts_no_more_once_read_again(
     fetcher = _fetcher(base, second.url, "s2")
     await fetcher.fetch_and_notify_on_changes()
     assert fetcher._discover_repository(fetcher._repo_path)
+
+
+@pytest.mark.asyncio
+async def test_a_clone_this_server_removed_counts_no_more_at_once(
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The clone made again right after it has its room, before every clone is read again."""
+    base = tmp_path / "base"
+    gone, kept = (_fetcher(base, make_origin(tmp_path / f"{n}.git").url, n) for n in ("a", "b"))
+    _limit(monkeypatch, 10**12)
+    for fetcher in (gone, kept):
+        await fetcher.fetch_and_notify_on_changes()
+    both = git_cli.clones_total(_clones(base))
+
+    assert git_fetcher._rmtree_unless_locked(str(gone._repo_path))
+
+    assert 0 < git_cli.clones_total(_clones(base)) < both
 
 
 @pytest.mark.parametrize("value", [0, -1])

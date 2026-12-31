@@ -1,8 +1,10 @@
 """Scopes mode logs one INFO line per incremental policy push.
 
 The kept line is ``NewCommitsCallbacks.trigger_notification``'s "Triggering
-policy update for scope", logged once per publish by each pod leader. The other
-lines of the push chain are DEBUG; their WARN/ERROR siblings keep their level.
+policy update for scope", logged once per change by each pod leader: for the
+first scope it tells, and at DEBUG for the others on the branch, which get the
+same message (scope_shared_notification_test). The other lines of the push
+chain are DEBUG; their WARN/ERROR siblings keep their level.
 
 The exactly-one-INFO tests cover a ``sync_scope`` force-fetch (a refresh
 without a hint, through ``on_update``) and ``sync_scopes`` (refresh-all, the
@@ -31,7 +33,7 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeRepository
-from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
+from opal_server.scopes.service import NewCommitsCallbacks, NoticeNotSentError, ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
 from opal_server.tests.scope_fakes import RecordingPubSub
@@ -138,29 +140,26 @@ async def test_push_with_no_tracked_files_warns_and_does_not_publish(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("clone_state", "error_prefix"),
-    [
-        ("missing", f"on_update({SCOPE_ID}) was triggered, but repo path is not found"),
-        ("not a repo", "Got exception for repo in path"),
-    ],
+    ("clone_state", "cause"),
+    [("missing", "there is no clone at"), ("not a repo", "cannot read the clone at")],
     ids=["missing", "not-a-repo"],
 )
-async def test_on_update_error_lines_stay_error(
-    tmp_path: Path, clone_state: str, error_prefix: str
+async def test_on_update_raises_for_a_clone_it_cannot_read(
+    tmp_path: Path, clone_state: str, cause: str
 ) -> None:
+    """Returning, it would count the head as told."""
     source = _source()
     if clone_state == "not a repo":
         GitPolicyFetcher.repo_clone_path(tmp_path, source).mkdir(parents=True)
     pubsub = RecordingPubSub()
     callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, cast(PubSubEndpoint, pubsub))
 
-    with capture_records() as logs:
+    with pytest.raises(NoticeNotSentError, match=cause) as raised:
         await callbacks.on_update("a" * 40, "b" * 40)
 
+    assert raised.value.reason == "clone_unreadable"
+    assert callbacks.told is False
     assert pubsub.published == []
-    assert starting_with(logs.emitted, f"scope '{SCOPE_ID}': Found new commits")
-    [error] = starting_with(logs.emitted, error_prefix)
-    assert error["level"].name == "ERROR"
 
 
 @pytest.mark.asyncio
@@ -181,7 +180,7 @@ async def test_sync_scope_incremental_push_logs_exactly_one_info_line(
         pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     await service.sync_scope(scope_id=SCOPE_ID)  # clones; the first sync
-    assert len(pubsub.published) == 1
+    assert len(pubsub.notices()) == 1
     _commit(remote, "policy/a.rego", "package a\n\ndefault allow := false\n")
     # Taken after the clone, so the refresh is newer than the last fetch.
     req_time = _now()
@@ -189,7 +188,7 @@ async def test_sync_scope_incremental_push_logs_exactly_one_info_line(
     with capture_records() as logs:
         await service.sync_scope(scope_id=SCOPE_ID, force_fetch=True, req_time=req_time)
 
-    assert len(pubsub.published) == 2
+    assert len(pubsub.notices()) == 2
     [info] = _opal_records(logs.emitted, "INFO")
     assert info["message"].startswith(f"Triggering policy update for scope {SCOPE_ID}")
     assert _opal_records(logs.emitted, "WARNING") == []
@@ -218,13 +217,13 @@ async def test_sync_scopes_push_logs_the_pass_line_and_one_info_line(
         pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     await service.sync_scopes(only_poll_updates=only_poll_updates)  # clones
-    assert len(pubsub.published) == 1
+    assert len(pubsub.notices()) == 1
     _commit(remote, "policy/a.rego", "package a\n\ndefault allow := false\n")
 
     with capture_records() as logs:
         await service.sync_scopes(only_poll_updates=only_poll_updates)
 
-    assert len(pubsub.published) == 2
+    assert len(pubsub.notices()) == 2
     [pass_line, fetch, info] = _opal_records(logs.emitted, "INFO")
     assert pass_line["message"].startswith("OPAL Scopes: syncing 1 scopes")
     assert fetch["message"].startswith("Sync pass fetching ")

@@ -205,38 +205,56 @@ opal_client.data.pending_entries:PendingEntries class ()
 opal_client.data.pending_entries:PendingEntries.__contains__ function (item)
 opal_client.data.pending_entries:PendingEntries.__init__ function ()
 opal_client.data.pending_entries:PendingEntries.__len__ function ()
+opal_client.data.pending_entries:PendingEntries.begin_fetch function (item)
 opal_client.data.pending_entries:PendingEntries.clear function ()
 opal_client.data.pending_entries:PendingEntries.config_load attribute
 opal_client.data.pending_entries:PendingEntries.drop function (*args)
+opal_client.data.pending_entries:PendingEntries.end_fetch function (item)
 opal_client.data.pending_entries:PendingEntries.end_turns function (*args)
+opal_client.data.pending_entries:PendingEntries.forget_fetch function (item)
+opal_client.data.pending_entries:PendingEntries.is_fetched_to_save function (item)
 opal_client.data.pending_entries:PendingEntries.is_queued function (item)
 opal_client.data.pending_entries:PendingEntries.keep function (item)
 opal_client.data.pending_entries:PendingEntries.make_newest function (item)
+opal_client.data.pending_entries:PendingEntries.newer_fetches function (item)
 opal_client.data.pending_entries:PendingEntries.newer_than function (item)
+opal_client.data.pending_entries:PendingEntries.newest_to_fetch_for function (item)
 opal_client.data.pending_entries:PendingEntries.next_order function ()
 opal_client.data.pending_entries:PendingEntries.older_than function (item)
 opal_client.data.pending_entries:PendingEntries.one_too_many function ()
+opal_client.data.pending_entries:PendingEntries.other_fetches function (item)
+opal_client.data.pending_entries:PendingEntries.outdate_fetches function (item, data_hash)
 opal_client.data.pending_entries:PendingEntries.patch_before function (item)
 opal_client.data.pending_entries:PendingEntries.prepare function (item, data)
 opal_client.data.pending_entries:PendingEntries.queue function (item)
+opal_client.data.pending_entries:PendingEntries.queued_before function (item)
 opal_client.data.pending_entries:PendingEntries.saved function (item)
-opal_client.data.pending_entries:PendingEntries.start_config_load function ()
+opal_client.data.pending_entries:PendingEntries.start_config_load function (entries)
 opal_client.data.pending_entries:PendingEntry class ()
-opal_client.data.pending_entries:PendingEntry.__init__ function (*, entry, update, write, config_load=..., deadline=..., failed_at_store=..., refused=..., awaits_policy=..., was_late_before_policy=..., fetched_order=..., reported=..., passed=..., older_gone=..., is_being_saved=..., announced=..., retries=..., task=..., gone=..., turn_over=...)
+opal_client.data.pending_entries:PendingEntry.__init__ function (*, entry, update, write, config_load=..., is_left_out=..., deadline=..., failed_at_store=..., refused=..., awaits_policy=..., was_late_before_policy=..., fetch_began=..., fetch_ended=..., fetching_since=..., fetch_changed=..., outdated_by=..., asks_anew=..., is_due=..., reported=..., passed=..., older_gone=..., is_being_saved=..., announced=..., retries=..., task=..., gone=..., turn_over=..., early_report=...)
 opal_client.data.pending_entries:PendingEntry.announced attribute
+opal_client.data.pending_entries:PendingEntry.asks_anew attribute
 opal_client.data.pending_entries:PendingEntry.awaits_policy attribute
 opal_client.data.pending_entries:PendingEntry.config_load attribute
 opal_client.data.pending_entries:PendingEntry.data attribute
 opal_client.data.pending_entries:PendingEntry.deadline attribute
+opal_client.data.pending_entries:PendingEntry.early_report attribute
 opal_client.data.pending_entries:PendingEntry.entry attribute
 opal_client.data.pending_entries:PendingEntry.failed_at_store attribute
-opal_client.data.pending_entries:PendingEntry.fetched_order attribute
+opal_client.data.pending_entries:PendingEntry.fetch_began attribute
+opal_client.data.pending_entries:PendingEntry.fetch_changed attribute
+opal_client.data.pending_entries:PendingEntry.fetch_ended attribute
+opal_client.data.pending_entries:PendingEntry.fetching_since attribute
 opal_client.data.pending_entries:PendingEntry.gone attribute
 opal_client.data.pending_entries:PendingEntry.is_being_saved attribute
+opal_client.data.pending_entries:PendingEntry.is_due attribute
 opal_client.data.pending_entries:PendingEntry.is_fetched attribute
+opal_client.data.pending_entries:PendingEntry.is_left_out attribute
+opal_client.data.pending_entries:PendingEntry.is_outdated function (data_hash)
 opal_client.data.pending_entries:PendingEntry.is_same_fetch_as function (other)
 opal_client.data.pending_entries:PendingEntry.kept_bytes attribute
 opal_client.data.pending_entries:PendingEntry.older_gone attribute
+opal_client.data.pending_entries:PendingEntry.outdated_by attribute
 opal_client.data.pending_entries:PendingEntry.passed attribute
 opal_client.data.pending_entries:PendingEntry.refused attribute
 opal_client.data.pending_entries:PendingEntry.reported attribute
@@ -245,14 +263,17 @@ opal_client.data.pending_entries:PendingEntry.task attribute
 opal_client.data.pending_entries:PendingEntry.time_limit attribute
 opal_client.data.pending_entries:PendingEntry.turn_over attribute
 opal_client.data.pending_entries:PendingEntry.update attribute
+opal_client.data.pending_entries:PendingEntry.was_answered attribute
 opal_client.data.pending_entries:PendingEntry.was_late_before_policy attribute
 opal_client.data.pending_entries:PendingEntry.write attribute
 opal_client.data.pending_entries:Write class ()
 opal_client.data.pending_entries:Write.__init__ function (entry, order, *, split_root_data)
 opal_client.data.pending_entries:Write.changes_around function (path)
+opal_client.data.pending_entries:Write.forget_data function ()
 opal_client.data.pending_entries:Write.hold function (data)
 opal_client.data.pending_entries:Write.is_patch attribute
 opal_client.data.pending_entries:Write.is_repeatable attribute
+opal_client.data.pending_entries:Write.is_same_document_as function (other)
 opal_client.data.pending_entries:Write.know function (data)
 opal_client.data.pending_entries:Write.merged function (data, newer)
 opal_client.data.pending_entries:Write.older attribute
@@ -387,6 +408,7 @@ opal_client.policy.api:init_policy_router function (policy_updater)
 opal_client.policy.fetcher module
 opal_client.policy.fetcher:PolicyFetcher class ()
 opal_client.policy.fetcher:PolicyFetcher.__init__ function (backend_url=..., token=...)
+opal_client.policy.fetcher:PolicyFetcher.attempt_now function ()
 opal_client.policy.fetcher:PolicyFetcher.fetch_policy_bundle async function (directories=..., base_hash=...)
 opal_client.policy.fetcher:PolicyFetcher.fetch_policy_bundle_once async function (directories, base_hash=...)
 opal_client.policy.fetcher:PolicyFetcher.policy_endpoint_url attribute
@@ -550,6 +572,7 @@ opal_client.policy_store.opa_client:OpaClient.__init__ function (opa_server_url=
 opal_client.policy_store.opa_client:OpaClient.awaits_policy function ()
 opal_client.policy_store.opa_client:OpaClient.delete_policy async function (policy_id, transaction_id=...)
 opal_client.policy_store.opa_client:OpaClient.delete_policy_data async function (path=..., transaction_id=...)
+opal_client.policy_store.opa_client:OpaClient.expect_backup function ()
 opal_client.policy_store.opa_client:OpaClient.forget_ready function ()
 opal_client.policy_store.opa_client:OpaClient.full_export async function (writer)
 opal_client.policy_store.opa_client:OpaClient.full_import async function (reader)
@@ -569,6 +592,7 @@ opal_client.policy_store.opa_client:OpaClient.patch_policy_data async function (
 opal_client.policy_store.opa_client:OpaClient.set_policies async function (bundle, transaction_id=...)
 opal_client.policy_store.opa_client:OpaClient.set_policy async function (policy_id, policy_code, transaction_id=...)
 opal_client.policy_store.opa_client:OpaClient.set_policy_data async function (policy_data, path=..., transaction_id=...)
+opal_client.policy_store.opa_client:OpaClient.skip_backup async function ()
 opal_client.policy_store.opa_client:OpaClient.wait_for_policy async function ()
 opal_client.policy_store.opa_client:OpaStaticDataCache class ()
 opal_client.policy_store.opa_client:OpaStaticDataCache.__init__ function ()
@@ -583,6 +607,7 @@ opal_client.policy_store.opa_client:OpaTransactionLogPolicyWriter.persist async 
 opal_client.policy_store.opa_client:OpaTransactionLogState class ()
 opal_client.policy_store.opa_client:OpaTransactionLogState.__init__ function (*, data_updater_enabled=..., policy_updater_enabled=...)
 opal_client.policy_store.opa_client:OpaTransactionLogState.engine_reachable attribute
+opal_client.policy_store.opa_client:OpaTransactionLogState.expect_backup function (*, expected)
 opal_client.policy_store.opa_client:OpaTransactionLogState.forget_ready function ()
 opal_client.policy_store.opa_client:OpaTransactionLogState.has_data_files attribute
 opal_client.policy_store.opa_client:OpaTransactionLogState.healthy attribute
@@ -615,6 +640,7 @@ opal_client.policy_store.restart_watch module
 opal_client.policy_store.restart_watch:OpaRestartWatch class ()
 opal_client.policy_store.restart_watch:OpaRestartWatch.__init__ function (read_instance_id, refill, *, interval_seconds)
 opal_client.policy_store.restart_watch:OpaRestartWatch.check async function ()
+opal_client.policy_store.restart_watch:OpaRestartWatch.confirms_refill async function ()
 opal_client.policy_store.restart_watch:OpaRestartWatch.start async function ()
 opal_client.policy_store.restart_watch:OpaRestartWatch.stop async function ()
 opal_client.policy_store.schemas module

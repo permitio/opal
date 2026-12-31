@@ -6,7 +6,13 @@ import re
 import time
 import uuid
 from annotationlib import Format
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+    nullcontext,
+    suppress,
+)
 from dataclasses import replace
 from functools import partial
 from http import HTTPStatus
@@ -21,9 +27,10 @@ from fastapi_websocket_pubsub import PubSubClient
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.callbacks.reporter import CallbacksReporter
 from opal_client.config import opal_client_config
+from opal_client.data._entry_set import EntrySet, with_data_of_their_own
 from opal_client.data.conditional_fetches import ConditionalFetches, KeptFetch
 from opal_client.data.dst_path import normalize_data_path
-from opal_client.data.fetch_providers import refused_fetch_provider
+from opal_client.data.fetch_providers import DEFAULT_FETCH_PROVIDER, refused_fetch_provider
 from opal_client.data.fetcher import DataFetcher
 from opal_client.data.pending_entries import PendingEntries, PendingEntry, Write
 from opal_client.data.rpc import TenantAwareRpcEventClientMethods
@@ -79,7 +86,7 @@ from opal_common.utils import get_authorization_header
 from pydantic_core import to_jsonable_python
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Sequence
+    from collections.abc import AsyncGenerator, Coroutine, Sequence
     from types import TracebackType
 
     from fastapi_websocket_rpc.rpc_channel import RpcChannel
@@ -90,6 +97,16 @@ if TYPE_CHECKING:
     )
     from opal_client.utils import SslContextKwargs
 
+#: How long later entries of a path wait for an entry of it that is being fetched. A fetch that
+#: takes longer is slow, and may hang.
+_SLOW_FETCH_SECONDS = 0.5
+#: They then go ahead of it, but only while no more fetches than this are under way, of all paths
+#: together: theirs may hang too, and must leave slots and fetch workers to the other paths.
+_MOST_FETCHES_TO_PASS_ONE = 2
+#: How long an entry whose data is here waits for a newer one of the same data that is still being
+#: fetched, and is to be saved first, as a multiple of _SLOW_FETCH_SECONDS. More than one: the
+#: newer fetch began that much later, and takes about as long.
+_WAIT_FOR_NEWER = 1.5
 #: How many entries that were not saved are fetched again at once.
 _RETRIES_AT_ONCE = 5
 #: How many of them from one host: one that does not answer must not hold back the others.
@@ -124,11 +141,45 @@ def _handle_url_takes_validators(fetcher: DataFetcher) -> bool:
     )
 
 
+async def _wait_for_any(
+    *waits: Coroutine[object, object, object], longest: float | None = None
+) -> None:
+    """Awaits until one of ``waits`` ends, for ``longest`` seconds at most, and ends the others."""
+    tasks = [asyncio.create_task(wait) for wait in waits]
+    try:
+        await asyncio.wait(tasks, timeout=longest, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.wait(tasks)
+
+
+class _OlderEntryFirstError(Exception):
+    """A patch changes data that the store lacks, and that an older entry under way may bring."""
+
+
 def _source(entry: DataSourceEntry) -> tuple[str, str]:
     """The scheme, and the host and port, of the url of an entry, without credentials."""
     scheme, _, rest = entry.url.partition("://")
     authority = re.sub(r"[/?#].*", "", rest)
     return scheme.lower(), authority.rpartition("@")[2].lower()
+
+
+def _asking_anew(config: dict[Any, Any] | None) -> dict[Any, Any] | None:
+    """An entry's config, with the header that asks its source not to repeat an answer.
+
+    A Cache-Control header of the entry's own stays the only one: whoever wrote the entry knows
+    its source, and one that refuses the header can be given another. The config of another
+    fetch provider than HttpFetchProvider stays as it is.
+    """
+    asked = config or {}
+    headers = asked.get("headers") or {}
+    provider = asked.get("fetcher") or DEFAULT_FETCH_PROVIDER
+    if provider != DEFAULT_FETCH_PROVIDER or any(
+        str(name).lower() == "cache-control" for name in headers
+    ):
+        return config
+    return {**asked, "headers": {**headers, "Cache-Control": "no-cache"}}
 
 
 class DataUpdater:
@@ -268,6 +319,9 @@ class DataUpdater:
         # TaskGroup to manage data updates and callbacks background tasks (with graceful shutdown)
         self._tasks = TasksPool()
 
+        # Held by the entry of a path that is fetched and saved, but no longer than its fetch is
+        # quick, so that a later entry need not wait for a source that hangs
+        self._fetch_lock = HierarchicalLock()
         # Lock to prevent multiple concurrent writes to the same path
         self._dst_lock = HierarchicalLock()
 
@@ -278,12 +332,22 @@ class DataUpdater:
 
         # References to repeated polling tasks (periodic data fetch)
         self._polling_update_tasks: list[asyncio.Task[None]] = []
-        # Full reloads (get_base_policy_data) run one at a time
+        # Full loads (get_base_policy_data) replace the pollers and the entries one at a time
         self._base_data_lock = asyncio.Lock()
+        # How many of them asked for the data sources configuration, and which of these requests
+        # brought the one that was loaded last
+        self._config_requests = 0
+        self._loaded_config_request = 0
         # The entries of the loaded data sources configuration not saved yet (None
         # before one is loaded), and whether they all were: see data_sources_loaded
-        self._unsaved_config_entries: list[DataSourceEntry] | None = None
+        self._unsaved_config_entries: EntrySet | None = None
         self._config_entries_saved = False
+        # Those that were saved, by this load of it or an older one, the paths that more than one
+        # entry of a configuration wrote to, and the last load that began before the store lost
+        # its data
+        self._saved_config_entries = EntrySet()
+        self._shared_config_paths: set[str] = set()
+        self._last_lost_load = 0
         # The entries that were not saved. Each has a task that tries again, and takes
         # a slot for it: whoever waits longest goes first.
         self._pending = PendingEntries()
@@ -355,7 +419,7 @@ class DataUpdater:
         Note:
             We spin off the data update in the background so that multiple updates
             can run concurrently. Internally, the `_update_policy_data` method uses
-            a hierarchical lock to avoid race conditions when multiple updates try
+            hierarchical locks to avoid race conditions when multiple updates try
             to write to the same destination path. Its entries take their place in
             the order as its task starts, before it waits for anything: the tasks
             start in the order the updates came.
@@ -425,7 +489,9 @@ class DataUpdater:
         This method also sets up any periodic data polling tasks for entries
         that specify a 'periodic_update_interval'. The polling tasks already
         running are replaced only once the configuration was fetched: when
-        the fetch fails, they keep running. Calls run one at a time.
+        the fetch fails, they keep running. Calls may overlap: a request for
+        the configuration that gets no answer holds back no later call, and
+        its answer is ignored once a later one was loaded.
 
         Args:
             config_url (str, optional): A specific config URL to fetch from. If not given,
@@ -433,22 +499,21 @@ class DataUpdater:
             data_fetch_reason (str, optional): Reason for logging this fetch. Defaults to
                                                "Initial load".
         """
-        async with self._base_data_lock:
-            try:
-                await self._load_base_policy_data(config_url, data_fetch_reason)
-            except FetchedResponseTooLargeError:
-                # logged as a WARNING
-                raise
-            except Exception as error:
-                if lost_server(error):
-                    logger.warning(
-                        "Failed to load data sources config: the connection to the server "
-                        "failed ({error})",
-                        error=describe_error(error),
-                    )
-                else:
-                    logger.exception("Failed to load data sources config")
-                raise
+        try:
+            await self._load_base_policy_data(config_url, data_fetch_reason)
+        except FetchedResponseTooLargeError:
+            # logged as a WARNING
+            raise
+        except Exception as error:
+            if lost_server(error):
+                logger.warning(
+                    "Failed to load data sources config: the connection to the server "
+                    "failed ({error})",
+                    error=describe_error(error),
+                )
+            else:
+                logger.exception("Failed to load data sources config")
+            raise
 
     def schedule_reload(self, reason: str) -> None:
         """Loads all data sources again in a while, and again until the server answers.
@@ -470,41 +535,86 @@ class DataUpdater:
         """Loads all data sources again, if nothing else did, until the server answers."""
         for retries in count():
             await asyncio.sleep(retry_wait(retries))
-            async with self._base_data_lock:
-                if self._pending.config_load != self._load_before_reload:
-                    return
-                try:
-                    await self._load_base_policy_data(None, "Loading all data sources again")
-                except Exception as error:  # noqa: BLE001  # whatever failed, the next may not
-                    if not retry_may_help(error):
-                        logger.warning(
-                            "No longer loading all data sources again: {error}",
-                            error=describe_error(error),
-                        )
-                        return
-                    logger.info(
-                        "Retry {retries} of loading all data sources failed: {error}",
-                        retries=retries + 1,
+            if self._loaded_since_reload_was_due():
+                return
+            try:
+                await self._load_base_policy_data(
+                    None, "Loading all data sources again", is_reload=True
+                )
+            except Exception as error:  # noqa: BLE001  # whatever failed, the next may not
+                if not retry_may_help(error):
+                    logger.warning(
+                        "No longer loading all data sources again: {error}",
                         error=describe_error(error),
                     )
-                else:
                     return
+                logger.info(
+                    "Retry {retries} of loading all data sources failed: {error}",
+                    retries=retries + 1,
+                    error=describe_error(error),
+                )
+            if self._loaded_since_reload_was_due():
+                return
 
-    async def _load_base_policy_data(self, config_url: str | None, data_fetch_reason: str) -> None:
+    def _loaded_since_reload_was_due(self) -> bool:
+        """Whether a full load, this reload's or another, began after the last schedule_reload."""
+        return self._pending.config_load != self._load_before_reload
+
+    async def _load_base_policy_data(
+        self, config_url: str | None, data_fetch_reason: str, *, is_reload: bool = False
+    ) -> None:
+        """Loads all data sources, unless a later request's configuration was loaded meanwhile.
+
+        A reload (``is_reload``) loads them only if no other load did since it was scheduled.
+        """
         logger.info("Performing data configuration, reason: {reason}", reason=data_fetch_reason)
         # every entry is fetched in full: the store may have lost its data
         self._conditional_fetches.clear()
 
-        # Fetch the base config with all data entries
-        sources_config = await self.get_policy_data_config(url=config_url)
+        # Fetch the base config with all data entries. Not under the lock: a server that goes away
+        # may never answer, and the load after the reconnect must not wait for that.
+        self._config_requests += 1
+        request = self._config_requests
+        try:
+            sources_config = await self.get_policy_data_config(url=config_url)
+        except Exception as error:
+            if request > self._loaded_config_request:
+                raise
+            logger.info(
+                "The data sources config of a later request was loaded, so this one's failure "
+                "does not matter: {error}",
+                error=describe_error(error),
+            )
+            return
+        async with self._base_data_lock:
+            if self._stopping:
+                return
+            if request < self._loaded_config_request or (
+                is_reload and self._loaded_since_reload_was_due()
+            ):
+                logger.info("All data sources were loaded by another request meanwhile")
+                return
+            self._loaded_config_request = request
+            await self._load_config_entries(sources_config, data_fetch_reason)
+
+    async def _load_config_entries(
+        self, sources_config: DataSourceConfig, data_fetch_reason: str
+    ) -> None:
+        """Fetches and polls the entries of a data sources configuration, not any older one's.
+
+        It waits for nothing before all of them are on their way: a load that is cancelled, as its
+        connection is lost, has either done all of that or nothing.
+        """
+        # Only now that the config is in hand, stop the old periodic tasks
+        old_polling_tasks, self._polling_update_tasks = self._polling_update_tasks, []
+        for task in old_polling_tasks:
+            task.cancel()
+
         # This load fetches every source anew, and again until its data is saved
-        config_load = self._pending.start_config_load()
+        config_load = self._pending.start_config_load(sources_config.entries)
         self._forget_lost(*self._lost)
         if not self._config_entries_saved:
             self._wait_for_config_entries(sources_config.entries)
-
-        # Only now that the config is in hand, stop the old periodic tasks
-        await self._stop_polling_update_tasks()
 
         init_entries, periodic_entries = [], []
         for entry in sources_config.entries:
@@ -531,6 +641,8 @@ class DataUpdater:
             )
             self._polling_update_tasks.append(asyncio.create_task(repeat_process_entry))
 
+        await asyncio.gather(*old_polling_tasks, return_exceptions=True)
+
     @property
     def data_sources_loaded(self) -> bool:
         """Whether every entry of the data sources configuration this updater loaded was saved.
@@ -541,7 +653,10 @@ class DataUpdater:
 
         Once True, it stays True, until forget_loaded_data: the reloads that
         follow (on a reconnect, say) do not count again. A reload before then
-        waits for the entries of the configuration it loaded instead.
+        waits for the entries of the configuration it loaded instead, but for
+        those that an older load saved, or saves yet. An older load does not
+        count for an entry whose path is, or was, under or above another one's:
+        the newer load may write over what it saved, or bring more.
         """
         return self._config_entries_saved
 
@@ -552,10 +667,24 @@ class DataUpdater:
         """
         self._config_entries_saved = False
         self._unsaved_config_entries = None
+        self._saved_config_entries = EntrySet()
+        self._shared_config_paths = set()
+        self._last_lost_load = self._pending.config_load
         self._conditional_fetches.clear()
 
     def _wait_for_config_entries(self, entries: Sequence[DataSourceEntry]) -> None:
-        self._unsaved_config_entries = [entry for entry in entries if self._subscribed_to(entry)]
+        configured = EntrySet(entry for entry in entries if self._subscribed_to(entry))
+        separate = with_data_of_their_own(configured)
+        self._shared_config_paths |= {e.dst_path for e in configured if e not in separate}
+        # What another entry of this configuration, or of an older one, writes too may be written
+        # over yet. So may one that a configuration in between lacked.
+        saved = EntrySet(
+            entry
+            for entry in self._saved_config_entries
+            if entry in configured and entry.dst_path not in self._shared_config_paths
+        )
+        self._saved_config_entries = saved
+        self._unsaved_config_entries = EntrySet(entry for entry in configured if entry not in saved)
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
 
@@ -565,11 +694,10 @@ class DataUpdater:
         An entry of another update is none of the configuration's: those have a type of
         their own, so that they differ also when they say the same.
         """
-        if self._unsaved_config_entries is None:
+        if self._unsaved_config_entries is None or entry not in self._unsaved_config_entries:
             return
-        self._unsaved_config_entries = [
-            unsaved for unsaved in self._unsaved_config_entries if unsaved != entry
-        ]
+        self._saved_config_entries.add(entry)
+        self._unsaved_config_entries.discard(entry)
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
 
@@ -594,8 +722,8 @@ class DataUpdater:
     async def on_connect(self, client: PubSubClient, channel: RpcChannel) -> None:
         """Invoked when the Pub/Sub client establishes a connection to the server.
 
-        By default, this re-fetches base policy data, after a random
-        wait when it is a reconnect (see wait_before_reconnect_reload).
+        By default, this re-fetches base policy data. On a reconnect it
+        may wait a random time first (see wait_before_reconnect_reload).
         Also publishes a statistic event if statistics are enabled.
         """
         logger.info("Connected to server")
@@ -648,6 +776,15 @@ class DataUpdater:
             if self._max_concurrent_data_updates > 0
             else nullcontext()
         )
+        # The fetches of entries that have a slot, and how many there may be for later entries to go
+        # ahead of a slow one: with one more for each, two slots and two workers are still free
+        self._fetches: set[asyncio.Task[ValidatedData | NotModified]] = set()
+        self._few_fetches = asyncio.Event()
+        self._few_fetches.set()
+        at_once = opal_common_config.FETCHING_WORKER_COUNT
+        if self._max_concurrent_data_updates > 0:
+            at_once = min(at_once, self._max_concurrent_data_updates)
+        self._most_fetches_to_pass_one = min(_MOST_FETCHES_TO_PASS_ONE, at_once // 2 - 1)
         # For the tasks that fetch the entries that were not saved again (see _retry_slot)
         self._retry_slots = asyncio.Semaphore(_RETRIES_AT_ONCE)
         # by host and port, while a retry there runs or waits
@@ -838,24 +975,36 @@ class DataUpdater:
              is over, an entry counts as not saved yet (see pending_entries).
           2. For each entry in turn, when it is a patch, wait while an older patch of the
              same data waits for its turn: patches are applied in the order they came.
-          3. Acquire a lock for the destination path, so we don't fetch and overwrite
-             concurrently.
-             - Note: This means that fetches that can technically happen concurrently wait on
-               one another. This can be improved with  a Fetcher-Writer Lock ( a la
-               Reader-Writer Lock ) pattern
+          3. Acquire the fetch lock of the destination path, so that entries of one path are
+             fetched and saved one after the other, in the order they came.
           4. Take one of the DATA_UPDATER_MAX_CONCURRENT_UPDATES slots, so at most that many
-             entries hold fetched data at once. The slot is taken after the lock, so entries
-             waiting for a busy path hold no slot.
+             entries hold fetched data at once. The slot is taken after the fetch lock, so
+             entries waiting for a busy path hold no slot.
           5. Fetch the data from the source (if applicable), unless newer data that was saved
-             replaces all the entry writes.
-          6. Write the data into the policy store.
-          7. Collect a report (success/failure, hash of the data, etc.). An entry that was
+             replaces all the entry writes. If later updates of the same document wait too,
+             the newest of them has its turn now, and replaces this entry and the others
+             (see _give_turn_to_newest). A fetch that is slow gives up the fetch lock,
+             unless many are under way, and goes on beside the later ones of its path. Of those
+             that were fetched at once the newest is saved first: the others wait for it, less
+             than a second for one that is still being fetched.
+          6. Acquire the lock for writes to the path, and look again at what may have changed
+             since the fetch began: newer data may have replaced the entry, or an older entry
+             may have been written with newer data. Then the entry is fetched again, without
+             that lock.
+          7. Write the data into the policy store. A patch of data that the store lacks waits,
+             without a lock or a slot, while an older entry that may bring it is under way.
+          8. Collect a report (success/failure, hash of the data, etc.). An entry that was
              not saved is fetched again later (see _retry), and reported once more when it
              is saved.
-          8. Send a consolidated report after processing all entries.
+          9. Send a consolidated report after processing all entries.
 
-        An update of the data sources configuration ends early once a newer configuration was
-        loaded, which brings the data of its own time.
+        Who holds the lock for writes waits for the policy store alone. Who holds a slot waits
+        for its source, for a newer entry that holds one too, and for that lock, and never for a
+        fetch lock: so no two entries wait for each other.
+
+        Once a newer data sources configuration was loaded, an update of an older one goes on with
+        entries that the newer one has too (see PendingEntries.start_config_load). The newer ones
+        come after them, and are fetched themselves.
 
         Args:
             update (DataUpdate): The data update instructions (entries, reason, etc.).
@@ -873,28 +1022,16 @@ class DataUpdater:
             for entry, turn in turns:
                 if isinstance(turn, PendingEntry):
                     await self._wait_for_older_patches(turn)
+                if self._is_left_out(turn, config_load):
+                    continue
 
-                transaction_context = self._policy_store.transaction_context(
+                async with self._policy_store.transaction_context(
                     update.id,
                     transaction_type=TransactionType.data,
-                )
-
-                # The per-destination lock keeps writes to one path from overlapping. The
-                # slot, which caps the peak in-flight working set, is taken after it, so
-                # entries queued on one busy path cannot use up the slots and hold back
-                # entries for other paths.
-                async with (
-                    transaction_context as store_transaction,
-                    self._dst_lock.lock(self._lock_path(entry)),
-                    self._update_slot,
-                ):
-                    if self._is_replaced(config_load):
-                        break
-                    if isinstance(turn, PendingEntry):
-                        reports.append(await self._fetch_and_save_data(turn, store_transaction))
-                        self._pending.end_turns(turn)
-                    else:
-                        reports.append(self._refuse(entry, turn, store_transaction))
+                ) as store_transaction:
+                    report = await self._take_turn(entry, turn, config_load, store_transaction)
+                if report is not None:
+                    reports.append(report)
         finally:
             self._pending.end_turns(*(turn for _, turn in turns if isinstance(turn, PendingEntry)))
         # newer data kept for this update's entries while they waited may now be for late ones alone
@@ -951,6 +1088,111 @@ class DataUpdater:
                 self._pending.queue(turn)
         return turns
 
+    async def _take_turn(
+        self,
+        entry: DataSourceEntry,
+        turn: PendingEntry | str,
+        config_load: int | None,
+        store_transaction: PolicyStoreTransactionContextManager,
+    ) -> DataEntryReport | None:
+        """Fetches and saves an entry, or refuses it, in its turn.
+
+        The slot, which caps the peak in-flight working set, is taken after the fetch lock, so
+        entries queued on one busy path cannot use up the slots and hold back entries for other
+        paths.
+
+        Returns:
+            The entry's report. None if a newer load of the data sources configuration ended it.
+        """
+        while True:
+            async with AsyncExitStack() as fetch_lock:
+                await fetch_lock.enter_async_context(self._fetch_lock.lock(self._lock_path(entry)))
+                async with self._update_slot:
+                    newest = None
+                    if isinstance(turn, PendingEntry):
+                        newest = await self._give_turn_to_newest(turn)
+                    if self._is_left_out(turn, config_load):
+                        return None
+                    if isinstance(turn, str):
+                        return self._refuse(entry, turn, store_transaction)
+                    if turn.early_report is not None:
+                        return turn.early_report
+                    with suppress(_OlderEntryFirstError):
+                        report = await self._fetch_and_save_data(
+                            turn, store_transaction, fetch_lock
+                        )
+                        self._pending.end_turns(turn)
+                        is_saved = report.fetched is True and report.saved is True
+                        if is_saved and newest is not None and newest in self._pending:
+                            # its source may have kept an answer from before what was just saved
+                            newest.asks_anew = True
+                        return report
+            await self._wait_for_older_entry(turn, store_transaction)
+
+    async def _give_turn_to_newest(self, item: PendingEntry) -> PendingEntry | None:
+        """Fetches and saves the newest entry of the same document that waits, before ``item``.
+
+        Once it is saved, ``item`` and all others that it replaces need no fetch. It has its
+        whole turn, with its own url and config, and its update reports what came of it. If it
+        is not saved, ``item`` goes on with its turn, and the newest is late or was given up.
+
+        It keeps the fetch lock that ``item`` holds, also when its fetch is slow: nobody else can
+        begin its turn meanwhile. An entry that would be fetched conditionally goes on itself:
+        its source may answer without the data.
+
+        Returns:
+            The newest, if there is one. It is pending still if it is to be tried again.
+        """
+        newest = self._pending.newest_to_fetch_for(item)
+        if newest is None or self._kept_fetch(item) is not None:
+            return None
+        logger.info(
+            "Data entry for {entry} of update {newest} is fetched in the turn of update {older}: "
+            "it is the newest of those that wait for this path",
+            entry=self._name(newest.entry),
+            newest=newest.update.id,
+            older=item.update.id,
+        )
+        try:
+            # its own: that of ``item`` must not count as failed if only this one fails
+            async with self._policy_store.transaction_context(
+                newest.update.id, transaction_type=TransactionType.data
+            ) as store_transaction:
+                newest.early_report = await self._fetch_and_save_data(
+                    newest, store_transaction, AsyncExitStack()
+                )
+        finally:
+            if newest.early_report is None:
+                # it has its own turn yet, and nobody waits for this fetch until then
+                self._pending.forget_fetch(newest)
+        self._pending.end_turns(newest)
+        return newest
+
+    async def _wait_for_older_entry(
+        self, item: PendingEntry, store_transaction: PolicyStoreTransactionContextManager
+    ) -> None:
+        """Waits until an older entry of the same data had its turn, or ``item`` was replaced.
+
+        Any of them may have brought what the store lacks. The wait holds no lock and no slot, as
+        they need both.
+        """
+        older = self._pending.queued_before(item)
+        self._pending.forget_fetch(item)
+        if item.entry.data is None:
+            # it is fetched anew, and may change other data then
+            item.write.forget_data()
+        store_transaction._forget_actions()  # noqa: SLF001  # a public name would go to the store
+        if older:
+            logger.info(
+                "Data entry for {entry} changes data that the policy store does not have yet: it "
+                "waits for data entry for {older}",
+                entry=self._name(item.entry),
+                older=self._name(older[0].entry),
+            )
+            await _wait_for_any(
+                item.turn_over.wait(), *(earlier.turn_over.wait() for earlier in older)
+            )
+
     async def _wait_for_older_patches(self, item: PendingEntry) -> None:
         """Waits while an older patch of the same data waits for its turn, if ``item`` is a patch.
 
@@ -963,6 +1205,15 @@ class DataUpdater:
             if older is None or not self._pending.is_queued(older):
                 return
             await older.turn_over.wait()
+
+    def _is_left_out(self, turn: PendingEntry | str, config_load: int | None) -> bool:
+        """Whether an entry needs no turn, as a newer data sources configuration was loaded.
+
+        One that is refused needs none then, as the newer load refuses its own.
+        """
+        if isinstance(turn, PendingEntry):
+            return turn.is_left_out
+        return self._is_replaced(config_load)
 
     def _is_replaced(self, config_load: int | None) -> bool:
         """Whether a newer data sources configuration was loaded after ``config_load``."""
@@ -1038,6 +1289,7 @@ class DataUpdater:
         self,
         item: PendingEntry,
         store_transaction: PolicyStoreTransactionContextManager,
+        fetch_lock: AsyncExitStack[bool | None],
     ) -> DataEntryReport:
         """Orchestrates fetching data from a source and saving it into the policy store.
 
@@ -1047,7 +1299,8 @@ class DataUpdater:
           2. Attempt to fetch data via the data fetcher (e.g., HTTP), with the validators of
              the last fetch for an entry whose config asks for conditional requests.
           3. If data is fetched successfully, store it in the policy store. If it was not
-             modified since the store saved it, leave the store as it is.
+             modified since the store saved it, leave the store as it is. If it may be older
+             than what the store has by now, fetch it again first.
           4. If either failed, and may succeed later, have the entry fetched again.
           5. Return a DataEntryReport indicating success/failure of each step.
 
@@ -1055,10 +1308,15 @@ class DataUpdater:
             item (PendingEntry): The entry whose turn it is.
             store_transaction (PolicyStoreTransactionContextManager): An active
                 transaction to the policy store.
+            fetch_lock (AsyncExitStack): Holds the fetch lock of the entry's path, which it
+                gives up when the fetch is slow.
 
         Returns:
             DataEntryReport: Whether data was fetched, saved, and the computed hash for the
                 data if it was fetched.
+
+        Raises:
+            _OlderEntryFirstError: It is to be tried again after an older entry (see _save_data).
         """
         entry = item.entry
         if item.gone.is_set():
@@ -1070,28 +1328,110 @@ class DataUpdater:
             return self._not_fetched(
                 entry, "an earlier update of the same data is not saved yet", store_transaction
             )
-        kept = self._kept_fetch(item)
-        try:
-            fetched = await self._fetch_for_save(item, kept)
-        except Exception as e:
-            # A refusal was logged by the fetch provider, as one WARNING.
-            # Otherwise logger.exception records the active traceback; don't bind
-            # the raw exception into the message - str(e) on a 3rd-party error
-            # (e.g. aiohttp) can carry a credentialed URL and would be serialized
-            # verbatim under LOG_SERIALIZE.
-            if not isinstance(e.__cause__, FetchTargetRefusedError):
-                logger.exception(
-                    "Failed to fetch data for entry url {url}", url=redact_url(entry.url)
-                )
-            self._conditional_fetches.forget(entry)
-            self._after_failed_fetch(item, e)
-            return self._not_fetched(entry, describe_error(e, entry.url), store_transaction)
-        if self._is_replaced(item.config_load):
+        while True:
+            kept = self._kept_fetch(item)
+            try:
+                fetched = await self._fetch_for_save(item, kept, fetch_lock)
+            except Exception as e:
+                # A refusal was logged by the fetch provider, as one WARNING.
+                # Otherwise logger.exception records the active traceback; don't bind
+                # the raw exception into the message - str(e) on a 3rd-party error
+                # (e.g. aiohttp) can carry a credentialed URL and would be serialized
+                # verbatim under LOG_SERIALIZE.
+                if not isinstance(e.__cause__, FetchTargetRefusedError):
+                    logger.exception(
+                        "Failed to fetch data for entry url {url}", url=redact_url(entry.url)
+                    )
+                if item.gone.is_set() and not item.is_left_out:
+                    # newer data that was saved meanwhile replaces it
+                    return DataEntryReport(entry=entry, fetched=False, saved=True)
+                self._conditional_fetches.forget(entry)
+                self._after_failed_fetch(item, e)
+                return self._not_fetched(entry, describe_error(e, entry.url), store_transaction)
+            await self._let_newer_go_first(item, fetch_lock)
+            async with self._dst_lock.lock(self._lock_path(entry)):
+                report = await self._save_fetched(item, kept, fetched, store_transaction)
+            if report is not None:
+                return report
+
+    async def _let_newer_go_first(
+        self, item: PendingEntry, fetch_lock: AsyncExitStack[bool | None] | None = None
+    ) -> None:
+        """Waits until newer entries that were fetched at the same time as ``item`` were saved.
+
+        One of them that is still being fetched, or that is late, is waited for only shortly: it
+        may hang. One whose data is here waits for the policy store alone, or for one that is
+        newer still, and those are few (see _fetch_for_save). ``fetch_lock``, if ``item`` still
+        holds it, is given up meanwhile.
+        """
+        here_since = asyncio.get_running_loop().time()
+        for newer in self._pending.newer_fetches(item):
+            if fetch_lock is not None:
+                await fetch_lock.aclose()
+            while self._pending.is_fetched_to_save(newer):
+                until = None
+                if not (newer.was_answered and self._pending.is_queued(newer)):
+                    since = max(here_since, newer.fetching_since)
+                    until = since + _WAIT_FOR_NEWER * _SLOW_FETCH_SECONDS
+                try:
+                    async with asyncio.timeout_at(until):
+                        await newer.fetch_changed.wait()
+                except TimeoutError:
+                    break
+
+    async def _save_fetched(
+        self,
+        item: PendingEntry,
+        kept: KeptFetch | None,
+        fetched: ValidatedData | NotModified,
+        store_transaction: PolicyStoreTransactionContextManager,
+    ) -> DataEntryReport | None:
+        """Saves what was fetched for an entry, if that is still right.
+
+        Others may have been saved since the fetch began. The caller holds the lock for writes to
+        the entry's path, so none is saved from here on.
+
+        Returns:
+            The entry's report. None when it must be fetched again: an older entry was saved
+            since the fetch began, or the store no longer has what was not modified.
+        """
+        entry = item.entry
+        if item.is_left_out:
             return DataEntryReport(entry=entry, fetched=True, saved=False)
+        if item.gone.is_set():
+            return DataEntryReport(entry=entry, fetched=True, saved=True)
         if isinstance(fetched, NotModified):
-            # only the answer to the validators of what was kept (see _fetch_for_save)
-            return self._keep_unchanged(item, cast("KeptFetch", kept), fetched, store_transaction)
-        return await self._save_validated(item, fetched, store_transaction)
+            # only the answer to the validators of what was kept (see _fetch)
+            kept = cast("KeptFetch", kept)
+            if await self._still_stored(item, kept):
+                return self._keep_unchanged(item, kept, fetched, store_transaction)
+            logger.info(
+                "Data for {entry} was not modified, but the policy store may not have it any "
+                "more: fetching it again",
+                entry=self._name(entry),
+            )
+            if self._conditional_fetches.is_current(entry, kept):
+                self._conditional_fetches.forget(entry)
+            return None
+        data_hash, size = self._hash_and_size(fetched.data)
+        if item.is_outdated(data_hash):
+            self._ask_anew(item)
+            return None
+        self._warn_if_large(entry, size)
+        return await self._save_validated(item, fetched, data_hash, store_transaction)
+
+    def _ask_anew(self, item: PendingEntry) -> None:
+        """Has each further fetch of an entry ask for a new answer: its last one is outdated.
+
+        A source that keeps its answers would repeat that one, and it would be written over the
+        newer data this time.
+        """
+        item.asks_anew = True
+        logger.info(
+            "Data for {entry} may be older than what was saved while it was fetched: fetching it "
+            "again",
+            entry=self._name(item.entry),
+        )
 
     def _kept_fetch(self, item: PendingEntry) -> KeptFetch | None:
         """What was kept of the last fetch of an entry, for a conditional fetch of it.
@@ -1108,29 +1448,61 @@ class DataUpdater:
         return kept
 
     async def _fetch_for_save(
-        self, item: PendingEntry, kept: KeptFetch | None
+        self, item: PendingEntry, kept: KeptFetch | None, fetch_lock: AsyncExitStack[bool | None]
     ) -> ValidatedData | NotModified:
         """Fetches an entry's data to save it, conditionally with the validators of ``kept``.
 
+        A fetch that is slow gives up ``fetch_lock``, once few are under way, and goes on. Few
+        others of the same data may wait to be saved then: each waits for the newer ones, so in
+        a steady stream of updates none would ever be saved.
+
         Returns:
             The data, with the validators that came with it. NotModified only for a fetch with
-            ``kept``, while the store still has what was saved with it: otherwise the entry is
-            fetched again, in full.
+            ``kept``.
         """
         entry = item.entry
+        if entry.data is not None:
+            return await self._fetch(entry, self._data_fetcher, None)
+        self._pending.begin_fetch(item)
         validators = None if kept is None else kept.validators
-        fetched = await self._fetch(entry, self._data_fetcher, validators)
-        if kept is None or not isinstance(fetched, NotModified):
-            return fetched
-        if await self._still_stored(item, kept):
-            return fetched
-        logger.info(
-            "Data for {entry} was not modified, but the policy store may not have it any "
-            "more: fetching it in full",
-            entry=self._name(entry),
+        # a task of its own: only the task that took the lock can give it up
+        fetch = asyncio.create_task(
+            self._fetch(entry, self._data_fetcher, validators, asks_anew=item.asks_anew)
         )
-        self._conditional_fetches.forget(entry)
-        return await self._fetch(entry, self._data_fetcher, None)
+        self._note_fetch(fetch)
+        try:
+            await asyncio.wait({fetch}, timeout=_SLOW_FETCH_SECONDS)
+            while not fetch.done():
+                others = self._pending.other_fetches(item)
+                if not self._few_fetches.is_set():
+                    may_be_few = [self._few_fetches.wait()]
+                elif len(others) >= _MOST_FETCHES_TO_PASS_ONE:
+                    may_be_few = [other.fetch_changed.wait() for other in others]
+                else:
+                    await fetch_lock.aclose()
+                    break
+                await _wait_for_any(asyncio.wait({fetch}), *may_be_few)
+            fetched = await fetch
+        except asyncio.CancelledError:
+            fetch.cancel()
+            # it may have failed just now, and asyncio logs an error that nobody takes
+            await asyncio.gather(fetch, return_exceptions=True)
+            raise
+        self._pending.end_fetch(item)
+        return fetched
+
+    def _note_fetch(self, fetch: asyncio.Task[ValidatedData | NotModified]) -> None:
+        """Counts a fetch until it ends, to tell whether few are under way."""
+
+        def end(ended: asyncio.Task[ValidatedData | NotModified]) -> None:
+            self._fetches.discard(ended)
+            if len(self._fetches) <= self._most_fetches_to_pass_one:
+                self._few_fetches.set()
+
+        self._fetches.add(fetch)
+        fetch.add_done_callback(end)
+        if len(self._fetches) > self._most_fetches_to_pass_one:
+            self._few_fetches.clear()
 
     async def _still_stored(self, item: PendingEntry, kept: KeptFetch) -> bool:
         """Whether the store still has the data that was saved with ``kept``.
@@ -1181,6 +1553,8 @@ class DataUpdater:
         entry = item.entry
         # a 304 has the validators of the data that was saved, maybe new ones
         self._conditional_fetches.keep(entry, replace(kept, validators=not_modified.validators))
+        # it is as good as a write of that data
+        self._pending.outdate_fetches(item, kept.data_hash)
         self._after_save(item)
         store_transaction._update_remote_status(  # noqa: SLF001  # a public name would go to the store
             url=redact_url(entry.url), status=True, error=""
@@ -1197,6 +1571,7 @@ class DataUpdater:
         self,
         item: PendingEntry,
         fetched: ValidatedData,
+        data_hash: str,
         store_transaction: PolicyStoreTransactionContextManager,
     ) -> DataEntryReport:
         """Saves fetched data, and keeps the validators that came with it for the next fetch.
@@ -1220,7 +1595,7 @@ class DataUpdater:
                 keeps = False
                 self._log_unknown_instance_id(error)
         fetched_at = time.monotonic()
-        report = await self._save_data(item, fetched.data, store_transaction)
+        report = await self._save_data(item, fetched.data, data_hash, store_transaction)
         if keeps and report.saved is True and self._conditional_fetches.generation == generation:
             kept = KeptFetch(
                 validators=fetched.validators,
@@ -1270,16 +1645,31 @@ class DataUpdater:
         self,
         item: PendingEntry,
         result: JsonableValue,
+        data_hash: str,
         store_transaction: PolicyStoreTransactionContextManager,
     ) -> DataEntryReport:
-        """Saves the data fetched for an entry, or has it tried again when that failed."""
+        """Saves the data fetched for an entry, or has it tried again when that failed.
+
+        Raises:
+            _OlderEntryFirstError: It is a patch of data that the store lacks, and an older entry
+                under way may bring it. The store has nothing of the patch.
+        """
         entry = item.entry
-        data_hash, size = self._hash_and_size(result)
-        self._warn_if_large(entry, size)
         saved, error = True, ""
+        may_come_first = False
+        if item.write.is_patch:
+            item.write.know(result)
+            may_come_first = bool(self._pending.queued_before(item))
+        if may_come_first and self._may_be_saved_in_part(item, result):
+            raise _OlderEntryFirstError
         try:
-            await self._save_with_newer(item, result, store_transaction)
+            # the store need not try again for data that waits for this path's lock
+            await self._save_with_newer(
+                item, result, data_hash, store_transaction, data_may_come=not may_come_first
+            )
         except Exception as e:
+            if may_come_first and is_patch_before_its_data(e):
+                raise _OlderEntryFirstError from e
             # No raw exception in the message: str(e) can carry a credentialed URL.
             logger.exception("Failed to save data update to policy-store")
             saved = False
@@ -1296,9 +1686,19 @@ class DataUpdater:
         self,
         item: PendingEntry,
         data: JsonableValue,
+        data_hash: str,
         store_transaction: PolicyStoreTransactionContextManager,
+        *,
+        data_may_come: bool,
     ) -> bool:
         """Saves the data of an entry, with the newer data that it would undo put into it.
+
+        Args:
+            item (PendingEntry): The entry.
+            data (JsonableValue): Its data.
+            data_hash (str): The hash of ``data``.
+            store_transaction (PolicyStoreTransactionContextManager): The store's transaction.
+            data_may_come (bool): Whether what a patch lacks may arrive a moment later.
 
         Returns:
             bool: Whether it was written. It is not when newer data replaced all of it.
@@ -1310,30 +1710,67 @@ class DataUpdater:
             data = await asyncio.to_thread(item.write.merged, data, newer)
             if data is None:
                 return False
+        self._pending.outdate_fetches(item, "" if newer else data_hash)
         await self._store_fetched_data(
             item.entry,
             data,
             store_transaction,
-            data_may_come=not item.was_late_before_policy,
+            data_may_come=data_may_come,
         )
         return True
 
     def _after_save(self, item: PendingEntry) -> None:
         """Ends the retries of an entry that was saved, and of the older ones it replaces."""
-        for replaced in self._pending.saved(item):
-            logger.info(
+        replaced = self._pending.saved(item)
+        for older in replaced:
+            # a burst leaves thousands, and as many lines would hold up the event loop
+            logger.log(
+                "INFO" if len(replaced) == 1 else "DEBUG",
                 "Data entry for {entry} was not saved, and newer data replaces it",
-                entry=self._name(replaced.entry),
+                entry=self._name(older.entry),
             )
-            self._config_entry_saved(replaced.entry)
-        self._config_entry_saved(item.entry)
+            # what the newest configuration lacks may still end its write, but stands for nothing
+            if not item.is_left_out:
+                self._count_saved(older)
+            # one that failed in an early turn has not reported that yet, and counts as saved now
+            older.early_report = None
+        if len(replaced) > 1:
+            logger.info(
+                "{count} data entries were not saved, and the newer data for {entry} replaces them",
+                count=len(replaced),
+                entry=self._name(item.entry),
+            )
+        self._count_saved(item)
         self._make_room()
+
+    def _count_saved(self, item: PendingEntry) -> None:
+        """Notes for /ready that an entry was saved, or newer data than its own.
+
+        An entry of a load that a newer one replaced counts too. With a connection that is lost
+        faster than a load takes, no other would. It does not count when
+
+        - the load began before the store lost its data: newer data that the store lost with it
+          may have been left out of it.
+        - another entry of the configuration writes the same data, or a part of it: the newer load
+          may write that one over it, and bring its data only later, or not at all. Or one of a
+          configuration since the store lost its data did: what that one brought may come from
+          this entry's source now, which the older load asked too early for that.
+        """
+        load = item.config_load
+        if load is not None:
+            is_older = load < self._pending.config_load
+            if load <= self._last_lost_load or (
+                is_older and item.entry.dst_path in self._shared_config_paths
+            ):
+                return
+        self._config_entry_saved(item.entry)
 
     def _after_failed_fetch(self, item: PendingEntry, error: Exception) -> None:
         """Has an entry fetched again, unless the fetch would be refused again.
 
         An entry that /ready waits for is fetched again whatever its source answered.
         """
+        self._pending.forget_fetch(item)
         item.failed_at_store = False
         refused_here = isinstance(error.__cause__, FetchTargetRefusedError)
         if retry_may_help(error) or (self._holds_back_ready(item.entry) and not refused_here):
@@ -1347,6 +1784,7 @@ class DataUpdater:
         It may take later what it refused while an older entry is late, or before its first
         policy: a patch may change data that is not there yet.
         """
+        self._pending.forget_fetch(item)
         item.failed_at_store = True
         item.refused = not store_may_recover(error)
         item.older_gone.clear()
@@ -1366,23 +1804,27 @@ class DataUpdater:
             item.write.hold(data)
         elif not item.is_fetched:
             # a document is fetched anew, as its source has it then
-            item.write.text = None
+            item.write.forget_data()
         self._keep_late(item)
 
     def _policy_may_bring_data_for(
         self, item: PendingEntry, data: JsonableValue, error: Exception
     ) -> bool:
-        """Whether the store lacks what a patch changes, and its first policy is still to come.
-
-        Not for a patch that is split by root key if to write it twice could change the data
-        twice: the store may have taken a part of it.
-        """
+        """Whether the store lacks what a patch changes, and its first policy is still to come."""
         return (
             item.write.is_patch
             and is_patch_before_its_data(error)
-            and (item.write.is_repeatable or not isinstance(data, dict))
+            and not self._may_be_saved_in_part(item, data)
             and self._policy_store.awaits_policy()
         )
+
+    @staticmethod
+    def _may_be_saved_in_part(item: PendingEntry, data: JsonableValue) -> bool:
+        """Whether the store may have a part of a patch that it refused, and must not get it twice.
+
+        That is one that is split by root key, if to write it twice could change the data twice.
+        """
+        return isinstance(data, dict) and not item.write.is_repeatable
 
     def _keep_late(self, item: PendingEntry) -> None:
         """Has an entry that was not saved tried again, unless its task does that already.
@@ -1555,7 +1997,9 @@ class DataUpdater:
 
     async def _wait_until_due(self, item: PendingEntry) -> None:
         """Waits until a late entry is to be tried again."""
-        if item.is_fetched and self._pending.patch_before(item) is not None:
+        if item.is_due:
+            item.is_due = False
+        elif item.is_fetched and self._pending.patch_before(item) is not None:
             while (older := self._pending.patch_before(item)) is not None:
                 await older.passed.wait()
         elif item.awaits_policy:
@@ -1574,28 +2018,22 @@ class DataUpdater:
         bring it as well.
         """
         longest = retry_wait(item.retries) if self._holds_back_ready(item.entry) else None
-        waits = [
-            asyncio.create_task(self._policy_store.wait_for_policy()),
-            asyncio.create_task(item.older_gone.wait()),
-        ]
-        try:
-            await asyncio.wait(waits, timeout=longest, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for wait in waits:
-                wait.cancel()
-            await asyncio.wait(waits)
+        await _wait_for_any(
+            self._policy_store.wait_for_policy(), item.older_gone.wait(), longest=longest
+        )
 
     async def _fetch_again(self, item: PendingEntry) -> JsonableValue | None:
         """Fetches the data of a late entry, with one request, unless it is here."""
-        item.fetched_order = item.write.order
         if item.is_fetched:
             return item.data
+        self._pending.begin_fetch(item)
         try:
-            data = await self._fetch_data(item.entry, self._retry_fetcher)
+            data = await self._fetch_data(item.entry, self._retry_fetcher, asks_anew=item.asks_anew)
         except Exception as error:  # noqa: BLE001  # any failure is looked into
             self._log_failed_retry(item, error)
             self._after_failed_fetch(item, error)
             return None
+        self._pending.end_fetch(item)
         if not item.failed_at_store:
             self._is_back(_source(item.entry))
         return data
@@ -1609,15 +2047,22 @@ class DataUpdater:
         Returns:
             DataEntryReport, optional: The report of the entry, if it was saved.
         """
-        if item.write.is_patch and not item.is_fetched:
+        is_just_fetched = not item.is_fetched
+        if item.write.is_patch and is_just_fetched:
             item.write.hold(data)
             if self._pending.patch_before(item) is not None:
                 self._make_room()
                 return None
+        if is_just_fetched:
+            await self._let_newer_go_first(item)
         data_hash, size = self._hash_and_size(data)
-        async with self._dst_lock.lock(self._lock_path(item.entry)), self._update_slot:
-            if item.write.order != item.fetched_order:
-                # newer data came meanwhile that is not kept, and the source may have it now
+        path = self._lock_path(item.entry)
+        # in the order in which every entry takes them (see _update_policy_data)
+        async with self._fetch_lock.lock(path), self._update_slot, self._dst_lock.lock(path):
+            if is_just_fetched and item.is_outdated(data_hash):
+                self._ask_anew(item)
+                item.write.forget_data()
+                item.is_due = True
                 return None
             self._warn_if_large(item.entry, size)
             store_transaction = self._policy_store.transaction_context(
@@ -1625,7 +2070,13 @@ class DataUpdater:
             )
             item.is_being_saved = True
             try:
-                is_written = await self._save_with_newer(item, data, store_transaction)
+                is_written = await self._save_with_newer(
+                    item,
+                    data,
+                    data_hash,
+                    store_transaction,
+                    data_may_come=not item.was_late_before_policy,
+                )
             except Exception as error:  # noqa: BLE001  # any failure is looked into
                 item.is_being_saved = False
                 self._log_failed_retry(item, error)
@@ -1677,12 +2128,15 @@ class DataUpdater:
             )
         return None
 
-    async def _fetch_data(self, entry: DataSourceEntry, fetcher: DataFetcher) -> JsonableValue:
+    async def _fetch_data(
+        self, entry: DataSourceEntry, fetcher: DataFetcher, *, asks_anew: bool = False
+    ) -> JsonableValue:
         """Fetches data from a data source, in full.
 
         Args:
             entry (DataSourceEntry): The configuration specifying how and where to fetch data.
             fetcher (DataFetcher): What to fetch it with.
+            asks_anew (bool): Whether to ask the source for a new answer (see _ask_anew).
 
         Raises:
             Exception: for a fetch error, an HTTP error or an empty response. Its message
@@ -1691,12 +2145,17 @@ class DataUpdater:
         Returns:
             JsonableValue: The fetched data, as a JSON-serializable object.
         """
-        fetched = await self._fetch(entry, fetcher, None)
+        fetched = await self._fetch(entry, fetcher, None, asks_anew=asks_anew)
         # a fetch without validators brings data (see _fetch)
         return cast("ValidatedData", fetched).data
 
     async def _fetch(
-        self, entry: DataSourceEntry, fetcher: DataFetcher, validators: CacheValidators | None
+        self,
+        entry: DataSourceEntry,
+        fetcher: DataFetcher,
+        validators: CacheValidators | None,
+        *,
+        asks_anew: bool = False,
     ) -> ValidatedData | NotModified:
         """Fetches data from a data source, conditionally with ``validators``.
 
@@ -1705,6 +2164,7 @@ class DataUpdater:
             fetcher (DataFetcher): What to fetch it with. One whose handle_url takes no
                 validators is not asked for a conditional fetch (see _takes_validators).
             validators (CacheValidators, optional): Those of the data last fetched for the entry.
+            asks_anew (bool): Whether to ask the source for a new answer (see _ask_anew).
 
         Raises:
             Exception: for a fetch error, an HTTP error, an empty response, or a "not modified"
@@ -1714,7 +2174,8 @@ class DataUpdater:
             The fetched data, with the validators that came with it: none but from a fetch whose
             config asks for conditional requests. NotModified only for a fetch with validators.
         """
-        config = entry.config
+        # the entry stays as it is: what is kept of its last fetch is found by its config
+        config = _asking_anew(entry.config) if asks_anew else entry.config
         conditional = validators is not None or bool((config or {}).get("conditional_requests"))
         if conditional and not self._takes_validators(fetcher):
             validators = None
@@ -1918,11 +2379,17 @@ class DataUpdater:
         )
         if save_method == "PUT":
             await tx.set_policy_data(data, path=path)
-        elif data_may_come:
+        elif data_may_come or not self._store_can_try_once():
             await tx.patch_policy_data(data, path=path)
         else:
-            # only a store that has the data updater wait for its policy takes the argument
             await tx.patch_policy_data(data, path=path, data_may_come=False)
+
+    def _store_can_try_once(self) -> bool:
+        """Whether the store's patch_policy_data takes ``data_may_come`` (see awaits_policy)."""
+        # not in the interface of every store
+        patch = cast("Any", self._policy_store).patch_policy_data
+        signature = inspect.signature(patch, annotation_format=Format.FORWARDREF)
+        return "data_may_come" in signature.parameters
 
     @property
     def callbacks_reporter(self) -> CallbacksReporter:

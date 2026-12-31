@@ -29,6 +29,9 @@ class _NoAuth:
 
     enabled = False
 
+    def is_before_cutoff(self, _claims: object) -> bool:
+        return False
+
 
 class _KeysButNoToken:
     """A signer with keys, for a client that sends no token."""

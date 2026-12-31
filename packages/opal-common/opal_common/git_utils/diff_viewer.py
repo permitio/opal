@@ -3,14 +3,13 @@ from pathlib import Path
 from types import TracebackType  # noqa: TC003  # inspect.signature evaluates annotations
 from typing import Self, cast
 
-from git.diff import Diff, DiffIndex
+from git.diff import Diff, DiffIndex, Lit_change_type
 from git.objects import (  # noqa: TC002  # inspect.signature evaluates annotations
     Blob,
     IndexObject,
 )
 from git.objects.commit import Commit  # noqa: TC002  # inspect.signature evaluates annotations
 from opal_common.git_utils.commit_viewer import VersionedFile
-from opal_common.paths import PathUtils
 
 DiffFilter = Callable[[Diff], bool]
 PathFilter = Callable[[Path], bool]
@@ -24,6 +23,53 @@ def _blob_of(side: IndexObject | None) -> Blob:
     one.
     """
     return cast("Blob", side)
+
+
+def _changes_between(old: Commit, new: Commit) -> DiffIndex[Diff]:
+    """The changes between two commits, renames found, as ``old.diff(new)`` gives them.
+
+    GitPython decodes git's whole output as UTF-8, on a thread whose error nobody sees, and
+    splits it at newlines: one file name that is not UTF-8 leaves that diff empty, and a name
+    with a newline is cut. Here the names stay bytes, each up to the NUL that git ends it with.
+    """
+    output = cast(
+        "bytes",
+        old.repo.git.diff_tree(
+            "-r", "-M", "--raw", "-z", "--no-abbrev", old.hexsha, new.hexsha, stdout_as_string=False
+        ),
+    )
+    changes: DiffIndex[Diff] = DiffIndex()
+    fields = iter(output.split(b"\0"))
+    # The output ends with a NUL, so the last field is empty.
+    while header := next(fields):
+        old_mode, new_mode, old_blob, new_blob, change = header.decode().removeprefix(":").split()
+        kind, score = change[0], change[1:]
+        old_path = next(fields)
+        added, deleted, renamed = kind == "A", kind == "D", kind == "R"
+        new_path = next(fields) if renamed else old_path
+        diff = Diff(
+            repo=old.repo,
+            a_rawpath=old_path,
+            b_rawpath=new_path,
+            a_blob_id=None if added else old_blob,
+            b_blob_id=None if deleted else new_blob,
+            a_mode=old_mode,
+            b_mode=new_mode,
+            new_file=added,
+            deleted_file=deleted,
+            copied_file=False,
+            raw_rename_from=old_path if renamed else None,
+            raw_rename_to=new_path if renamed else None,
+            diff="",
+            change_type=cast("Lit_change_type", kind),
+            score=int(score) if score else None,
+        )
+        for blob, path in ((diff.a_blob, old_path), (diff.b_blob, new_path)):
+            if blob is not None:
+                # As a commit's tree gives it. Diff put U+FFFD for each byte that is not UTF-8.
+                blob.path = path.decode(errors="surrogateescape")
+        changes.append(diff)
+    return changes
 
 
 def apply_filter(
@@ -44,33 +90,6 @@ def apply_filter(
                 yield diff
 
 
-def diffed_file_has_extension(diff: Diff, extensions: list[str] | None = None) -> bool:
-    """Filter on git diffs, filters only diffs on files that has a certain extension/type.
-
-    if the file is renamed/added/removed, its enough that only one of
-    its versions has the required extension.
-    """
-    if extensions is None:
-        return True  # no filter
-
-    for path in [diff.a_path, diff.b_path]:
-        if path is not None and Path(path).suffix in extensions:
-            return True
-    return False
-
-
-def diffed_file_is_under_directories(diff: Diff, directories: set[Path]) -> bool:
-    """Filter on git diffs, filters only diffs on files that are located in certain directories.
-
-    if a file is renamed/added/removed, its enough that only one of its
-    versions was located in one of the required directories.
-    """
-    for path in [diff.a_path, diff.b_path]:
-        if path is not None and PathUtils.is_child_of_directories(Path(path), directories):
-            return True
-    return False
-
-
 class DiffViewer:
     """This class allows us to view the changes made between two commits.
 
@@ -89,7 +108,7 @@ class DiffViewer:
             raise ValueError(msg)
         self._old = old
         self._new = new
-        self._diffs: DiffIndex[Diff] = old.diff(new)
+        self._diffs: DiffIndex[Diff] = _changes_between(old, new)
 
     def __enter__(self) -> Self:
         return self
@@ -233,9 +252,14 @@ class DiffViewer:
         self,
         filter: DiffFilter | None = None,  # noqa: A002  # a public parameter name
     ) -> Generator[VersionedFile]:
-        """A shortcut generator yield both `added_files()` and `modified_files()`."""
+        """A generator yielding both `added_files()` and `modified_files()`, each file once.
+
+        A file that was renamed and changed is in both.
+        """
         yield from self.added_files(filter)
-        yield from self.modified_files(filter)
+        for diff in self.modified(filter):
+            if not diff.renamed_file:
+                yield VersionedFile(_blob_of(diff.b_blob), self._new)
 
     def affected_paths(
         self,

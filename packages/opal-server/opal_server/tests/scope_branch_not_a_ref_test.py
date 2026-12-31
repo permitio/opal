@@ -55,6 +55,7 @@ from opal_server.scopes.api import init_scope_router, verify_branch_or_throw
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+from opal_server.tests.scope_fakes import PutNewOnPut
 
 _AUTHOR = git.Actor("test", "test@example.com")
 # Its refs/remotes/origin/ ref is 1,024 bytes, which libgit2 refuses to look
@@ -105,7 +106,7 @@ _BRANCHES_PUT_TAKES = [
 ]
 
 
-class _Scopes:
+class _Scopes(PutNewOnPut):
     def __init__(self, scopes: Iterable[Scope]) -> None:
         self.scopes = {s.scope_id: s for s in scopes}
 
@@ -262,6 +263,46 @@ async def test_scopes_on_a_branch_that_cannot_be_a_ref_report_it_missing(
     assert [r["message"] for r in logs.emitted if r["level"].name == "ERROR"] == [
         f"Did not find target branch on remote: {branch} ({url})"
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_a_pass", [True, False], ids=["pass", "refresh"])
+async def test_a_stored_scope_on_head_follows_the_default_branch_in_the_clone_it_has(
+    tmp_path: Path, *, in_a_pass: bool
+) -> None:
+    """PUT refuses the name now; a scope stored with it is served the remote's default branch.
+
+    No scope is on that branch by its name, so only the fetch for this one can bring it.
+
+    Mutation: without the ref's resolve() in _get_valid_repo the clone is taken for damaged, and
+    made again by each sync. Asked for by the name HEAD in _requested_branches, the fetch brings
+    nothing, and the scope stays at the old commit.
+    """
+    origin = _origin(tmp_path / "origin")
+    scope = _scope("s-head", _working_tree(origin), "HEAD")
+    base_dir = tmp_path / "opal"
+    pubsub = _PubSub()
+    svc = _service(base_dir, _Scopes([scope]), pubsub)
+    await svc.sync_scopes()
+    kept = GitPolicyFetcher.repo_clone_path(base_dir, scope.policy) / "kept"
+    kept.touch()
+    _commit(origin, "policy/b.rego", "package b\n")
+    pubsub.published.clear()
+
+    with capture_records() as logs:
+        if in_a_pass:
+            await svc.sync_scopes()
+        else:
+            await svc.sync_scope(scope_id="s-head", force_fetch=True)
+
+    assert kept.exists()
+    assert _remote_tracking_head(base_dir, scope) == origin.head.commit.hexsha
+    assert GitPolicyFetcher(base_dir, "s-head", scope.policy).make_bundle().hash == (
+        origin.head.commit.hexsha
+    )
+    assert "s-head" in pubsub.notified_scopes()
+    asked = [r["message"] for r in logs.emitted if "Sync pass fetching" in r["message"]]
+    assert ["every branch (a scope is on HEAD)" in line for line in asked] == [True] * in_a_pass
 
 
 def _client(store: _Scopes, pubsub: _PubSub, base_dir: Path) -> TestClient:
@@ -475,7 +516,7 @@ async def test_a_hinted_hash_that_cannot_be_parsed_counts_as_unknown(
     fetched, as for an unknown one, not failed.
 
     Mutation: catching KeyError alone around revparse_single in
-    _should_fetch lets InvalidSpecError out of the sync, and fails here.
+    _branch_has_commit lets InvalidSpecError out of the sync, and fails here.
     """
     origin = _origin(tmp_path / "origin")
     url = _working_tree(origin)

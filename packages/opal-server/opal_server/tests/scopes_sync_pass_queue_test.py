@@ -1,13 +1,11 @@
-"""The leader runs one scope sync pass at a time, with at most one more queued.
+"""The leader runs one scope sync pass of a kind at a time, with at most one more queued.
 
-At most one runs and one is queued, and a request made while a pass is
-queued joins it.
+The kinds are a poll and a pass of every scope, which don't wait for each other. Of each at most
+one runs and one is queued, and a request made while one is queued joins it.
 
-Every request is served by a pass that started after it was made. The queued
-pass merges its requests' flags: it polls only when every request asked for
-poll-only, and honours the source backoff only when every request does, so a
-refresh-all that joins a periodic request still gets a full pass without
-backoff.
+Every request is served by a pass that started after it was made. The queued pass honours the
+source backoff only when every request it serves does, so a refresh of every scope that joins the
+pass after a backbone gap still gets one without the backoff.
 """
 
 import asyncio
@@ -89,6 +87,10 @@ def _full() -> dict[str, bool]:
     return {"only_poll_updates": False, "honor_backoff": False}
 
 
+def _poll() -> dict[str, bool]:
+    return {"only_poll_updates": True, "honor_backoff": True}
+
+
 @pytest.mark.asyncio
 async def test_requests_during_a_pass_share_one_follow_up_pass(records: list[Record]) -> None:
     async with _queue() as (q, passes):
@@ -112,6 +114,7 @@ async def test_requests_during_a_pass_share_one_follow_up_pass(records: list[Rec
         ends = [r for r in records if r["level"].name == "INFO" and _END_LINE in r["message"]]
         assert [r["extra"]["requests"] for r in ends] == [1, 3]
         assert all("ended after" in r["message"] for r in ends)
+        assert all(r["message"].endswith("(every scope)") for r in ends)
 
 
 @pytest.mark.asyncio
@@ -153,36 +156,71 @@ async def test_each_request_is_served_by_a_pass_started_after_it() -> None:
 
 
 @pytest.mark.asyncio
-async def test_flags_merge_full_and_no_backoff_win() -> None:
+async def test_requests_join_their_own_kind_and_no_backoff_wins() -> None:
+    """A poll that joined a queued pass of every scope would wait for it, and for its notices."""
     async with _queue() as (q, passes):
-        running = asyncio.create_task(q.request(only_poll_updates=True, honor_backoff=True))
-        await passes.started(1)
-        periodic = asyncio.create_task(q.request(only_poll_updates=True, honor_backoff=True))
-        refresh_all = asyncio.create_task(q.request(only_poll_updates=False, honor_backoff=False))
-        await _settle()
-        passes.release(0)
+
+        def ask(*, poll: bool, backoff: bool) -> asyncio.Task[None]:
+            return asyncio.create_task(q.request(only_poll_updates=poll, honor_backoff=backoff))
+
+        requests = [ask(poll=True, backoff=True), ask(poll=False, backoff=True)]
         await passes.started(2)
-        assert passes.calls[1] == (False, False)
+        assert passes.calls == [(True, True), (False, True)]
 
-        lone_periodic = asyncio.create_task(q.request(only_poll_updates=True, honor_backoff=True))
-        await _settle()
-        passes.release(1)
-        await passes.started(3)
-        assert passes.calls[2] == (True, True)
-
-        poll_but_no_backoff = [
-            asyncio.create_task(q.request(only_poll_updates=True, honor_backoff=True)),
-            asyncio.create_task(q.request(only_poll_updates=True, honor_backoff=False)),
+        requests += [
+            ask(poll=True, backoff=True),
+            ask(poll=False, backoff=True),
+            ask(poll=False, backoff=False),
         ]
         await _settle()
-        passes.release(2)
+        assert len(passes.calls) == 2
+        passes.release(0)
+        await passes.started(3)
+        assert passes.calls[2] == (True, True), "a poll took over what the refresh asked for"
+        passes.release(1)
         await passes.started(4)
-        assert passes.calls[3] == (True, False)
+        assert passes.calls[3] == (False, False)
+
+        requests += [ask(poll=True, backoff=True), ask(poll=True, backoff=False)]
+        await _settle()
+        passes.release(2)
+        await passes.started(5)
+        assert passes.calls[4] == (True, False)
         passes.release(3)
-        await asyncio.wait_for(
-            asyncio.gather(running, periodic, refresh_all, lone_periodic, *poll_but_no_backoff),
-            timeout=30,
-        )
+        passes.release(4)
+        await asyncio.wait_for(asyncio.gather(*requests), timeout=30)
+        assert len(passes.calls) == 5
+
+
+@pytest.mark.asyncio
+async def test_a_poll_runs_beside_a_pass_of_every_scope_and_stop_ends_both(
+    records: list[Record],
+) -> None:
+    """With one line for both, no poll starts before the pass of every scope is done."""
+    async with _queue() as (q, passes):
+        full = asyncio.create_task(q.request(**_full()))
+        await passes.started(1)
+        poll = asyncio.create_task(q.request(**_poll()))
+        await passes.started(2)
+        waiting = [
+            asyncio.create_task(q.request(**kind)) for kind in (_poll(), _poll(), _full(), _full())
+        ]
+        await _settle()
+        assert passes.calls == [(False, False), (True, True)], "two of a kind ran at once"
+
+        passes.release(1)
+        await asyncio.wait_for(poll, timeout=30)
+        await passes.started(3)
+        assert passes.calls[2] == (True, True)
+        assert not full.done()
+        [end] = [r["message"] for r in records if _END_LINE in r["message"]]
+        assert end.endswith("(polled scopes)")
+
+        await asyncio.wait_for(q.stop(), timeout=30)
+        _, pending = await asyncio.wait([full, *waiting], timeout=30)
+        assert not pending, "a waiter was left waiting after stop()"
+        assert all(request.cancelled() for request in (full, *waiting))
+        assert len(passes.calls) == 3
 
 
 @pytest.mark.asyncio

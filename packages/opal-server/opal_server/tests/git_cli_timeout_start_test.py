@@ -358,6 +358,8 @@ async def test_a_scope_fetch_whose_git_ran_within_its_timeout_is_no_hang(
     head = origin.commit("master")
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", _TIMEOUT)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_RECLONE_HUNG_ON_START", True)
+    # As in a server that did not fetch this clone before: its size has to be read.
+    git_cli.forget_clone_size(clone)
     size_read = _hold_size_reads(monkeypatch)
     clock = LoopClock()
 

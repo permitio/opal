@@ -7,9 +7,8 @@ ignores Retry-After. It makes five attempts with random-exponential backoff
 (at most 15s of waits in all) and then goes quiet until the next pub/sub policy
 message or a reconnect; from 0.10.0 on, opal-client asks again, but only after a
 wait that grows up to 2 minutes. A clone that outlives those attempts leaves an
-older client with no policy and nothing scheduled to fix it — and the update-all
-notification published when the clone finishes only names the scope that was
-syncing, so siblings sharing that clone get nothing.
+older client with no policy until the notice that follows the clone, or for
+longer when it is not connected then.
 
 Holding the request turns that gap into latency the client already tolerates.
 What makes it safe at fleet scale is the other half: the hold is capped per
@@ -30,6 +29,7 @@ import json
 import math
 import re
 import selectors
+import shutil
 import time
 from collections.abc import (
     AsyncIterator,
@@ -78,6 +78,8 @@ from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthentic
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
 from opal_server.tests.scope_fakes import live_scope as _scope
 from starlette.requests import Request
+from starlette.types import ASGIApp, Message, Receive, Send
+from starlette.types import Scope as ASGIScope
 
 _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
 _INFLIGHT_METRIC = "opal_server.scopes.policy_clone_wait_inflight"
@@ -300,6 +302,14 @@ def _clone_dir_gone() -> Never:
     raise NoSuchPathError(msg)
 
 
+def fetches_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every fetch of a scripted clone worked, which is not on disk and has no fetch marks.
+
+    Without one, a branch that the script says is missing may only not be fetched yet.
+    """
+    monkeypatch.setattr(scopes_api, "fetch_mark_after", lambda *_args: True)
+
+
 def _scripted_make_bundle(*outcomes: _Outcome) -> tuple[_MakeBundle, list[str | None]]:
     """Install a make_bundle that plays `outcomes` in order.
 
@@ -388,6 +398,26 @@ def clean_module_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     )
 
 
+class _AnsweredAt:
+    """Notes when each request's answer began, by ``idle_clock``.
+
+    The clock may go on from then: the app waits for the client's thread to take the answer, and
+    a note of a refusal has a timer.
+    """
+
+    def __init__(self, app: ASGIApp, times: list[float]) -> None:
+        self._app = app
+        self._times = times
+
+    async def __call__(self, scope: ASGIScope, receive: Receive, send: Send) -> None:
+        async def _noted(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                self._times.append(idle_clock.now)
+            await send(message)
+
+        await self._app(scope, receive, _noted)
+
+
 class Bed:
     """A route under test, with a short wait and poll."""
 
@@ -411,6 +441,7 @@ class Bed:
     def install(self, *outcomes: _Outcome) -> list[str | None]:
         fake, calls = _scripted_make_bundle(*outcomes)
         self._monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
+        fetches_work(self._monkeypatch)
         return calls
 
     def app(self, *scopes: Scope) -> FastAPI:
@@ -428,10 +459,12 @@ class Bed:
     ) -> tuple[Response, list[str | None], float]:
         """The response, the attempts, and how long the request was held."""
         calls = self.install(*outcomes)
-        client = self.client(*(scopes or [_scope(scope_id)]))
+        app = self.app(*(scopes or [_scope(scope_id)]))
+        answered: list[float] = []
+        app.add_middleware(_AnsweredAt, times=answered)
         started = idle_clock.now
-        resp = client.get(url or f"/scopes/{scope_id}/policy")
-        return resp, calls, idle_clock.now - started
+        resp = idle_clock.client(app).get(url or f"/scopes/{scope_id}/policy")
+        return resp, calls, answered[0] - started
 
 
 @pytest.fixture
@@ -943,6 +976,7 @@ class _CliClone:
             branch="master",
             auth=NoAuthData(auth_type="none"),
         )
+        self._origin = origin
         self.scope = Scope(scope_id="live", policy=source, data={"entries": []})
         self.fetcher = GitPolicyFetcher(Path(base_dir), "live", source)
         self.repo_path = GitPolicyFetcher.repo_clone_path(Path(base_dir), source)
@@ -954,12 +988,26 @@ class _CliClone:
         self._lock = take_clone_lock(self.repo_path)
         assert self._lock is not None
 
+    def follows_a_damaged_one(self) -> None:
+        """The clone that it is to replace is still there, without the scope's commit."""
+        git_clone(self._origin.url, self.repo_path)
+        write_clone_id_marker(self.repo_path / ".git", self.repo_path.name)
+        ref = self.repo_path / ".git" / "refs" / "remotes" / "origin" / "master"
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        ref.write_text(f"{'1' * 40}\n")
+
     def put_in_place(self) -> None:
         """Rename the clone into place, then release the clone's lock.
 
-        That is what git_cli does once the clone is complete.
+        That is what git_cli does once the clone is complete. A damaged one that is there goes
+        out of its way first, and is removed.
         """
+        replaced = self.beside.with_name(self.beside.name.replace("0" * 16, "1" * 16))
+        if self.repo_path.exists():
+            self.repo_path.rename(replaced)
         self.beside.rename(self.repo_path)
+        if replaced.exists():
+            shutil.rmtree(replaced)
         self.release()
 
     def release(self) -> None:
@@ -987,11 +1035,13 @@ def cli_clone(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("after_scan", [False, True], ids=["before-the-scan", "after-the-scan"])
 @pytest.mark.parametrize("lands_at", [1, 2], ids=["first-attempt", "first-poll"])
+@pytest.mark.parametrize("damaged", [False, True], ids=["no-clone-yet", "damaged-clone"])
 async def test_a_cli_clone_put_in_place_mid_check_is_served(
     cli_clone: _CliClone,
     monkeypatch: pytest.MonkeyPatch,
     emitted: Emitted,
     *,
+    damaged: bool,
     lands_at: int,
     after_scan: bool,
 ) -> None:
@@ -1000,13 +1050,17 @@ async def test_a_cli_clone_put_in_place_mid_check_is_served(
     The rename can land after make_bundle found no clone and before clone_under_way lists the
     directory beside it, or after that and before the lock is tried: then no check sees a clone
     under way. The request is served the clone now in place, on the first attempt or at a poll of a
-    held request, rather than answered 503 the moment its clone becomes servable.
+    held request, rather than answered 503 the moment its clone becomes servable. So is one for a
+    branch that a damaged clone cannot serve, once the new clone took its place.
 
     Mutation: dropping the second look at the clone's path in _make_bundle
     re-raises NoSuchPathError and fails every case; taking that look only
     when no directory was seen beside the path fails the after-the-scan
-    ones.
+    ones. Raising a damaged clone's error without looking whether another
+    clone is there now fails the damaged ones.
     """
+    if damaged:
+        cli_clone.follows_a_damaged_one()
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5.0)
     monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", 0.02)
     real_clone_under_way = scopes_api.clone_under_way
@@ -1031,8 +1085,9 @@ async def test_a_cli_clone_put_in_place_mid_check_is_served(
     assert _wait_outcomes(emitted) == ([] if lands_at == 1 else ["served"])
 
 
+@pytest.mark.parametrize("damaged", [False, True], ids=["no-clone", "damaged-clone"])
 def test_a_dead_cli_clones_directory_holds_no_request(
-    bed: Bed, cli_clone: _CliClone, emitted: Emitted, sleeps: list[float]
+    bed: Bed, cli_clone: _CliClone, emitted: Emitted, sleeps: list[float], *, damaged: bool
 ) -> None:
     """A clone directory left by a dead git process gets the 503 of no clone at once.
 
@@ -1045,6 +1100,8 @@ def test_a_dead_cli_clones_directory_holds_no_request(
     Mutation: taking the directory alone for a clone under way, without
     trying the clone's lock, holds the request and fails here.
     """
+    if damaged:
+        cli_clone.follows_a_damaged_one()
     cli_clone.release()
 
     resp = bed.client(cli_clone.scope).get("/scopes/live/policy")

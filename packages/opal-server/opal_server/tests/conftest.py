@@ -32,7 +32,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from opal_common.monitoring import metrics
-from opal_server import git_cli, git_fetcher
+from opal_server import git_cli, git_fetcher, pubsub, source_trouble
 from opal_server.config import opal_server_config
 from opal_server.policy.bundles import api as bundles_api
 from opal_server.scopes import api as scopes_api
@@ -127,12 +127,16 @@ def keep_log_sinks(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def emitted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, str] | None]]:
-    """Each metrics.increment, as (metric, tags); gauges are dropped.
+    """Each metrics.increment by one, as (metric, tags); gauges are dropped.
 
     A module that checks gauges or events too has an ``emitted`` of its own.
     """
     calls: list[tuple[str, dict[str, str] | None]] = []
-    monkeypatch.setattr(metrics, "increment", lambda m, tags=None: calls.append((m, tags)))
+
+    def _increment(metric: str, tags: dict[str, str] | None = None, value: int = 1) -> None:
+        calls.extend([(metric, tags)] * value)
+
+    monkeypatch.setattr(metrics, "increment", _increment)
     monkeypatch.setattr(metrics, "gauge", _drop_gauge)
     return calls
 
@@ -182,6 +186,12 @@ def start_lines_not_logged_yet(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def refusals_answered_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refused ``/ws`` handshake has its answer at once; ws_refusal_hold_test sets the wait."""
+    monkeypatch.setattr(pubsub, "_REFUSAL_HOLD_SECONDS", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def no_source_failure_logged_yet(monkeypatch: pytest.MonkeyPatch) -> None:
     """No source has failed or lacked a branch in this process, whatever an earlier test's did.
 
@@ -192,6 +202,8 @@ def no_source_failure_logged_yet(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(git_fetcher.GitPolicyFetcher, "fetch_failures", {})
     monkeypatch.setattr(git_fetcher.GitPolicyFetcher, "failures_logged", {})
     monkeypatch.setattr(git_fetcher.GitPolicyFetcher, "missing_branches", {})
+    monkeypatch.setattr(source_trouble, "troubles", {})
+    monkeypatch.setattr(source_trouble, "logged", {})
 
 
 @pytest.fixture(autouse=True)

@@ -185,6 +185,11 @@ Only an update that the configured data sources cover, sent while every worker h
 While the gap lasts, a resend is answered `"delivered": false` again.
 `opal-client publish-data-update` does not read the answer: it prints `Event Published Successfully` for this one too.
 
+A `PUT /scopes` that has data entries to send stores the scope during a gap, and its entries reach no client either.
+Since 0.10.2 the worker sends them once the gap is over, to the clients of every worker (see [a scope's data sources](/overview/scopes#a-scopes-data-sources)).
+Until then, a `PUT` with a [`revision`](/overview/scopes#scope-revision) answers 503 with `Retry-After: 5`, and the same `PUT` again sends the entries too.
+One without a `revision` answers 201 and logs a WARNING.
+
 Each such update counts [`opal_server.broadcast.frozen_publishes`](/tutorials/monitoring_opal#pubsub-metrics) with `kind:data`, once for each group of its topics that are sent the same entries (once when all its entries are on the same topics), and the first of a gap logs a WARNING on the server (`Broadcaster backbone gap; freezing publish`).
 The route checks for a gap before it publishes: an update caught by a gap that opens in between is counted and logged as frozen, but its answer has no `delivered` field.
 A worker that has not been able to reach the backbone since it started, as when it starts while the backbone is down, freezes in the same way since 0.10.1 and answers `"delivered": false`.

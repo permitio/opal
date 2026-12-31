@@ -120,6 +120,9 @@ REFUSED = {
     "publish on the purge channel": Refused(
         "publish", [opal_server_config.SCOPES_PURGE_CHANNEL], DATASOURCE, "opal-server's own"
     ),
+    "publish on the refused scopes' topic": Refused(
+        "publish", [opal_server_config.SCOPES_REFUSED_TOPIC], DATASOURCE, "opal-server's own"
+    ),
     "subscribe to a scope without the claim": Refused(
         "subscribe", [A_DATA], CLIENT, "allowed_scopes", settings={"SCOPES": True}
     ),

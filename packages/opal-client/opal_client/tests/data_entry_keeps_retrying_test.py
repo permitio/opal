@@ -209,8 +209,8 @@ class _Store(MockPolicyStoreClient):
 class _Client:
     """A data updater with stand-ins for its sources, its store and the update callbacks."""
 
-    def __init__(self) -> None:
-        self.sources = _Sources()
+    def __init__(self, sources: _Sources | None = None) -> None:
+        self.sources = sources or _Sources()
         self.store = _Store()
         self.updater = DataUpdater(
             token="client-token",
@@ -973,15 +973,15 @@ async def test_a_refused_patch_that_is_gone_does_not_hold_back_the_data(client: 
 @pytest.mark.usefixtures("quick_retries")
 async def test_two_spellings_of_one_path_take_turns(client: _Client) -> None:
     """The store decodes both to the same key, so the one that came last must be written last."""
-    client.sources.documents[USERS] = {"from": "older"}
-    client.sources.held[USERS].clear()
-    older = await client.send(_entry(USERS, "/a%20b"))
-    await _until(lambda: client.sources.asked[USERS] == 1)
+    client.store.held_path = "/a%20b"
+    older = await client.send(_put("/a%20b", {"from": "older"}))
+    async with asyncio.timeout(STUCK):
+        await client.store.holding.wait()
     newer = await client.send(_put("/a b", {"from": "newer"}))
     await loop_turns()
     assert client.store.history == []
 
-    client.sources.held[USERS].set()
+    client.store.release.set()
     await client.first_report(older)
     await client.first_report(newer)
 
@@ -1993,7 +1993,7 @@ async def test_a_reload_the_server_refuses_is_not_made_again(client: _Client) ->
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_retry_comes_due")
 async def test_a_reload_is_not_made_after_another_one(client: _Client) -> None:
-    """It comes due while a reconnect loads all data sources, and waits for its turn."""
+    """It comes due while a reconnect asks for the data sources, which are loaded once."""
     clock = LoopClock()
     answer = asyncio.Event()
 
@@ -2012,7 +2012,22 @@ async def test_a_reload_is_not_made_after_another_one(client: _Client) -> None:
     await loading
     await _until(client.has_no_retry_left)
 
-    client.configuration_server.assert_awaited_once()
+    assert client.updater._pending.config_load == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
+async def test_a_reload_that_another_load_came_before_asks_for_nothing(client: _Client) -> None:
+    clock = LoopClock()
+    client.serve()
+    client.updater.schedule_reload("the policy engine restarted")
+    await loop_turns()
+    await client.updater.get_base_policy_data()
+
+    clock.advance(2 * 3600)
+    await _until(client.has_no_retry_left)
+
+    assert client.configuration_server.await_count == 1
 
 
 @pytest.mark.asyncio

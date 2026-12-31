@@ -16,43 +16,40 @@ from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.task import ScopesPolicyWatcherTask
 
 
-class _Watcher(BasePolicyWatcherTask):
-    @override
-    async def trigger(self, topic: Topic, data: object) -> None:
-        del topic, data  # fast no-op so the created task finishes quickly
-
-
 async def _webhook(watcher: BasePolicyWatcherTask, data: dict[str, Any] | None = None) -> None:
     """One webhook, until the trigger it starts has ended."""
     await watcher._on_webhook("webhook", data)
     await asyncio.gather(*watcher._webhook_tasks, return_exceptions=True)
 
 
+class _WatcherUntilReleased(BasePolicyWatcherTask):
+    """Each trigger runs until the test releases the message it came with."""
+
+    @override
+    async def trigger(self, topic: Topic, data: object) -> None:
+        del topic
+        assert isinstance(data, asyncio.Event)
+        await data.wait()
+
+
 @pytest.mark.asyncio
-async def test_done_tasks_are_all_removed() -> None:
-    w = _Watcher(pubsub_endpoint=PubSubEndpoint())
+async def test_each_trigger_is_dropped_when_it_ends_with_no_other_webhook() -> None:
+    w = _WatcherUntilReleased(pubsub_endpoint=PubSubEndpoint())
+    releases = [asyncio.Event() for _ in range(3)]
+    for release in releases:
+        await w._on_webhook("webhook", release)
+    under_way = set(w._webhook_tasks)
+    assert len(under_way) == 3
 
-    async def _done() -> None:
-        return None
+    releases[1].set()
+    [ended], waiting = await asyncio.wait(under_way, return_when=asyncio.FIRST_COMPLETED)
+    assert w._webhook_tasks == waiting
+    assert ended not in waiting
 
-    # three already-finished tasks pre-loaded into the list
-    finished = [asyncio.create_task(_done()) for _ in range(3)]
-    await asyncio.gather(*finished)
-    w._webhook_tasks = list(finished)
-
-    await w._on_webhook("webhook", None)
-
-    # all 3 done ones removed...
-    remaining_done = [t for t in w._webhook_tasks if t in finished]
-    assert remaining_done == [], f"stale done tasks leaked: {remaining_done}"
-    # ...and exactly the one freshly scheduled trigger task survives.
-    survivors = [t for t in w._webhook_tasks if t not in finished]
-    assert len(w._webhook_tasks) == 1
-    assert len(survivors) == 1, f"new trigger task not scheduled: {w._webhook_tasks}"
-
-    # Await the trigger task directly (not sleep(0)) so the test doesn't depend
-    # on scheduler tick ordering.
-    await asyncio.gather(*survivors)
+    for release in releases:
+        release.set()
+    await asyncio.wait(waiting)
+    assert not w._webhook_tasks
 
 
 class _FailingWatcher(BasePolicyWatcherTask):
@@ -67,7 +64,7 @@ class _FailingWatcher(BasePolicyWatcherTask):
 async def test_a_failed_trigger_is_logged_when_it_ends() -> None:
     """One webhook whose trigger fails is one ERROR, with no other webhook.
 
-    The next webhook drops the ended task and does not log its failure again.
+    The next webhook does not log that failure again.
     """
     w = _FailingWatcher(pubsub_endpoint=PubSubEndpoint())
 
@@ -80,20 +77,23 @@ async def test_a_failed_trigger_is_logged_when_it_ends() -> None:
         await _webhook(w)
 
     assert len(starting_with(logs.deployed, "Webhook trigger task failed")) == 2
-    assert len(w._webhook_tasks) == 1
+    assert not w._webhook_tasks
 
 
 @pytest.mark.asyncio
 async def test_the_webhook_listener_line_is_debug() -> None:
     """At INFO it was one line per webhook message per pod leader.
 
-    N, the task-list length, is still in the message.
+    The number of triggers under way is still in the message.
     """
-    w = _Watcher(pubsub_endpoint=PubSubEndpoint())
+    w = _WatcherUntilReleased(pubsub_endpoint=PubSubEndpoint())
+    release = asyncio.Event()
 
     with capture_records() as logs:
-        await _webhook(w)
-        await _webhook(w)
+        await w._on_webhook("webhook", release)
+        await w._on_webhook("webhook", release)
+    release.set()
+    await asyncio.wait(w._webhook_tasks)
 
     listener = starting_with(logs.emitted, "Webhook listener triggered")
     assert [r["message"] for r in listener] == [
@@ -121,10 +121,12 @@ async def test_stop_cancels_and_gathers_inflight_trigger() -> None:
     await w._on_webhook("webhook", None)
     await asyncio.wait_for(w.started.wait(), timeout=30)
 
+    [hung] = w._webhook_tasks
+
     with capture_records() as logs:
         await w.stop()  # must cancel the hung trigger AND await it (gather)
 
-    assert all(t.cancelled() for t in w._webhook_tasks)
+    assert hung.cancelled()
     assert not starting_with(logs.emitted, "Webhook trigger task failed")
 
 

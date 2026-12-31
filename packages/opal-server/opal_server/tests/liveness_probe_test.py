@@ -23,6 +23,7 @@ from opal_server.scopes.purge import ScopePurgeCommand, handle_purge_message
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import cleared_fetcher_caches
+from opal_server.tests.scope_fakes import FirstOnAll
 from opal_server.tests.scope_fakes import git_scope as _git_scope
 from redis.exceptions import ConnectionError as RedisConnectionError
 
@@ -50,7 +51,7 @@ async def _run_with_clone_recorder(
 ) -> list[bool]:
     clones: list[bool] = []
 
-    async def fake_clone(_self: GitPolicyFetcher) -> None:
+    async def fake_clone(_self: GitPolicyFetcher, _damaged: str | None) -> None:
         clones.append(True)
 
     monkeypatch.setattr(GitPolicyFetcher, "_clone", fake_clone)
@@ -100,7 +101,7 @@ async def _sync_with_clone_recorder(
 ) -> list[bool]:
     clones: list[bool] = []
 
-    async def fake_clone(_self: GitPolicyFetcher) -> None:
+    async def fake_clone(_self: GitPolicyFetcher, _damaged: str | None) -> None:
         clones.append(True)
 
     monkeypatch.setattr(GitPolicyFetcher, "_clone", fake_clone)
@@ -124,7 +125,7 @@ async def test_unrepointed_scope_still_clones(
     assert clones == [True]
 
 
-class _StoreWithDelete(FakeScopeRepository):
+class _StoreWithDelete(FirstOnAll, FakeScopeRepository):
     """The store ``ScopesService.delete_scope`` and its local purge need: get, all and delete.
 
     ``all`` waits for ``read_gate`` when one is set, so a test can hold the purge inside its
@@ -174,7 +175,7 @@ async def _drain_local_purges(svc: ScopesService) -> None:
 def _record_clones(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     clones: list[str] = []
 
-    async def fake_clone(self: GitPolicyFetcher) -> None:
+    async def fake_clone(self: GitPolicyFetcher, _damaged: str | None) -> None:
         clones.append(self._source_id)
 
     monkeypatch.setattr(GitPolicyFetcher, "_clone", fake_clone)

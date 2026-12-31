@@ -2,9 +2,9 @@
 
 The server answers 404 when it has no policy for the request: a scope it
 does not store (OPAL_SCOPES_MISSING_SCOPE=not_found), or paths that are not
-in the policy repo. Asking again would get the same answer, so the client's
-policy fetcher does not retry a 404, and its WARNING names both causes. Other
-failures, such as a 503 while the server clones, are retried as before.
+in the policy repo. The scope may be stored a moment later, so the client's
+policy fetcher retries a 404 as it does other failures, such as a 503 while
+the server clones. Its WARNING names both causes.
 """
 
 import pytest
@@ -61,10 +61,10 @@ async def _fetch(status: int, detail: str) -> tuple[int, HTTPException | ValueEr
 
 
 @pytest.mark.asyncio
-async def test_a_404_is_not_retried_and_names_a_missing_scope() -> None:
+async def test_a_404_is_retried_and_names_a_missing_scope() -> None:
     requests, error, logs = await _fetch(404, "No such scope: s1")
 
-    assert requests == 1
+    assert requests == ATTEMPTS
     assert isinstance(error, HTTPException)
     assert error.status_code == 404
     assert "scope" in error.detail
@@ -73,7 +73,7 @@ async def test_a_404_is_not_retried_and_names_a_missing_scope() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_503_is_still_retried() -> None:
+async def test_a_503_is_retried() -> None:
     requests, _error, _ = await _fetch(503, "policy repo is not ready")
 
     assert requests == ATTEMPTS

@@ -24,6 +24,7 @@ like.
 import asyncio
 import datetime as dt
 import re
+import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from pathlib import Path
@@ -40,7 +41,11 @@ from fastapi_websocket_pubsub import PubSubEndpoint
 from git import InvalidGitRepositoryError, NoSuchPathError
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.monitoring import metrics
-from opal_common.schemas.policy import PolicyBundle, PolicyUpdateMessageNotification
+from opal_common.schemas.policy import (
+    PolicyBundle,
+    PolicyUpdateMessage,
+    PolicyUpdateMessageNotification,
+)
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
@@ -59,7 +64,7 @@ from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeReposit
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask
 from opal_server.tests import scope_policy_clone_wait_test as clone_wait
-from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
+from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT, PutNewOnPut
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import live_scope as _scope
 from opal_server.tests.scope_policy_clone_wait_test import idle_clock
@@ -74,11 +79,13 @@ _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
 _REFRESH_METRIC = "opal_server.scopes.policy_branch_refresh"
 _WEBHOOK = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
 AUTHOR = git.Actor("test", "test@example.com")
+# The fetch a request with no base_hash asks for, with the wait for it at 0.
+_ASK = {"force_fetch": True, "honor_backoff": True, "fresh_within": 10.0}
 
 type _Topics = str | list[str]
 
 
-class FakeScopeRepository:
+class FakeScopeRepository(PutNewOnPut):
     def __init__(self, scopes: Iterable[Scope]) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
 
@@ -108,6 +115,10 @@ class RecordingPubSub:
 
     def syncs(self) -> list[dict[str, Any]]:
         return [d for t, d in self.published if t == _WEBHOOK]
+
+    def notices(self) -> int:
+        """How many policy changes clients were told of."""
+        return sum(isinstance(data, PolicyUpdateMessage) for _, data in self.published)
 
 
 class SlowPubSub(RecordingPubSub):
@@ -297,6 +308,7 @@ def _script(
 
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
     monkeypatch.setattr(GitPolicyFetcher, "has_branch_ref", lambda _self: True)
+    clone_wait.fetches_work(monkeypatch)
     return calls
 
 
@@ -324,6 +336,7 @@ def _gate(monkeypatch: pytest.MonkeyPatch) -> _Gate:
 
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
     monkeypatch.setattr(GitPolicyFetcher, "has_branch_ref", lambda _self: True)
+    clone_wait.fetches_work(monkeypatch)
     return gate
 
 
@@ -656,7 +669,7 @@ def test_a_shed_request_neither_requests_a_sync_nor_uses_up_the_interval(
     # Mutation: a fixed "503" in the cap's line misreports the shed 409.
     [line] = [m["message"] for m in logs.emitted if "-request cap" in m["message"]]
     assert "branch wait" in line, line
-    assert "answering 409" in line, line
+    assert "answering 503 or 409" in line, line
 
     _script(monkeypatch, _missing, _ready)
     assert client.get("/scopes/live/policy").status_code == 200
@@ -899,13 +912,13 @@ async def test_a_repoint_sync_of_an_unmoved_head_notifies(
     pubsub = RecordingPubSub()
     service = _service(tmp_path / "opal", FakeScopeRepository([scope]), pubsub)
     await service.sync_scope(scope_id="s")  # clones; the first sync notifies
-    assert len(pubsub.published) == 1
+    assert pubsub.notices() == 1
 
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     task._service = service
     await task.trigger(_WEBHOOK, {"scope_id": "s", "force_fetch": True, "repointed": repointed})
 
-    assert len(pubsub.published) == publishes
+    assert pubsub.notices() == publishes
 
 
 @pytest.mark.asyncio
@@ -1272,14 +1285,14 @@ async def test_a_coalesced_sync_finds_a_branch_another_scopes_fetch_brought(
     await service.sync_scope(scope_id="warm", force_fetch=True)
     fetched_at = GitPolicyFetcher.repos_last_fetched[source_id]
     assert fetched_at > asked
-    published = len(pubsub.published)
+    told = pubsub.notices()
 
     await service.sync_scope(scope_id="s2", req_time=asked, honor_backoff=True)
 
     assert GitPolicyFetcher.repos_last_fetched[source_id] == fetched_at, (
         "the coalesced sync fetched again"
     )
-    assert len(pubsub.published) == published + 1, "s2's clients were not told"
+    assert pubsub.notices() == told + 1, "s2's clients were not told"
     clone = git.Repo(GitPolicyFetcher.repo_clone_path(tmp_path, scopes._scopes["s2"].policy))
     assert clone.commit("refs/remotes/origin/env2").hexsha == env2_head
 
@@ -1334,7 +1347,7 @@ async def test_a_repoint_whose_fetch_fails_tells_nobody(tmp_path: Path) -> None:
     pubsub = RecordingPubSub()
     service = _service(tmp_path, FakeScopeRepository([scope]), pubsub)
     await service.sync_scope(scope_id="s")
-    assert len(pubsub.published) == 1
+    published = len(pubsub.published)
     clone = git.Repo(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
     ref_before = clone.commit("scopes/s").hexsha
 
@@ -1347,7 +1360,7 @@ async def test_a_repoint_whose_fetch_fails_tells_nobody(tmp_path: Path) -> None:
 
     # The fetch was attempted, and failed: a failed fetch records a backoff.
     assert GitPolicyFetcher.source_id(scope.policy) in GitPolicyFetcher.source_backoff
-    assert len(pubsub.published) == 1, "a failed repoint fetch notified clients"
+    assert len(pubsub.published) == published, "a failed repoint fetch notified clients"
     assert clone.commit("scopes/s").hexsha == ref_before
 
 
@@ -1421,7 +1434,7 @@ async def test_a_held_poll_is_one_ref_lookup(
     bundle only once it is there, and nothing on its path lists every ref: on a
     clone of a repository with tens of thousands of branches, a listing costs
     seconds, on the shared executor. The miss is logged once, by the route's
-    409.
+    503.
 
     Mutation: polling make_bundle (as before) builds once per poll, lists
     every ref each time, and logs an ERROR per poll.
@@ -1456,12 +1469,13 @@ async def test_a_held_poll_is_one_ref_lookup(
         async with _route_app(scopes, pubsub, service) as client:
             resp = await client.get("/scopes/moved/policy")
 
-    assert resp.status_code == 409
-    assert len(pubsub.syncs()) == 1
+    assert resp.status_code == 503
+    assert [sync["force_fetch"] for sync in pubsub.syncs()] == [True, False]
     assert len(builds) == 1, f"{len(builds)} bundle builds for one held request"
     assert listings == [], "a held request listed every ref in the clone"
-    errors = [r for r in logs.emitted if r["level"].name == "ERROR"]
-    assert len(errors) == 1, [r["message"] for r in errors]
+    misses = [r for r in logs.emitted if "returning 503" in r["message"]]
+    assert len(misses) == 1, [r["message"] for r in misses]
+    assert not [r["message"] for r in logs.emitted if r["level"].name == "ERROR"]
 
 
 @pytest.mark.asyncio
@@ -1545,8 +1559,16 @@ async def test_a_no_clone_hold_whose_clone_lands_without_the_branch_gets_the_409
         @override
         async def publish(self, topics: _Topics, data: dict[str, Any] | None = None) -> None:
             await super().publish(topics, data)
+            if clone_path.exists():
+                return
+            started = time.time()
             git.Repo.clone_from(url, clone_path).close()
             write_clone_id_marker(clone_path / ".git", clone_path.name)
+            git_fetcher_module._write_fetch_marks(
+                clone_path / ".git" / git_fetcher_module._FETCH_MARKS_DIR,
+                [git_fetcher_module._FETCH_MARK_ALL],
+                started,
+            )
 
     pubsub = ClonesOnPublish()
     scopes = FakeScopeRepository([scope])
@@ -1593,7 +1615,7 @@ def test_a_clone_deleted_during_a_branch_hold_keeps_the_hold(
 
     resp = _client(RecordingPubSub()).get("/scopes/live/policy")
 
-    assert resp.status_code == 409
+    assert (resp.status_code, resp.headers.get("retry-after")) == (503, "5")
     assert _waits(emitted) == [{"outcome": "timeout", "for": "branch"}]
 
 
@@ -2051,8 +2073,12 @@ async def test_only_a_repoint_to_a_head_with_no_policy_notifies(
     sent: list[PolicyUpdateMessageNotification] = []
 
     async def trigger(
-        _self: NewCommitsCallbacks, notification: PolicyUpdateMessageNotification
+        _self: NewCommitsCallbacks,
+        notification: PolicyUpdateMessageNotification,
+        *,
+        reused: bool = False,
     ) -> None:
+        assert not reused
         sent.append(notification)
 
     monkeypatch.setattr(NewCommitsCallbacks, "trigger_notification", trigger)
@@ -2510,7 +2536,8 @@ async def test_a_branch_whose_commit_is_gone_requests_the_sync_that_repairs_it(
     gets the retryable 503 at once, and, as for a missing branch, asks for one
     sync of the scope per interval. That sync finds the commit gone, deletes
     the clone and clones it again, and the next request is served. With the
-    interval or the wait off nothing is asked for, as for the branch wait.
+    interval or the wait off it asks for none, as for the branch wait. The
+    fetch that a client with no policy asks for repairs the clone then.
 
     Mutation: answering the 503 without asking for the sync fails the
     interval-on case.
@@ -2538,13 +2565,14 @@ async def test_a_branch_whose_commit_is_gone_requests_the_sync_that_repairs_it(
     assert first.status_code == 503, first.text
     assert first.headers["retry-after"] == "5"
     assert again.status_code == 503
+    fetch, *refreshes = requested
+    assert fetch == {"scope_id": "live", **_ASK}
     if interval and wait:
-        assert requested == [{"scope_id": "live", "force_fetch": False, "honor_backoff": True}], (
+        assert refreshes == [{"scope_id": "live", "force_fetch": False, "honor_backoff": True}], (
             "one sync per interval"
         )
         assert _refreshes(emitted) == ["requested"]
-        assert repaired.status_code == 200, repaired.text
-        assert PolicyBundle(**repaired.json()).hash == origin.head.commit.hexsha
     else:
-        assert requested == []
-        assert repaired.status_code == 503
+        assert refreshes == []
+    assert repaired.status_code == 200, repaired.text
+    assert PolicyBundle(**repaired.json()).hash == origin.head.commit.hexsha

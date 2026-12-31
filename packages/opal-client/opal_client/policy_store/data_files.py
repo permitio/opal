@@ -184,7 +184,7 @@ class StoredDataFiles:
             elif path in self._files:
                 files[path] = self._files[path]
         older = [version for version in self._versions if version != files]
-        if files and {} not in older and (is_full or not older):
+        if files and {} not in older and (is_full or not self._versions):
             # OPA may have lost its data since, as it does when it restarts
             older.insert(0, {})
         changed = {

@@ -1,6 +1,8 @@
 """Simple HTTP get data fetcher using requests supports."""
 
+import asyncio
 import ipaddress
+import itertools
 import json
 import socket
 import ssl
@@ -126,6 +128,59 @@ def _connect_check(
                 raise FetchTargetRefusedError(refusal)
 
     return trace
+
+
+def _note_opened(
+    opened: list[Any], check: Callable[[str, dict[str, Any]], Awaitable[None]] | None
+) -> Callable[[str, dict[str, Any]], Awaitable[None]]:
+    """An httpcore trace hook that adds each TCP stream to ``opened``, then calls ``check``."""
+
+    async def trace(event: str, info: dict[str, Any]) -> None:
+        if event == "connection.connect_tcp.complete":
+            opened.append(info["return_value"])
+        if check is not None:
+            await check(event, info)
+
+    return trace
+
+
+class _Processed:
+    """What process() gives for the answer to a second request, which was read and decoded."""
+
+    def __init__(self, data: object) -> None:
+        self.data = data
+
+
+def _is_answered(request: asyncio.Task[Any] | None) -> bool:
+    """Whether ``request`` ended with an answer, and with no error."""
+    return (
+        request is not None
+        and request.done()
+        and not request.cancelled()
+        and request.exception() is None
+    )
+
+
+async def _end(*requests: asyncio.Task[Any] | None) -> None:
+    """Ends ``requests``, answered or not, and waits until their connections are closed."""
+    sent = [request for request in requests if request is not None]
+    for request in sent:
+        request.cancel()
+    await asyncio.gather(*sent, return_exceptions=True)
+
+
+def _with_refusal(error: BaseException, statuses: list[int]) -> BaseException:
+    """``error`` of the first request, or one that names the last of ``statuses`` too.
+
+    They are the error statuses that second requests got. They are named when the first request
+    was not answered in time, in an error that is a timeout as well: a caller may take a status
+    for final, and it may have been only for a request beside another one.
+    """
+    if not statuses or not isinstance(error, (TimeoutError, httpx.TimeoutException)):
+        return error
+    named = TimeoutError(f"Not answered in time, and a second request was answered {statuses[-1]}")
+    named.__cause__ = error
+    return named
 
 
 def _sendable(value: str | None) -> str | None:
@@ -278,6 +333,14 @@ class HttpFetchProvider(BaseFetchProvider):
         self._sent_validators: CacheValidators | None = None
         # the URL of the last request, when a redirect led to it
         self._redirected_to: str | None = None
+        # the body, or why it could not be read, when the attempt has read it (_send_and_read)
+        self._body: bytes | BaseException | None = None
+        # when something last came from the network, on the event loop's clock, and the bytes of
+        # the body by then
+        self._heard_at = 0.0
+        self._heard_bytes = 0
+        # the answer whose body is being read
+        self._reading: ClientResponse | httpx.Response | None = None
 
     @property
     def _http_config(self) -> HttpFetcherConfig:
@@ -365,9 +428,12 @@ class HttpFetchProvider(BaseFetchProvider):
             await self._resolver.close()
 
     @override
-    async def _fetch_(self) -> ClientResponse | httpx.Response:
+    async def _fetch_(self) -> ClientResponse | httpx.Response | _Processed:
         logger.debug("%s fetching from %s", self.__class__.__name__, redact_url(self._url))
+        silence = self._longest_silence
         try:
+            if silence > 0:
+                return await self._fetch_with_a_second_request(silence)
             return await self._send()
         except FetchTargetRefusedError as refusal:
             logger.warning("Refused to fetch %s: %s", redact_url(self._url), refusal)
@@ -410,6 +476,149 @@ class HttpFetchProvider(BaseFetchProvider):
         if refusal is not None:
             raise FetchTargetRefusedError(refusal)
 
+    @property
+    def _longest_silence(self) -> float:
+        """OPAL_HTTP_FETCHER_SECOND_REQUEST_AFTER, or 0 for a fetch that it is not for.
+
+        It is for a GET without data only, as the source may carry out any other request twice,
+        and for an answer that is processed here: not for a raw result, nor for a subclass, which
+        may process it itself.
+        """
+        config = self._http_config
+        after = opal_common_config.HTTP_FETCHER_SECOND_REQUEST_AFTER
+        if (
+            after >= opal_common_config.HTTP_FETCHER_TIMEOUT
+            or config.method != HttpMethods.GET
+            or config.data is not None
+            or not config.process_data
+            or type(self) is not HttpFetchProvider
+        ):
+            return 0
+        return after
+
+    def _hear(self) -> None:
+        """Something has come from the network."""
+        self._heard_at = asyncio.get_running_loop().time()
+        self._heard_bytes = self._received_bytes()
+
+    def _received_bytes(self) -> int:
+        """How many bytes of the body have come, as they were sent: compressed or not."""
+        if self._reading is None:
+            return 0
+        if isinstance(self._reading, httpx.Response):
+            return self._reading.num_bytes_downloaded
+        return self._reading.content.total_raw_bytes
+
+    def _silent_since(self) -> float:
+        """When something last came from the network, on the event loop's clock."""
+        if self._received_bytes() != self._heard_bytes:
+            # too little for the decompressor to give anything yet
+            self._hear()
+        return self._heard_at
+
+    async def _fetch_with_a_second_request(
+        self, silence: float
+    ) -> ClientResponse | httpx.Response | _Processed:
+        """Fetches, and once more beside it while nothing comes. The first whole answer is used.
+
+        See OPAL_HTTP_FETCHER_SECOND_REQUEST_AFTER. Silence ends nothing but a second request, in
+        whose place the next one comes, so there are two requests at most. The first one goes on
+        until it is answered, or fails, and either settles the attempt, as when it is the only
+        one. A second one that fails, or whose answer is an error or cannot be processed, does
+        not: a source may refuse a request only because it comes beside another one.
+
+        Args:
+            silence: The seconds without a byte after which a second request is sent. It may be
+                silent for as long itself, the next one for twice as long, and so on.
+        """
+        loop = asyncio.get_running_loop()
+        statuses: list[int] = []
+        second: asyncio.Task[object] | None = None
+        second_provider, sent_at, patience = self, 0.0, 0.0
+        patiences = (silence * 2**sent for sent in itertools.count())
+        self._hear()
+        first = asyncio.create_task(self._send_and_read())
+        try:
+            while not first.done() and not _is_answered(second):
+                due = self._silent_since() + silence
+                if second is not None:
+                    # the place of one that failed is free when it would be if that were silent
+                    since = sent_at if second.done() else second_provider._silent_since()
+                    due = max(due, since + patience)
+                left = due - loop.time()
+                if left > 0:
+                    under_way = [task for task in (first, second) if task and not task.done()]
+                    await asyncio.wait(under_way, timeout=left, return_when=asyncio.FIRST_COMPLETED)
+                    continue
+                await _end(second)
+                logger.info(
+                    "Nothing has come from %s for %.1f seconds: sending a second request beside "
+                    "the first",
+                    URL(self._url).origin(),
+                    loop.time() - self._silent_since(),
+                )
+                second_provider = HttpFetchProvider(self._event)
+                second_provider.set_entry_guard(self._entry_guard)
+                second_provider._hear()
+                sent_at = second_provider._heard_at
+                second = asyncio.create_task(second_provider._fetch_alone(statuses))
+                patience = next(patiences)
+            if second is not None and _is_answered(second) and not self._has_whole_answer(first):
+                await _end(first)
+                return _Processed(second.result())
+            await _end(second)
+        except BaseException:
+            await _end(first, second)
+            raise
+        if isinstance(self._body, BaseException):
+            self._body = _with_refusal(self._body, statuses)
+        error = first.exception()
+        if error is not None:
+            raise _with_refusal(error, statuses)
+        return first.result()
+
+    def _has_whole_answer(self, request: asyncio.Task[Any]) -> bool:
+        """Whether this provider's own ``request`` brought an answer, and all of it."""
+        return _is_answered(request) and not isinstance(self._body, BaseException)
+
+    async def _send_and_read(self) -> ClientResponse | httpx.Response:
+        """Sends the request and reads the body, for _process_ to go on with.
+
+        It is told there too why the body could not be read: that is not tried again.
+        """
+        response = await self._send()
+        if not _is_not_modified(response):
+            try:
+                self._body = await self._read_body(response)
+            except Exception as error:  # noqa: BLE001  # _process_ raises it
+                self._body = error
+        return response
+
+    async def _fetch_alone(self, statuses: list[int]) -> object:
+        """Fetches and processes the data with one request, in a session of its own.
+
+        Args:
+            statuses: Gets the error status that the source answers with, if it does.
+        """
+        try:
+            async with self:
+                return await self._process_(await self._send())
+        except Exception as error:
+            status = None
+            if isinstance(error, httpx.HTTPStatusError):
+                status = error.response.status_code
+            elif isinstance(error, ClientResponseError):
+                status = error.status
+            if status is not None and status >= HTTPStatus.BAD_REQUEST:
+                statuses.append(status)
+            logger.debug(
+                "A second request to %s brought no data: %s, status %s",
+                URL(self._url).origin(),
+                type(error).__name__,
+                status,
+            )
+            raise
+
     async def _send(self) -> ClientResponse | httpx.Response:
         """Sends the request, and again in full when its 304 is for other data."""
         self._check_entry_target(self._url)
@@ -442,9 +651,20 @@ class HttpFetchProvider(BaseFetchProvider):
             request = session.build_request(
                 self._http_config.method.value.upper(), self._url, **body
             )
-            if self._entry_guard is not None:
-                request.extensions["trace"] = _connect_check(self._entry_guard, request)
-            result = await session.send(request, stream=self._http_config.process_data)
+            guard = self._entry_guard
+            opened: list[Any] = []
+            request.extensions["trace"] = _note_opened(
+                opened, None if guard is None else _connect_check(guard, request)
+            )
+            try:
+                result = await session.send(request, stream=self._http_config.process_data)
+            except BaseException:
+                # httpcore closes a connection that fails, but not one cancelled in its TLS
+                # handshake
+                for stream in opened:
+                    await stream.aclose()
+                raise
+            self._hear()
             if self._sent_validators is not None and _is_not_modified(result):
                 # not an error, which httpx would raise for it as for any status that is not a
                 # success; there is no body to read
@@ -507,6 +727,7 @@ class HttpFetchProvider(BaseFetchProvider):
                     **self._ssl_context_kwargs,
                 ),
             )
+            self._hear()
             location = response.headers.get("Location")
             if response.status not in _REDIRECT_STATUSES or location is None:
                 return response
@@ -550,12 +771,22 @@ class HttpFetchProvider(BaseFetchProvider):
             return decode_aiohttp_json(res, body)
         return body.decode(aiohttp_body_encoding(res))
 
+    async def _read_body(self, res: ClientResponse | httpx.Response) -> bytes:
+        limit = opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES
+        self._reading = res
+        try:
+            return await read_limited_body(res, self._url, limit, on_chunk=self._hear)
+        finally:
+            self._reading = None
+
     async def _response_to_data(
         self, res: ClientResponse | httpx.Response, *, is_json: bool
     ) -> object:
-        limit = opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES
+        read, self._body = self._body, None
         try:
-            body = await read_limited_body(res, self._url, limit)
+            if isinstance(read, BaseException):
+                raise read
+            body = await self._read_body(res) if read is None else read
         except FetchedResponseTooLargeError as e:
             logger.warning("%s", e)
             raise
@@ -572,7 +803,10 @@ class HttpFetchProvider(BaseFetchProvider):
         return self._decode_body(res, body, is_json=is_json)
 
     @override
-    async def _process_(self, data: ClientResponse | httpx.Response) -> object:
+    async def _process_(self, data: ClientResponse | httpx.Response | _Processed) -> object:
+        if isinstance(data, _Processed):
+            return data.data
+
         # do not process data when the http response is an error
         if is_http_error_response(data):
             return data

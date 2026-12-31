@@ -4,11 +4,14 @@ opal_server.backbone:FROZEN_PUBLISHES_METRIC attribute
 opal_server.backbone:FreezingPubSubEndpoint class (fastapi_websocket_pubsub.PubSubEndpoint)
 opal_server.backbone:FreezingPubSubEndpoint.__init__ function (*args, freeze_on_disconnect=..., freeze_exempt_topics=..., **kwargs)
 opal_server.backbone:FreezingPubSubEndpoint.publish async function (topics, data=...)
+opal_server.backbone:FreezingPubSubEndpoint.publish_or_raise async function (topics, data=...)
 opal_server.backbone:FreezingPubSubEndpoint.would_freeze function (topics)
 opal_server.backbone:POSTGRES_NOTIFY_MAX_BYTES attribute
+opal_server.backbone:PublishFrozenError class (Exception)
 opal_server.backbone:TOPICS_SHOWN attribute
 opal_server.backbone:TOPIC_CHARS_SHOWN attribute
 opal_server.backbone:backbone_is_postgres function (uri)
+opal_server.backbone:broadcast_bytes function (topic, payload)
 opal_server.backbone:frozen_publish_kind function (topics)
 opal_server.backbone:topic_for_log function (topic)
 opal_server.backbone:topics_for_log function (topics)
@@ -124,9 +127,12 @@ opal_server.config:OpalServerConfig.SCOPES_GIT_MAX_ZOMBIES attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_MIN_FREE_BYTES attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_RECLONE_HUNG_ON_START attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_REPACK_MODE attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_REPACK_PACK_LIMIT attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_REPACK_TIMEOUT attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_SSH_KNOWN_HOSTS attribute
+opal_server.config:OpalServerConfig.SCOPES_KEEP_LAST_POLICY attribute
+opal_server.config:OpalServerConfig.SCOPES_KEEP_LAST_POLICY_MAX_MB attribute
 opal_server.config:OpalServerConfig.SCOPES_MISSING_SCOPE attribute
 opal_server.config:OpalServerConfig.SCOPES_MISSING_SCOPE_DATA_NOT_FOUND attribute
 opal_server.config:OpalServerConfig.SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN attribute
@@ -139,6 +145,8 @@ opal_server.config:OpalServerConfig.SCOPES_POLICY_CLONE_WAIT_SECONDS attribute
 opal_server.config:OpalServerConfig.SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS attribute
 opal_server.config:OpalServerConfig.SCOPES_PURGE_CHANNEL attribute
 opal_server.config:OpalServerConfig.SCOPES_READY_REQUIRED_REPOS attribute
+opal_server.config:OpalServerConfig.SCOPES_REFUSED_TOPIC attribute
+opal_server.config:OpalServerConfig.SCOPES_REMOTE_CHECK_INTERVAL attribute
 opal_server.config:OpalServerConfig.SCOPES_SECRETS_KEY attribute
 opal_server.config:OpalServerConfig.SCOPES_SECRETS_OLD_KEYS attribute
 opal_server.config:OpalServerConfig.SCOPES_STORE_READ_TIMEOUT attribute
@@ -194,6 +202,8 @@ opal_server.git_cli module
 opal_server.git_cli:CLONE_ID_MARKER attribute
 opal_server.git_cli:CheckHop attribute
 opal_server.git_cli:CloneTooLargeError class (RuntimeError)
+opal_server.git_cli:GEOMETRIC_GIT_VERSION attribute
+opal_server.git_cli:GEOMETRIC_MIN_PACK_LIMIT attribute
 opal_server.git_cli:GitCliBusyError class (opal_server.git_cli.GitCliLocalError)
 opal_server.git_cli:GitCliError class (RuntimeError)
 opal_server.git_cli:GitCliError.__init__ function (returncode, stderr_tail)
@@ -201,6 +211,7 @@ opal_server.git_cli:GitCliError.returncode attribute
 opal_server.git_cli:GitCliError.stderr_tail attribute
 opal_server.git_cli:GitCliHostKeyError class (opal_server.git_cli.GitCliError)
 opal_server.git_cli:GitCliLocalError class (opal_server.git_cli.GitCliError)
+opal_server.git_cli:GitCliLookupError class (opal_server.git_cli.GitCliLocalError)
 opal_server.git_cli:GitCliRefusedSourceError class (opal_server.git_cli.GitCliLocalError)
 opal_server.git_cli:GitCliTimeoutError class (TimeoutError)
 opal_server.git_cli:KILL_WAIT_SECONDS attribute
@@ -208,14 +219,20 @@ opal_server.git_cli:LowDiskSpaceError class (opal_server.git_cli.GitCliLocalErro
 opal_server.git_cli:LowDiskSpaceError.__init__ function (problem)
 opal_server.git_cli:LowDiskSpaceError.returncode attribute
 opal_server.git_cli:LowDiskSpaceError.stderr_tail attribute
+opal_server.git_cli:MAX_BRANCH_LIST_BYTES attribute
 opal_server.git_cli:MAX_REDIRECTS attribute
 opal_server.git_cli:MIN_GIT_VERSION attribute
 opal_server.git_cli:OnGone attribute
 opal_server.git_cli:PIN_GIT_VERSION attribute
 opal_server.git_cli:REFLOGS_SET_ASIDE attribute
+opal_server.git_cli:RepackMode class (enum.StrEnum)
+opal_server.git_cli:RepackMode.full attribute
+opal_server.git_cli:RepackMode.geometric attribute
+opal_server.git_cli:UnusableBranchListError class (opal_server.git_cli.GitCliError)
 opal_server.git_cli:background_ops function ()
-opal_server.git_cli:cli_clone async function (url, repo_path, source, *, remote, timeout, on_gone=..., resolved=..., check_hop=..., on_started=...)
+opal_server.git_cli:cli_clone async function (url, repo_path, source, *, remote, timeout, on_gone=..., resolved=..., check_hop=..., on_started=..., replace=...)
 opal_server.git_cli:cli_fetch async function (repo_path, remote, source, *, prune, timeout, on_gone=..., resolved=..., check_hop=..., refspecs=..., negotiation_tips=..., on_started=...)
+opal_server.git_cli:cli_list_branches async function (source, lane, *, timeout, on_gone=..., resolved=..., check_hop=..., on_started=...)
 opal_server.git_cli:clone_id_problem function (repo_path)
 opal_server.git_cli:clone_lock_path function (repo_path)
 opal_server.git_cli:clone_timeout function ()
@@ -226,25 +243,30 @@ opal_server.git_cli:drop_clone_lock function (fd)
 opal_server.git_cli:filesystem_bytes function (path)
 opal_server.git_cli:first_try_seconds function (timeout)
 opal_server.git_cli:floor_off function ()
+opal_server.git_cli:forget_clone_size function (repo_path)
 opal_server.git_cli:free_bytes function (path)
+opal_server.git_cli:geometric_repack_problem function ()
 opal_server.git_cli:git_dir_bytes function (git_dir)
 opal_server.git_cli:host_key_record function (clones_dir, host, port)
 opal_server.git_cli:kill_grace_seconds function ()
 opal_server.git_cli:known_hosts_file function ()
 opal_server.git_cli:known_hosts_problem function ()
-opal_server.git_cli:low_disk_problem function (clones_dir)
+opal_server.git_cli:low_disk_problem function (clones_dir, adding=...)
 opal_server.git_cli:mark_op_finished function (fd)
 opal_server.git_cli:mark_op_started function (fd)
 opal_server.git_cli:max_clone_bytes function ()
 opal_server.git_cli:max_total_clone_bytes function ()
+opal_server.git_cli:measure_clone function (repo_path)
 opal_server.git_cli:min_free_bytes function (clones_dir)
-opal_server.git_cli:note_clone_size function (repo_path)
+opal_server.git_cli:no_room_beside function (repo_path)
+opal_server.git_cli:no_room_without function (repo_path)
 opal_server.git_cli:pinned_connect function (url, resolved=...)
 opal_server.git_cli:pinned_resolve function (url, resolved=...)
 opal_server.git_cli:refuse_low_disk function (clones_dir)
 opal_server.git_cli:remove_dead_key_dirs function ()
 opal_server.git_cli:remove_dead_op_leftovers function (repo_path)
 opal_server.git_cli:remove_tree function (path)
+opal_server.git_cli:repack_mode function ()
 opal_server.git_cli:scope_clones_dir function ()
 opal_server.git_cli:source_auth_problem function (url, auth)
 opal_server.git_cli:source_refusal function (source)
@@ -262,56 +284,92 @@ opal_server.git_fetcher:BranchHeadNotFoundError class (ValueError)
 opal_server.git_fetcher:BranchHeadNotFoundError.client_disconnected attribute
 opal_server.git_fetcher:BranchHeadNotFoundError.waited_seconds attribute
 opal_server.git_fetcher:BranchHeadObjectMissingError class (pygit2.GitError)
+opal_server.git_fetcher:BranchState class (typing.NamedTuple)
+opal_server.git_fetcher:BranchState.has_commit attribute required
+opal_server.git_fetcher:BranchState.head attribute required
 opal_server.git_fetcher:CloneNotPopulatedError class (ValueError)
 opal_server.git_fetcher:CloneNotPopulatedError.client_disconnected attribute
 opal_server.git_fetcher:CloneNotPopulatedError.waited_seconds attribute
+opal_server.git_fetcher:ComparedBranch class (typing.NamedTuple)
+opal_server.git_fetcher:ComparedBranch.behind attribute required
+opal_server.git_fetcher:ComparedBranch.branch attribute required
+opal_server.git_fetcher:ComparedBranch.complete attribute
+opal_server.git_fetcher:ComparedBranch.head attribute required
+opal_server.git_fetcher:DEFAULT_BRANCH attribute
 opal_server.git_fetcher:GitConcurrencyLimitExceededError class (RuntimeError)
 opal_server.git_fetcher:GitHostShareExceededError class (opal_server.git_fetcher.GitConcurrencyLimitExceededError)
 opal_server.git_fetcher:GitNotFoundError class (FileNotFoundError)
 opal_server.git_fetcher:GitPolicyFetcher class (opal_server.git_fetcher.PolicyFetcher)
-opal_server.git_fetcher:GitPolicyFetcher.__init__ function (base_dir, scope_id, source, callbacks=..., *, remote_name=..., liveness_probe=...)
+opal_server.git_fetcher:GitPolicyFetcher.__init__ function (base_dir, scope_id, source, callbacks=..., *, remote_name=..., liveness_probe=..., also_branches=..., counts_in_backoff=..., only_tells=...)
+opal_server.git_fetcher:GitPolicyFetcher.backoff_left staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.base_dir staticmethod function (base_dir)
 opal_server.git_fetcher:GitPolicyFetcher.branch attribute
 opal_server.git_fetcher:GitPolicyFetcher.branch_attempts attribute
 opal_server.git_fetcher:GitPolicyFetcher.branch_behind function (base_hash)
 opal_server.git_fetcher:GitPolicyFetcher.branch_can_be_a_ref function ()
+opal_server.git_fetcher:GitPolicyFetcher.branch_missing attribute
+opal_server.git_fetcher:GitPolicyFetcher.branch_state async staticmethod function (clone, branch, commit, *, remote=...)
 opal_server.git_fetcher:GitPolicyFetcher.bundle_key function (base_hash)
+opal_server.git_fetcher:GitPolicyFetcher.can_be_fetched staticmethod function (branch, remote=...)
+opal_server.git_fetcher:GitPolicyFetcher.clone_path attribute
 opal_server.git_fetcher:GitPolicyFetcher.clone_source_id attribute
+opal_server.git_fetcher:GitPolicyFetcher.commit_time function (commit_hash)
+opal_server.git_fetcher:GitPolicyFetcher.commits_of async function (branches)
+opal_server.git_fetcher:GitPolicyFetcher.compared_heads attribute
 opal_server.git_fetcher:GitPolicyFetcher.current_pass_started staticmethod function ()
+opal_server.git_fetcher:GitPolicyFetcher.ended_trouble attribute
 opal_server.git_fetcher:GitPolicyFetcher.failures_logged attribute
+opal_server.git_fetcher:GitPolicyFetcher.failures_note function ()
 opal_server.git_fetcher:GitPolicyFetcher.fetch_and_notify_on_changes async function (hinted_hash=..., *, force_fetch=..., req_time=..., honor_backoff=..., fresh_within=...)
+opal_server.git_fetcher:GitPolicyFetcher.fetch_failed attribute
 opal_server.git_fetcher:GitPolicyFetcher.fetch_failures attribute
+opal_server.git_fetcher:GitPolicyFetcher.fetched attribute
+opal_server.git_fetcher:GitPolicyFetcher.forget_branch staticmethod function (source_id, branch)
 opal_server.git_fetcher:GitPolicyFetcher.forget_fetches staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.forget_repack_due staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.forget_repo staticmethod function (path)
+opal_server.git_fetcher:GitPolicyFetcher.forget_scope staticmethod function (source_id, scope_id)
 opal_server.git_fetcher:GitPolicyFetcher.forget_source_backoff staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.has_branch_ref function ()
+opal_server.git_fetcher:GitPolicyFetcher.hint_unmet attribute
+opal_server.git_fetcher:GitPolicyFetcher.history_checked attribute
+opal_server.git_fetcher:GitPolicyFetcher.list_remote_branches async function (lane)
 opal_server.git_fetcher:GitPolicyFetcher.local_branch_name attribute
 opal_server.git_fetcher:GitPolicyFetcher.lock_source async staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.make_bundle function (base_hash=..., *, head=...)
 opal_server.git_fetcher:GitPolicyFetcher.missing_branches attribute
+opal_server.git_fetcher:GitPolicyFetcher.note_remote_answers function ()
+opal_server.git_fetcher:GitPolicyFetcher.note_told staticmethod function (head)
 opal_server.git_fetcher:GitPolicyFetcher.pending_branches attribute
 opal_server.git_fetcher:GitPolicyFetcher.private_sources attribute
+opal_server.git_fetcher:GitPolicyFetcher.read_since_start staticmethod function (clone, branch)
 opal_server.git_fetcher:GitPolicyFetcher.repeats_logged_failure function (error)
 opal_server.git_fetcher:GitPolicyFetcher.repo_clone_path staticmethod function (base_dir, source)
 opal_server.git_fetcher:GitPolicyFetcher.repo_hash staticmethod function (url)
 opal_server.git_fetcher:GitPolicyFetcher.repo_locks attribute
 opal_server.git_fetcher:GitPolicyFetcher.repo_source_ids staticmethod function (url)
+opal_server.git_fetcher:GitPolicyFetcher.report_missing function (branch)
 opal_server.git_fetcher:GitPolicyFetcher.repos attribute
 opal_server.git_fetcher:GitPolicyFetcher.repos_last_fetched attribute
 opal_server.git_fetcher:GitPolicyFetcher.reset_caches staticmethod function ()
 opal_server.git_fetcher:GitPolicyFetcher.run_due_repack async staticmethod function (source_id, *, wait_for_lock)
 opal_server.git_fetcher:GitPolicyFetcher.run_due_repacks async staticmethod function (live_source_ids)
 opal_server.git_fetcher:GitPolicyFetcher.scope_branches attribute
+opal_server.git_fetcher:GitPolicyFetcher.scopes_behind async staticmethod function (clone, tracked, *, owes, only_moved, unless=..., remote=...)
+opal_server.git_fetcher:GitPolicyFetcher.source attribute
 opal_server.git_fetcher:GitPolicyFetcher.source_backoff attribute
 opal_server.git_fetcher:GitPolicyFetcher.source_id staticmethod function (source)
-opal_server.git_fetcher:GitPolicyFetcher.sync_pass staticmethod function (tracked_branches=...)
+opal_server.git_fetcher:GitPolicyFetcher.started_from_disk_at attribute
+opal_server.git_fetcher:GitPolicyFetcher.sync_pass staticmethod function (tracked_branches=..., *, complete=...)
+opal_server.git_fetcher:GitPolicyFetcher.told_heads attribute
+opal_server.git_fetcher:GitPolicyFetcher.trouble attribute
 opal_server.git_fetcher:GitRepackError class (RuntimeError)
 opal_server.git_fetcher:GitRepackError.__init__ function (returncode, stderr_tail, *, command=...)
 opal_server.git_fetcher:GitRepackError.returncode attribute
 opal_server.git_fetcher:GitRepackError.stderr_tail attribute
 opal_server.git_fetcher:GitRepackIncompleteError class (RuntimeError)
-opal_server.git_fetcher:GitRepackIncompleteError.__init__ function (packs)
+opal_server.git_fetcher:GitRepackIncompleteError.__init__ function (packs, *, loose=...)
+opal_server.git_fetcher:GitRepackIncompleteError.loose attribute
 opal_server.git_fetcher:GitRepackIncompleteError.packs attribute
 opal_server.git_fetcher:GitScopeOpInFlightError class (opal_server.git_fetcher.GitConcurrencyLimitExceededError)
 opal_server.git_fetcher:HELD_COMMIT_SECONDS attribute
@@ -325,26 +383,30 @@ opal_server.git_fetcher:PolicyFetcher class ()
 opal_server.git_fetcher:PolicyFetcher.__init__ function (callbacks)
 opal_server.git_fetcher:PolicyFetcher.callbacks attribute
 opal_server.git_fetcher:PolicyFetcherCallbacks class ()
+opal_server.git_fetcher:PolicyFetcherCallbacks.on_fetched async function (moved)
 opal_server.git_fetcher:PolicyFetcherCallbacks.on_update async function (old_head, head)
 opal_server.git_fetcher:RepoInterface class ()
-opal_server.git_fetcher:RepoInterface.create_local_branch_ref staticmethod function (repo, branch_name, remote_name, base_branch)
 opal_server.git_fetcher:RepoInterface.get_commit_hash staticmethod function (repo, branch, remote)
 opal_server.git_fetcher:RepoInterface.get_local_branch staticmethod function (repo, branch)
 opal_server.git_fetcher:RepoInterface.has_remote_branch staticmethod function (repo, branch, remote)
 opal_server.git_fetcher:RepoInterface.verify_found_repo_matches_remote staticmethod function (repo, expected_remote_url)
 opal_server.git_fetcher:SOURCE_ID_RE attribute
 opal_server.git_fetcher:SourceBackoff class ()
-opal_server.git_fetcher:SourceBackoff.__init__ function (consecutive_failures, next_attempt_at, last_error)
+opal_server.git_fetcher:SourceBackoff.__init__ function (consecutive_failures, next_attempt_at, last_error, kind=...)
 opal_server.git_fetcher:SourceBackoff.consecutive_failures attribute
+opal_server.git_fetcher:SourceBackoff.kind attribute
 opal_server.git_fetcher:SourceBackoff.last_error attribute
 opal_server.git_fetcher:SourceBackoff.next_attempt_at attribute
 opal_server.git_fetcher:SourceLookupTimeoutError class (TimeoutError)
 opal_server.git_fetcher:base_hash_not_reached function (repo, base_hash, head)
+opal_server.git_fetcher:branch_list_key function (lane)
+opal_server.git_fetcher:branch_list_timeout function ()
 opal_server.git_fetcher:carry_over_libgit2_host_keys function (clones_dir, host, port)
 opal_server.git_fetcher:check_source_off_loop async function (url, *, timeout, clones_dir=..., redirected=...)
 opal_server.git_fetcher:clear_hung_markers function (markers)
 opal_server.git_fetcher:cli_op_bound function (timeout)
 opal_server.git_fetcher:cli_ops_past_bound function (now=...)
+opal_server.git_fetcher:clone_has_branch function (repo_path, branch, remote=...)
 opal_server.git_fetcher:clone_landed function (git_dir)
 opal_server.git_fetcher:clone_says_it_landed function (git_dir)
 opal_server.git_fetcher:compute_clone_ids async function (sources)
@@ -372,6 +434,7 @@ opal_server.git_fetcher:share_host function (url)
 opal_server.git_fetcher:shutdown_git_executor function ()
 opal_server.git_fetcher:source_busy function (source_id)
 opal_server.git_fetcher:sweep_scope_clone_leftovers function (base_dir)
+opal_server.git_fetcher:trouble_kind function (err)
 opal_server.git_fetcher:wait_for_git_op_gone async function (key, timeout)
 opal_server.git_fetcher:wait_for_scope_op_end async function (scope, bound)
 opal_server.git_fetcher:wait_for_scope_op_gone async function (scope, timeout)
@@ -380,6 +443,7 @@ opal_server.health:HEARTBEAT_FILE_NAME attribute
 opal_server.health:LeaderHeartbeat class ()
 opal_server.health:LeaderHeartbeat.__init__ function ()
 opal_server.health:LeaderHeartbeat.beat function (number)
+opal_server.health:LeaderHeartbeat.follow_updates function (failing)
 opal_server.health:LeaderHeartbeat.note_attempt function (ok)
 opal_server.health:LeaderHeartbeat.run async function ()
 opal_server.health:WorkerHealth class ()
@@ -439,7 +503,7 @@ opal_server.policy.watcher module
 opal_server.policy.watcher.callbacks module
 opal_server.policy.watcher.callbacks:create_policy_update function (old_commit, new_commit, file_extensions=..., bundle_ignore=..., predicate=...)
 opal_server.policy.watcher.callbacks:create_update_all_directories_in_repo function (old_commit, new_commit, file_extensions=..., bundle_ignore=..., predicate=...)
-opal_server.policy.watcher.callbacks:publications_of function (notification, topic_prefix=...)
+opal_server.policy.watcher.callbacks:publications_of function (notification, topic_prefix=..., *, level=...)
 opal_server.policy.watcher.callbacks:publish_changed_directories async function (old_commit, new_commit, publisher, file_extensions=..., bundle_ignore=...)
 opal_server.policy.watcher.factory module
 opal_server.policy.watcher.factory:setup_watcher_task function (publisher, pubsub_endpoint, *, source_type=..., remote_source_url=..., clone_path_finder=..., branch_name=..., ssh_key=..., polling_interval=..., request_timeout=..., policy_bundle_token=..., policy_bundle_token_id=..., policy_bundle_server_type=..., policy_bundle_aws_region=..., extensions=..., bundle_ignore=...)
@@ -482,6 +546,13 @@ opal_server.policy.webhook.deps:extracted_git_changes async function (request)
 opal_server.policy.webhook.deps:signed_delivery function (request)
 opal_server.policy.webhook.deps:validate_git_secret_or_throw attribute
 opal_server.policy.webhook.deps:validate_git_secret_or_throw_factory function (webhook_secret=..., webhook_params=..., failures_per_address=..., failures_total=..., clock=...)
+opal_server.policy_refusals module
+opal_server.policy_refusals:REFUSAL_LOG_INTERVAL_SECONDS attribute
+opal_server.policy_refusals:RefusalLog class ()
+opal_server.policy_refusals:RefusalLog.__init__ function ()
+opal_server.policy_refusals:RefusalLog.counted function (refused)
+opal_server.policy_refusals:RefusalLog.due function (key)
+opal_server.policy_refusals:file_not_utf8_refusal function (error, refusals, key, policy)
 opal_server.publisher module
 opal_server.publisher:password_decodes_to_control_characters function (uri)
 opal_server.publisher:pulsar_uri_for_the_broadcaster function (uri)
@@ -518,6 +589,7 @@ opal_server.pubsub:PubSub.client_max_topics attribute
 opal_server.pubsub:PubSub.client_max_topics_per_subscribe attribute
 opal_server.pubsub:PubSub.client_reply_timeout attribute
 opal_server.pubsub:PubSub.client_tracker attribute
+opal_server.pubsub:PubSub.close_refused_peers function ()
 opal_server.pubsub:PubSub.connection_manager attribute
 opal_server.pubsub:PubSub.endpoint attribute
 opal_server.pubsub:PubSub.notifier attribute
@@ -530,18 +602,29 @@ opal_server.redis_utils:RedisDB class ()
 opal_server.redis_utils:RedisDB.__init__ function (redis_url)
 opal_server.redis_utils:RedisDB.close async function ()
 opal_server.redis_utils:RedisDB.delete async function (key)
+opal_server.redis_utils:RedisDB.delete_hash_fields async function (key, fields)
+opal_server.redis_utils:RedisDB.exist_many async function (keys)
+opal_server.redis_utils:RedisDB.expire async function (key, seconds)
 opal_server.redis_utils:RedisDB.get async function (key)
 opal_server.redis_utils:RedisDB.get_many async function (keys)
+opal_server.redis_utils:RedisDB.hash_field async function (key, field)
+opal_server.redis_utils:RedisDB.hash_fields async function (fields)
+opal_server.redis_utils:RedisDB.hash_pages async function (key)
 opal_server.redis_utils:RedisDB.redis_connection attribute
 opal_server.redis_utils:RedisDB.replace_many async function (replacements)
+opal_server.redis_utils:RedisDB.run_script async function (script, key, *args)
 opal_server.redis_utils:RedisDB.scan async function (pattern)
 opal_server.redis_utils:RedisDB.scan_keys async function (pattern, count)
+opal_server.redis_utils:RedisDB.scan_pages async function (pattern)
 opal_server.redis_utils:RedisDB.set async function (key, value)
+opal_server.redis_utils:RedisDB.set_hash_field async function (key, field, value)
+opal_server.redis_utils:RedisDB.set_if_absent async function (key, value)
 opal_server.redis_utils:RedisDB.set_text async function (key, value)
+opal_server.redis_utils:RedisDB.starts_of async function (keys, length)
 opal_server.redis_utils:Replacement attribute
 opal_server.scopes module
 opal_server.scopes.api module
-opal_server.scopes.api:init_scope_router function (scopes, authenticator, pubsub_endpoint, scopes_service)
+opal_server.scopes.api:init_scope_router function (scopes, authenticator, pubsub_endpoint, scopes_service, *, token_cutoffs=..., source_changes=..., policy_copies=...)
 opal_server.scopes.api:verify_branch_or_throw function (scope_in)
 opal_server.scopes.api:verify_private_key function (private_key, key_format)
 opal_server.scopes.api:verify_private_key_or_throw function (scope_in)
@@ -549,6 +632,39 @@ opal_server.scopes.api:verify_source_auth_or_throw function (scope_in)
 opal_server.scopes.api:verify_source_can_sync_or_throw function (scope_in)
 opal_server.scopes.api:verify_source_url_or_throw function (scope_in)
 opal_server.scopes.api:warn_of_an_unused_ssh_key function (scope_in)
+opal_server.scopes.branches module
+opal_server.scopes.branches:TrackedBranches class ()
+opal_server.scopes.branches:TrackedBranches.__init__ function ()
+opal_server.scopes.branches:TrackedBranches.by_filters function (source_id, branch)
+opal_server.scopes.branches:TrackedBranches.count function ()
+opal_server.scopes.branches:TrackedBranches.forget function (scope_id)
+opal_server.scopes.branches:TrackedBranches.has function (source_id, branch)
+opal_server.scopes.branches:TrackedBranches.mark function ()
+opal_server.scopes.branches:TrackedBranches.note function (scope_id, source_id, branch, filters, *, polled=...)
+opal_server.scopes.branches:TrackedBranches.on function (source_id, asked=...)
+opal_server.scopes.branches:TrackedBranches.place_of function (scope_id)
+opal_server.scopes.branches:TrackedBranches.polled function ()
+opal_server.scopes.branches:TrackedBranches.rank function (scope_id)
+opal_server.scopes.branches:TrackedBranches.replace function (stored, *, since, asked=...)
+opal_server.scopes.branches:TrackedBranches.source_ids function ()
+opal_server.scopes.branches:TrackedBranches.source_of function (scope_id)
+opal_server.scopes.last_policy module
+opal_server.scopes.last_policy:ClonesOnDisk class ()
+opal_server.scopes.last_policy:ClonesOnDisk.__init__ function (stored, usable, to_clone)
+opal_server.scopes.last_policy:ClonesOnDisk.log function ()
+opal_server.scopes.last_policy:ClonesOnDisk.stored attribute
+opal_server.scopes.last_policy:ClonesOnDisk.to_clone attribute
+opal_server.scopes.last_policy:ClonesOnDisk.to_clone_before_ready function ()
+opal_server.scopes.last_policy:ClonesOnDisk.usable attribute
+opal_server.scopes.last_policy:KeepLastPolicy class (enum.StrEnum)
+opal_server.scopes.last_policy:KeepLastPolicy.disk attribute
+opal_server.scopes.last_policy:KeepLastPolicy.off attribute
+opal_server.scopes.last_policy:KeepLastPolicy.redis attribute
+opal_server.scopes.last_policy:keep_last_policy function ()
+opal_server.scopes.last_policy:look_at_clones function (base_dir, stored)
+opal_server.scopes.last_policy:note_start_from_disk function ()
+opal_server.scopes.last_policy:starts_from_disk function ()
+opal_server.scopes.last_policy:validate_keep_last_policy_settings function ()
 opal_server.scopes.loader module
 opal_server.scopes.loader:DEFAULT_SCOPE_ID attribute
 opal_server.scopes.loader:load_scopes async function (repo)
@@ -565,9 +681,9 @@ opal_server.scopes.missing_scope:missing_scope_mode function ()
 opal_server.scopes.missing_scope:validate_missing_scope_settings function ()
 opal_server.scopes.orphans module
 opal_server.scopes.orphans:OrphanCloneSweeper class ()
-opal_server.scopes.orphans:OrphanCloneSweeper.__init__ function (base_dir, scopes, *, clock=..., wall_clock=...)
+opal_server.scopes.orphans:OrphanCloneSweeper.__init__ function (base_dir, scopes, *, clock=..., wall_clock=..., source_changes=...)
 opal_server.scopes.orphans:OrphanCloneSweeper.run async function ()
-opal_server.scopes.orphans:OrphanCloneSweeper.sweep_once async function (interval)
+opal_server.scopes.orphans:OrphanCloneSweeper.sweep_once async function (interval, started=...)
 opal_server.scopes.orphans:SweepOutcome class ()
 opal_server.scopes.orphans:SweepOutcome.__init__ function (outcome, counted=..., unused=..., removed=..., failed=..., busy=..., used_again=..., waiting=..., marks_removed=..., lock_files_removed=...)
 opal_server.scopes.orphans:SweepOutcome.busy attribute
@@ -582,6 +698,66 @@ opal_server.scopes.orphans:SweepOutcome.used_again attribute
 opal_server.scopes.orphans:SweepOutcome.waiting attribute
 opal_server.scopes.orphans:orphan_sweep_interval function ()
 opal_server.scopes.orphans:orphan_sweep_max_share function ()
+opal_server.scopes.owed module
+opal_server.scopes.owed:FIRST_FOR attribute
+opal_server.scopes.owed:MOST_FIRST attribute
+opal_server.scopes.owed:OwedScopes class ()
+opal_server.scopes.owed:OwedScopes.__contains__ function (scope_id)
+opal_server.scopes.owed:OwedScopes.__init__ function ()
+opal_server.scopes.owed:OwedScopes.__len__ function ()
+opal_server.scopes.owed:OwedScopes.all_due_now function ()
+opal_server.scopes.owed:OwedScopes.coming_first function ()
+opal_server.scopes.owed:OwedScopes.drop function (scope_id)
+opal_server.scopes.owed:OwedScopes.failed function (scope_id, source_id, *, rank=...)
+opal_server.scopes.owed:OwedScopes.first function (scope_ids)
+opal_server.scopes.owed:OwedScopes.next_clone async function ()
+opal_server.scopes.owed:OwedScopes.next_on function (source_id)
+opal_server.scopes.owed:OwedScopes.number function (scope_id)
+opal_server.scopes.owed:OwedScopes.owe function (scope_id, source_id, *, rank=...)
+opal_server.scopes.owed:OwedScopes.run_ended function (source_id, *, nobody_reached=...)
+opal_server.scopes.owed:OwedScopes.told function (scope_id, source_id, number)
+opal_server.scopes.owed:OwedScopes.tried function (scope_id, source_id)
+opal_server.scopes.owed:RETRY_PACE attribute
+opal_server.scopes.owed:retry_delay function (failures)
+opal_server.scopes.owed_fetches module
+opal_server.scopes.owed_fetches:OwedFetches class ()
+opal_server.scopes.owed_fetches:OwedFetches.__contains__ function (source_id)
+opal_server.scopes.owed_fetches:OwedFetches.__init__ function ()
+opal_server.scopes.owed_fetches:OwedFetches.__len__ function ()
+opal_server.scopes.owed_fetches:OwedFetches.asks function (source_id, stored)
+opal_server.scopes.owed_fetches:OwedFetches.behind function (source_id, host, branches, *, due_now=...)
+opal_server.scopes.owed_fetches:OwedFetches.brought function (source_id, host, asked)
+opal_server.scopes.owed_fetches:OwedFetches.drop function (source_id)
+opal_server.scopes.owed_fetches:OwedFetches.failed function (source_id, host, branches, *, refreshed)
+opal_server.scopes.owed_fetches:OwedFetches.found function (source_id, wanted)
+opal_server.scopes.owed_fetches:OwedFetches.need function (source_id, host, branch)
+opal_server.scopes.owed_fetches:OwedFetches.next_clone async function ()
+opal_server.scopes.owed_fetches:OwedFetches.only_a_pass_asked function (source_id, branch)
+opal_server.scopes.owed_fetches:OwedFetches.past_retry_time function (source_id)
+opal_server.scopes.owed_fetches:OwedFetches.run_ended function (source_id, *, wait=...)
+opal_server.scopes.owed_fetches:OwedFetches.want function (source_id, host, wanted)
+opal_server.scopes.owed_fetches:OwedFetches.wanted function (source_id)
+opal_server.scopes.owed_fetches:RETRY_TIME attribute
+opal_server.scopes.owed_fetches:SEARCH_PACE attribute
+opal_server.scopes.owed_fetches:SEARCH_TIME attribute
+opal_server.scopes.owed_fetches:WantedCommit class (typing.NamedTuple)
+opal_server.scopes.owed_fetches:WantedCommit.branch attribute required
+opal_server.scopes.owed_fetches:WantedCommit.commit attribute required
+opal_server.scopes.owed_fetches:WantedCommit.head attribute required
+opal_server.scopes.policy_copies module
+opal_server.scopes.policy_copies:PolicyCopies class ()
+opal_server.scopes.policy_copies:PolicyCopies.__init__ function (base_dir, scopes, branches, refused)
+opal_server.scopes.policy_copies:PolicyCopies.ask_for_unfetched async function (since, tracked)
+opal_server.scopes.policy_copies:PolicyCopies.found_gone_since async function (source_id, branch, filters, since)
+opal_server.scopes.policy_copies:PolicyCopies.if_on classmethod function (scopes, service)
+opal_server.scopes.policy_copies:PolicyCopies.on_list async function (seen)
+opal_server.scopes.policy_copies:PolicyCopies.read async function (source_id, branch, filters)
+opal_server.scopes.policy_copies:PolicyCopies.run async function (check)
+opal_server.scopes.policy_copies:ReadCopy class (typing.NamedTuple)
+opal_server.scopes.policy_copies:ReadCopy.bundle attribute
+opal_server.scopes.policy_copies:ReadCopy.mark attribute
+opal_server.scopes.policy_copies:ReadCopy.outcome attribute required
+opal_server.scopes.policy_copies:copy_key function (source_id, branch, filters)
 opal_server.scopes.purge module
 opal_server.scopes.purge:LeaderScopePurger class ()
 opal_server.scopes.purge:LeaderScopePurger.__init__ function (base_dir, scopes, pubsub_endpoint, forget_scope=...)
@@ -619,16 +795,104 @@ opal_server.scopes.record_encryption:RecordKeys class ()
 opal_server.scopes.record_encryption:RecordKeys.__init__ function (key, old_keys)
 opal_server.scopes.record_encryption:RecordKeys.from_settings classmethod function ()
 opal_server.scopes.record_encryption:RecordKeys.open function (scope_id, stored)
+opal_server.scopes.record_encryption:RecordKeys.open_sealed function (owner_id, stored, *, kind)
 opal_server.scopes.record_encryption:RecordKeys.rewrite function (scope_id, stored)
-opal_server.scopes.record_encryption:RecordKeys.seal function (scope_id, record)
+opal_server.scopes.record_encryption:RecordKeys.seal function (scope_id, record, *, kind=...)
 opal_server.scopes.record_encryption:RecordKeys.sealing_key_id attribute
+opal_server.scopes.record_encryption:SCOPE_RECORD attribute
 opal_server.scopes.record_encryption:ScopeRecordError class (Exception)
-opal_server.scopes.record_encryption:ScopeRecordError.__init__ function (scope_id, key_id, reason)
+opal_server.scopes.record_encryption:ScopeRecordError.__init__ function (scope_id, key_id, reason, *, kind=...)
 opal_server.scopes.record_encryption:ScopeRecordError.key_id attribute
 opal_server.scopes.record_encryption:ScopeRecordError.scope_id attribute
+opal_server.scopes.record_encryption:SealedKind class (typing.NamedTuple)
+opal_server.scopes.record_encryption:SealedKind.bound_data function (owner_id)
+opal_server.scopes.record_encryption:SealedKind.owner attribute required
+opal_server.scopes.record_encryption:SealedKind.prefix attribute required
+opal_server.scopes.record_encryption:SealedKind.value attribute required
 opal_server.scopes.record_encryption:StoredValue attribute
 opal_server.scopes.record_encryption:UnknownRecordKeyError class (opal_server.scopes.record_encryption.ScopeRecordError)
 opal_server.scopes.record_encryption:validate_record_key_settings function ()
+opal_server.scopes.refused module
+opal_server.scopes.refused:MOST_NAMED attribute
+opal_server.scopes.refused:NOTE_PACE attribute
+opal_server.scopes.refused:RefusalNotes class ()
+opal_server.scopes.refused:RefusalNotes.__init__ function (pubsub_endpoint)
+opal_server.scopes.refused:RefusalNotes.answered_early function (source_id, branch, scope_id)
+opal_server.scopes.refused:RefusalNotes.refused function (source_id, branch, scope_id, *, since, ahead=..., copy_failed=...)
+opal_server.scopes.refused:RefusedScopes class ()
+opal_server.scopes.refused:RefusedScopes.__init__ function ()
+opal_server.scopes.refused:RefusedScopes.__len__ function ()
+opal_server.scopes.refused:RefusedScopes.drop function (source_id, branch)
+opal_server.scopes.refused:RefusedScopes.fetched function (source_id, asked)
+opal_server.scopes.refused:RefusedScopes.forget function (scope_id)
+opal_server.scopes.refused:RefusedScopes.look_at function (source_id, branch)
+opal_server.scopes.refused:RefusedScopes.look_for_copies_of function ()
+opal_server.scopes.refused:RefusedScopes.named_but_not_in function (source_id, branch, known)
+opal_server.scopes.refused:RefusedScopes.named_on function (source_id, branch)
+opal_server.scopes.refused:RefusedScopes.needs function (source_id, branch)
+opal_server.scopes.refused:RefusedScopes.next_branch async function ()
+opal_server.scopes.refused:RefusedScopes.note function (note)
+opal_server.scopes.refused:RefusedScopes.scope_ids function ()
+opal_server.scopes.refused:RefusedScopes.take function (source_id, branch, *, met, on_branch)
+opal_server.scopes.refused:RefusedScopes.told function (scope_id, at)
+opal_server.scopes.refused:RefusedScopes.told_of_copy function (scope_id, at, copy)
+opal_server.scopes.refused:RefusedScopes.wait_for_copy function (source_id, branch, scope_ids, *, copy=...)
+opal_server.scopes.refused:RefusedScopes.waits_since function (source_id, branch)
+opal_server.scopes.refused:RefusedScopesNote class (pydantic.BaseModel)
+opal_server.scopes.refused:RefusedScopesNote.ahead attribute
+opal_server.scopes.refused:RefusedScopesNote.answered_early attribute
+opal_server.scopes.refused:RefusedScopesNote.branch attribute required
+opal_server.scopes.refused:RefusedScopesNote.copy_failed attribute
+opal_server.scopes.refused:RefusedScopesNote.refused_at attribute required
+opal_server.scopes.refused:RefusedScopesNote.refused_by attribute required
+opal_server.scopes.refused:RefusedScopesNote.scope_ids attribute required
+opal_server.scopes.refused:RefusedScopesNote.since attribute required
+opal_server.scopes.refused:RefusedScopesNote.source_id attribute required
+opal_server.scopes.refused:can_be_served async function (clone, branch, *, fetched_since=...)
+opal_server.scopes.refused:read_note function (data)
+opal_server.scopes.refused:this_server function ()
+opal_server.scopes.remote_check module
+opal_server.scopes.remote_check:CheckedClone class (typing.Protocol)
+opal_server.scopes.remote_check:CheckedClone.commits_of async function (branches)
+opal_server.scopes.remote_check:CheckedClone.list_remote_branches async function (lane)
+opal_server.scopes.remote_check:CheckedClone.note_remote_answers function ()
+opal_server.scopes.remote_check:CheckedClone.report_missing function (branch)
+opal_server.scopes.remote_check:CheckedClone.source attribute
+opal_server.scopes.remote_check:Comparison class ()
+opal_server.scopes.remote_check:Comparison.__init__ function (lost, present, missing, behind)
+opal_server.scopes.remote_check:Comparison.behind attribute
+opal_server.scopes.remote_check:Comparison.lost attribute
+opal_server.scopes.remote_check:Comparison.missing attribute
+opal_server.scopes.remote_check:Comparison.present attribute
+opal_server.scopes.remote_check:OnList attribute
+opal_server.scopes.remote_check:RemoteCheck class (typing.Protocol)
+opal_server.scopes.remote_check:RemoteCheck.awaits_answer function (source_id)
+opal_server.scopes.remote_check:RemoteCheck.check_now async function (source_id)
+opal_server.scopes.remote_check:RemoteCheck.fetched function (source_id)
+opal_server.scopes.remote_check:RemoteCheck.hurry function (source_id, *, noted_elsewhere=...)
+opal_server.scopes.remote_check:RemoteCheck.required_failing function ()
+opal_server.scopes.remote_check:RemoteCheckTask class ()
+opal_server.scopes.remote_check:RemoteCheckTask.__init__ function (stored, readers=...)
+opal_server.scopes.remote_check:RemoteCheckTask.awaits_answer function (source_id)
+opal_server.scopes.remote_check:RemoteCheckTask.check_now async function (source_id)
+opal_server.scopes.remote_check:RemoteCheckTask.fetched function (source_id)
+opal_server.scopes.remote_check:RemoteCheckTask.hurry function (source_id, *, noted_elsewhere=...)
+opal_server.scopes.remote_check:RemoteCheckTask.required_failing function ()
+opal_server.scopes.remote_check:RemoteCheckTask.run async function ()
+opal_server.scopes.remote_check:RemoteList class ()
+opal_server.scopes.remote_check:RemoteList.__init__ function (source_id, lost, present, missing)
+opal_server.scopes.remote_check:RemoteList.lost attribute
+opal_server.scopes.remote_check:RemoteList.missing attribute
+opal_server.scopes.remote_check:RemoteList.present attribute
+opal_server.scopes.remote_check:RemoteList.source_id attribute
+opal_server.scopes.remote_check:StoredClones class (typing.Protocol)
+opal_server.scopes.remote_check:StoredClones.branches_of function (source_id)
+opal_server.scopes.remote_check:StoredClones.note_answer function (source_id, clone, behind, *, again)
+opal_server.scopes.remote_check:StoredClones.open_clone async function (source_id)
+opal_server.scopes.remote_check:StoredClones.source_ids function ()
+opal_server.scopes.remote_check:StoredClones.still_named async function (source_id, branches)
+opal_server.scopes.remote_check:compare function (named, listed, before, after)
+opal_server.scopes.remote_check:remote_check_interval function ()
 opal_server.scopes.scope_repository module
 opal_server.scopes.scope_repository:ResealPlan class ()
 opal_server.scopes.scope_repository:ResealPlan.__init__ function (rewrites=..., unknown_keys=..., unopened=...)
@@ -638,33 +902,81 @@ opal_server.scopes.scope_repository:ResealPlan.unopened attribute
 opal_server.scopes.scope_repository:ScopeNotFoundError class (Exception)
 opal_server.scopes.scope_repository:ScopeNotFoundError.__init__ function (scope_id)
 opal_server.scopes.scope_repository:ScopeNotFoundError.__str__ function ()
+opal_server.scopes.scope_repository:ScopePage class ()
+opal_server.scopes.scope_repository:ScopePage.__init__ function (scopes, unreadable, next)
+opal_server.scopes.scope_repository:ScopePage.next attribute
+opal_server.scopes.scope_repository:ScopePage.scopes attribute
+opal_server.scopes.scope_repository:ScopePage.unreadable attribute
 opal_server.scopes.scope_repository:ScopeRepository class ()
 opal_server.scopes.scope_repository:ScopeRepository.__init__ function (redis_db)
 opal_server.scopes.scope_repository:ScopeRepository.all async function ()
+opal_server.scopes.scope_repository:ScopeRepository.all_of async function (scope_ids)
 opal_server.scopes.scope_repository:ScopeRepository.apply_reseal async function (plan)
 opal_server.scopes.scope_repository:ScopeRepository.db attribute
 opal_server.scopes.scope_repository:ScopeRepository.delete async function (scope_id)
+opal_server.scopes.scope_repository:ScopeRepository.first async function (matches)
 opal_server.scopes.scope_repository:ScopeRepository.get async function (scope_id)
 opal_server.scopes.scope_repository:ScopeRepository.get_many async function (scope_ids)
 opal_server.scopes.scope_repository:ScopeRepository.ids async function ()
+opal_server.scopes.scope_repository:ScopeRepository.open_record async function (scope_id, record)
+opal_server.scopes.scope_repository:ScopeRepository.page async function (after, limit, allowed=...)
 opal_server.scopes.scope_repository:ScopeRepository.plan_reseal async function ()
 opal_server.scopes.scope_repository:ScopeRepository.put async function (scope)
+opal_server.scopes.scope_repository:ScopeRepository.put_new async function (scope)
+opal_server.scopes.scope_repository:ScopeRepository.put_over async function (scope, record)
+opal_server.scopes.scope_repository:ScopeRepository.read_record async function (scope_id)
 opal_server.scopes.scope_repository:ScopeRepository.sealing_key_id attribute
 opal_server.scopes.scope_repository:reseal_at_start async function (repository, *, refuse)
 opal_server.scopes.service module
 opal_server.scopes.service:NewCommitsCallbacks class (opal_server.git_fetcher.PolicyFetcherCallbacks)
-opal_server.scopes.service:NewCommitsCallbacks.__init__ function (base_dir, scope_id, source, pubsub_endpoint, *, notify_all=...)
+opal_server.scopes.service:NewCommitsCallbacks.__init__ function (base_dir, scope_id, source, pubsub_endpoint, *, notify_all=..., recent=..., announce=..., told_everything=...)
+opal_server.scopes.service:NewCommitsCallbacks.on_fetched async function (moved)
 opal_server.scopes.service:NewCommitsCallbacks.on_update async function (old_head, head)
 opal_server.scopes.service:NewCommitsCallbacks.told attribute
-opal_server.scopes.service:NewCommitsCallbacks.trigger_notification async function (notification)
+opal_server.scopes.service:NewCommitsCallbacks.trigger_notification async function (notification, *, reused=...)
+opal_server.scopes.service:NoticeNotSentError class (Exception)
+opal_server.scopes.service:NoticeNotSentError.__init__ function (reason, cause)
+opal_server.scopes.service:NoticeNotSentError.reason attribute
+opal_server.scopes.service:OnFetched type alias
 opal_server.scopes.service:ScopesService class ()
-opal_server.scopes.service:ScopesService.__init__ function (base_dir, scopes, pubsub_endpoint)
+opal_server.scopes.service:ScopesService.__init__ function (base_dir, scopes, pubsub_endpoint, *, source_changes=...)
+opal_server.scopes.service:ScopesService.branches attribute
+opal_server.scopes.service:ScopesService.branches_of function (source_id)
+opal_server.scopes.service:ScopesService.catch_up async function (data)
+opal_server.scopes.service:ScopesService.clone_for_start async function (to_clone, stored)
+opal_server.scopes.service:ScopesService.copies attribute
 opal_server.scopes.service:ScopesService.delete_scope async function (scope_id)
+opal_server.scopes.service:ScopesService.fetch_owed_clones async function ()
+opal_server.scopes.service:ScopesService.fetches attribute
 opal_server.scopes.service:ScopesService.forget_scope function (scope_id)
+opal_server.scopes.service:ScopesService.note_answer function (source_id, clone, behind, *, again)
+opal_server.scopes.service:ScopesService.note_answered_early function (source_id, scope_ids)
+opal_server.scopes.service:ScopesService.open_clone async function (source_id)
+opal_server.scopes.service:ScopesService.owed attribute
+opal_server.scopes.service:ScopesService.refused attribute
+opal_server.scopes.service:ScopesService.remote_check attribute
+opal_server.scopes.service:ScopesService.required_failing function ()
+opal_server.scopes.service:ScopesService.source_ids function ()
+opal_server.scopes.service:ScopesService.still_named async function (source_id, branches)
 opal_server.scopes.service:ScopesService.stop async function ()
-opal_server.scopes.service:ScopesService.sync_scope async function (*, scope_id=..., scope=..., hinted_hash=..., force_fetch=..., notify_on_changes=..., req_time=..., honor_backoff=..., notify_all=..., expected_source_id=..., fresh_within=...)
-opal_server.scopes.service:ScopesService.sync_scopes async function (*, only_poll_updates=..., notify_on_changes=..., honor_backoff=..., run_due_repacks=...)
+opal_server.scopes.service:ScopesService.sync_scope async function (*, scope_id=..., scope=..., hinted_hash=..., force_fetch=..., notify_on_changes=..., req_time=..., honor_backoff=..., notify_all=..., expected_source_id=..., fresh_within=..., also_branches=..., counts_in_backoff=..., only_tells=..., reads=...)
+opal_server.scopes.service:ScopesService.sync_scopes async function (*, only_poll_updates=..., notify_on_changes=..., honor_backoff=..., run_due_repacks=..., on_fetched=...)
+opal_server.scopes.service:ScopesService.tell_owed_scopes async function ()
+opal_server.scopes.service:ScopesService.tell_refused_scopes async function ()
 opal_server.scopes.service:is_rego_source_file function (f, extensions=...)
+opal_server.scopes.source_changes module
+opal_server.scopes.source_changes:LastChanges class (typing.NamedTuple)
+opal_server.scopes.source_changes:LastChanges.filters_at attribute
+opal_server.scopes.source_changes:LastChanges.moved_at attribute
+opal_server.scopes.source_changes:SourceChanges class ()
+opal_server.scopes.source_changes:SourceChanges.__init__ function (redis_db)
+opal_server.scopes.source_changes:SourceChanges.forget_gone_scopes async function (stored, places)
+opal_server.scopes.source_changes:SourceChanges.last_changes async function (scope_id, moved_to)
+opal_server.scopes.source_changes:SourceChanges.note_filter_change async function (scope_id)
+opal_server.scopes.source_changes:SourceChanges.note_move async function (moved_to)
+opal_server.scopes.source_changes:filters_fingerprint function (source)
+opal_server.scopes.source_changes:is_from_before function (commit_time, filters_changed_at)
+opal_server.scopes.source_changes:move_field function (scope_id, source_id, branch)
 opal_server.scopes.source_url module
 opal_server.scopes.source_url:ALLOWED_HOSTS_SETTING attribute
 opal_server.scopes.source_url:ALLOW_LOCAL_ADDRESSES_SETTING attribute
@@ -703,6 +1015,9 @@ opal_server.scopes.source_url:pinned_http_addresses function (url, resolved=...)
 opal_server.scopes.source_url:source_host function (url)
 opal_server.scopes.source_url:source_url_refusal function (url)
 opal_server.scopes.source_url:validate_source_url_settings function ()
+opal_server.scopes.summary module
+opal_server.scopes.summary:SUMMARY_PAGE_SIZE attribute
+opal_server.scopes.summary:summarize function (page, base_dir)
 opal_server.scopes.task module
 opal_server.scopes.task:ScopesPolicyWatcherTask class (opal_server.policy.watcher.task.BasePolicyWatcherTask)
 opal_server.scopes.task:ScopesPolicyWatcherTask.__init__ function (*args, **kwargs)
@@ -710,6 +1025,28 @@ opal_server.scopes.task:ScopesPolicyWatcherTask.preload_scopes staticmethod func
 opal_server.scopes.task:ScopesPolicyWatcherTask.start async function ()
 opal_server.scopes.task:ScopesPolicyWatcherTask.stop async function ()
 opal_server.scopes.task:ScopesPolicyWatcherTask.trigger async function (topic, data)
+opal_server.scopes.token_cutoffs module
+opal_server.scopes.token_cutoffs:READ_ERRORS_METRIC attribute
+opal_server.scopes.token_cutoffs:TokenCutoff class (pydantic.BaseModel)
+opal_server.scopes.token_cutoffs:TokenCutoff.issued_before attribute required
+opal_server.scopes.token_cutoffs:TokenCutoffs class ()
+opal_server.scopes.token_cutoffs:TokenCutoffs.__init__ function (redis_db, on_change=...)
+opal_server.scopes.token_cutoffs:TokenCutoffs.delete async function (scope_id)
+opal_server.scopes.token_cutoffs:TokenCutoffs.first_look async function ()
+opal_server.scopes.token_cutoffs:TokenCutoffs.put async function (scope_id, issued_before)
+opal_server.scopes.token_cutoffs:TokenCutoffs.refresh async function ()
+opal_server.scopes.token_cutoffs:TokenCutoffs.refuses function (claims)
+opal_server.scopes.token_cutoffs:TokenCutoffs.run async function ()
+opal_server.scopes.token_cutoffs:token_cutoff_refusal function (issued_before)
+opal_server.scopes.wanted_copies module
+opal_server.scopes.wanted_copies:WantedCopies class ()
+opal_server.scopes.wanted_copies:WantedCopies.__init__ function (redis_db)
+opal_server.scopes.wanted_copies:WantedCopies.ask_for async function (branch_ids)
+opal_server.scopes.wanted_copies:WantedCopies.read async function ()
+opal_server.scopes.wanted_copies:WantedCopies.take_off async function (branch_ids)
+opal_server.scopes.wanted_copies:branch_id function (source_id, branch)
+opal_server.scopes.wanted_copies:branches_in function (clone, branches)
+opal_server.scopes.wanted_copies:branches_not_brought function (clone, branches, since)
 opal_server.security module
 opal_server.security.api module
 opal_server.security.api:RESERVED_CLAIMS attribute
@@ -745,6 +1082,26 @@ opal_server.shared_builds module
 opal_server.shared_builds:SharedBuilds class ()
 opal_server.shared_builds:SharedBuilds.__init__ function (what)
 opal_server.shared_builds:SharedBuilds.run async function (key, build)
+opal_server.source_trouble module
+opal_server.source_trouble:FAILURES_THAT_COUNT attribute
+opal_server.source_trouble:LOGGED_AGAIN_AFTER attribute
+opal_server.source_trouble:SourceTrouble class ()
+opal_server.source_trouble:SourceTrouble.__init__ function (kind, since, failures=..., required=...)
+opal_server.source_trouble:SourceTrouble.failures attribute
+opal_server.source_trouble:SourceTrouble.kind attribute
+opal_server.source_trouble:SourceTrouble.required attribute
+opal_server.source_trouble:SourceTrouble.since attribute
+opal_server.source_trouble:TroubleKind class (enum.Enum)
+opal_server.source_trouble:TroubleKind.NO_ACCESS attribute
+opal_server.source_trouble:TroubleKind.UNREACHABLE attribute
+opal_server.source_trouble:clear function (source_id)
+opal_server.source_trouble:kind_of function (source_id)
+opal_server.source_trouble:level_of_a_try function (source_id, level)
+opal_server.source_trouble:level_once_an_hour function (source_id, what, level)
+opal_server.source_trouble:logged attribute
+opal_server.source_trouble:note_failure function (source_id, kind, *, required=...)
+opal_server.source_trouble:required_failing function ()
+opal_server.source_trouble:troubles attribute
 opal_server.startup_checks module
 opal_server.startup_checks:WEBHOOK_SECRET_MIN_CHARS attribute
 opal_server.startup_checks:check_scopes_settings function ()

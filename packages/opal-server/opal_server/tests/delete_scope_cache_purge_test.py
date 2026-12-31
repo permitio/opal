@@ -32,16 +32,21 @@ from opal_server.git_fetcher import (
     _mark_git_op_started,
 )
 from opal_server.pubsub import PubSub
+from opal_server.redis_utils import RedisDB
 from opal_server.scopes import api as opal_server_api
+from opal_server.scopes.policy_copies import PolicyCopies
 from opal_server.scopes.purge import confined_clone_path
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.scopes.source_changes import SourceChanges
+from opal_server.scopes.token_cutoffs import TokenCutoffs
 from opal_server.server import OpalServer
+from opal_server.tests.scope_fakes import FirstOnAll
 from opal_server.tests.scope_fakes import TopicListPubSub as FakePubSubEndpoint
 from opal_server.tests.scope_policy_clone_wait_test import until
 
 
-class FakeScopeRepository:
+class FakeScopeRepository(FirstOnAll):
     def __init__(self, scopes: Iterable[Scope]) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
 
@@ -501,10 +506,9 @@ async def test_local_floor_keeps_the_clone_of_a_re_created_scope(tmp_path: Path)
 async def test_local_floor_keeps_the_clone_when_the_sibling_check_raises(tmp_path: Path) -> None:
     """A store blip must not take a live tenant's policy offline.
 
-    Master purged defensively on any scan failure. Here that would rmtree a
-    clone a sibling scope may still share, 503ing that tenant until the
-    re-clone finishes — triggered by a transient Redis error, which is far more
-    common than the ambiguous-delete case master was protecting against. The
+    A purge on a failed read would rmtree a clone a sibling scope may still
+    share, 503ing that tenant until the re-clone finishes — triggered by a
+    transient Redis error. The leader's purge keeps to the same rule. The
     cost of keeping is an orphan dir, the orphan sweep's to reclaim. The
     warning gives the error's message, which a Redis error's repr leaves out
     from redis-py 7.2 on.
@@ -584,9 +588,21 @@ async def test_shutdown_drains_the_routers_scopes_service(
         authenticator: JWTAuthenticator,
         pubsub_endpoint: PubSubEndpoint,
         scopes_service: ScopesService,
+        *,
+        token_cutoffs: TokenCutoffs | None,
+        source_changes: SourceChanges,
+        policy_copies: PolicyCopies | None,
     ) -> APIRouter:
         captured["service"] = scopes_service
-        return real_init(scopes, authenticator, pubsub_endpoint, scopes_service)
+        return real_init(
+            scopes,
+            authenticator,
+            pubsub_endpoint,
+            scopes_service,
+            token_cutoffs=token_cutoffs,
+            source_changes=source_changes,
+            policy_copies=policy_copies,
+        )
 
     monkeypatch.setattr("opal_server.server.init_scope_router", _capture)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
@@ -594,6 +610,9 @@ async def test_shutdown_drains_the_routers_scopes_service(
 
     server = OpalServer.__new__(OpalServer)
     server._scopes_service = None
+    server._token_cutoffs = None
+    server._token_cutoffs_task = None
+    server._redis_db = RedisDB("redis://localhost:1")  # never asked anything here
     server._scopes = cast(
         ScopeRepository, FakeScopeRepository([_scope("only", "https://git/repo-a.git")])
     )

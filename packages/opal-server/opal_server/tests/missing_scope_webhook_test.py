@@ -5,8 +5,10 @@ that is not stored makes the worker POST {"scope_id", "route",
 "seen_at"} to that URL, with OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN as
 a Bearer token: at most once per scope per five minutes per worker, in
 a task of its own that the request does not wait for, with a five-second
-timeout and no retry, counted by outcome in
-opal_server.scopes.missing_scope_webhook.
+timeout, counted by outcome in opal_server.scopes.missing_scope_webhook.
+There is no retry: after a POST that failed, the next request for the
+scope posts it again, ten seconds after that POST began or later. Failed
+POSTs log one WARNING a minute per worker.
 The token is never logged; the URL is logged masked. A scopes server
 whose URL is plain http:// to a host other than localhost or a loopback
 address, with the token or credentials in the URL set, logs a WARNING
@@ -34,6 +36,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.monitoring import metrics
+from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock
 from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
 from opal_server.config import OpalServerConfig, opal_server_config
@@ -45,6 +48,7 @@ from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticato
 
 _TOKEN = "hunter2-webhook-token"
 _OUTCOMES = "opal_server.scopes.missing_scope_webhook"
+_NOT_REPORTED = "Missing-scope webhook could not report scope "
 
 # Each metrics.increment call: the metric and its tags.
 _Counted = list[tuple[str, dict[str, str] | None]]
@@ -136,6 +140,14 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return now
 
 
+@pytest_asyncio.fixture
+async def loop_errors() -> list[dict[str, Any]]:
+    """What the event loop reports, such as an error in the callback of a POST that ended."""
+    errors: list[dict[str, Any]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, error: errors.append(error))
+    return errors
+
+
 def _outcomes(counted: _Counted) -> list[str]:
     outcomes: list[str] = []
     for metric, tags in counted:
@@ -169,7 +181,7 @@ async def _posts_end() -> None:
     """
     posts = [t for t in asyncio.all_tasks() if _is_post(t)]
     async with asyncio.timeout(30):
-        await asyncio.gather(*posts)
+        await asyncio.gather(*posts, return_exceptions=True)
 
 
 def _the_timeout_passes() -> None:
@@ -255,6 +267,266 @@ async def test_once_per_scope_per_five_minutes(
         ("ghost", "data"),
     ]
     assert _outcomes(counted) == ["sent"] * 3
+
+
+class _BrokenSession:
+    """In place of aiohttp's session: a fault that is not a failure of the POST."""
+
+    def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+        msg = "a fault of its own"
+        raise RuntimeError(msg)
+
+
+async def _a_post_that_ends(
+    how: str,
+    client: AsyncClient,
+    receiver: _Receiver,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: list[float],
+) -> None:
+    """Ask for the scope ``ghost``, whose POST ends as ``how`` says; the next ones work.
+
+    One that times out or is cancelled takes five seconds.
+    """
+    with monkeypatch.context() as patch:
+        if how == "rejected":
+            patch.setattr(receiver, "status", 500)
+        elif how == "redirected":
+            patch.setattr(receiver, "redirect_to", f"{receiver.origin}/elsewhere")
+        elif how == "failed":
+            patch.setattr(
+                opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", _closed_port_url()
+            )
+        elif how == "error":
+            patch.setattr(missing_scope.aiohttp, "ClientSession", _BrokenSession)
+        else:
+            patch.setattr(receiver, "answers", asyncio.Event())
+        await client.get("/scopes/ghost/data")
+        if how == "timeout":
+            await _until(lambda: receiver.posts)
+            clock[0] += 5.0
+            _the_timeout_passes()
+        elif how == "cancelled":
+            await _until(lambda: receiver.posts)
+            clock[0] += 5.0
+            for task in asyncio.all_tasks():
+                if _is_post(task):
+                    task.cancel()
+        await _posts_end()
+
+
+@pytest.mark.parametrize(
+    "how", ["rejected", "redirected", "timeout", "failed", "cancelled", "error"], ids=lambda h: h
+)
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("counted")
+async def test_a_scope_whose_post_failed_is_posted_again_ten_seconds_after_it_began(
+    receiver: _Receiver, clock: list[float], monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """At the next request for it, and not before; the POST that then works counts for 5 minutes.
+
+    Mutation: the window of a POST that worked after each one holds the scope back for the
+    5 minutes; no window after a failure posts it at each request; counting the 10 seconds
+    from the end of a slow POST posts it later.
+    """
+    began = clock[0]
+    posted: list[float] = []
+    async with _client() as client:
+        await _a_post_that_ends(how, client, receiver, monkeypatch, clock)
+        receiver.posts.clear()
+        for seconds in (5.0, 9.9, 10.0, 20.0, 309.9, 310.0):
+            clock[0] = began + seconds
+            await client.get("/scopes/ghost/data")
+            await _posts_end()
+            posted += [seconds] * len(receiver.posts)
+            receiver.posts.clear()
+
+    assert posted == [10.0, 310.0]
+
+
+@pytest.mark.asyncio
+async def test_a_post_cancelled_at_the_server_s_stop_is_neither_counted_nor_logged(
+    receiver: _Receiver,
+    counted: _Counted,
+    clock: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    loop_errors: list[dict[str, Any]],
+) -> None:
+    """Mutation: taking the cancellation for a fault of the server's own logs an ERROR."""
+    with capture_records() as logs:
+        async with _client() as client:
+            await _a_post_that_ends("cancelled", client, receiver, monkeypatch, clock)
+
+    assert _outcomes(counted) == []
+    assert starting_with(logs.emitted, _NOT_REPORTED) == []
+    assert loop_errors == []
+
+
+@pytest.mark.parametrize(("status", "outcome"), [(204, "sent"), (500, "rejected")])
+@pytest.mark.asyncio
+async def test_a_scope_is_not_posted_while_its_last_post_is_under_way(
+    receiver: _Receiver,
+    counted: _Counted,
+    clock: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    loop_errors: list[dict[str, Any]],
+    *,
+    status: int,
+    outcome: str,
+) -> None:
+    """However long the POST takes, and also once the limit has forgotten the scope.
+
+    Mutation: looking at the scopes remembered only, both requests for ghost post it again;
+    expecting to find a scope whose POST failed among those remembered is an error.
+    """
+    monkeypatch.setattr(missing_scope, "_WEBHOOK_TRACKED_MAX", 1)
+    receiver.status = status
+    receiver.answers.clear()
+
+    async with _client() as client:
+        await client.get("/scopes/ghost/data")
+        await client.get("/scopes/phantom/data")  # ghost is forgotten
+        await client.get("/scopes/ghost/data")
+        clock[0] += 300.0
+        await client.get("/scopes/ghost/data")
+        await _until(lambda: len(receiver.posts) >= 2)
+        receiver.answers.set()
+        await _posts_end()
+
+        assert sorted(p["body"]["scope_id"] for p in receiver.posts) == ["ghost", "phantom"]
+        assert _outcomes(counted) == [outcome] * 2
+
+        await client.get("/scopes/ghost/data")
+        await _posts_end()
+
+    assert _outcomes(counted) == [outcome] * 3
+    assert loop_errors == []
+
+
+def _scopes_posted(receiver: _Receiver) -> list[str]:
+    return [post["body"]["scope_id"] for post in receiver.posts]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("counted")
+async def test_a_scope_posted_again_is_the_last_to_be_forgotten(
+    receiver: _Receiver, clock: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit forgets the scope whose last POST began first.
+
+    Mutation: leaving ghost where its failed POST had put it, it is forgotten before b, and
+    posted a third time.
+    """
+    monkeypatch.setattr(missing_scope, "_WEBHOOK_TRACKED_MAX", 2)
+
+    async with _client() as client:
+        await _a_post_that_ends("rejected", client, receiver, monkeypatch, clock)
+        for seconds, scope_id in ((1.0, "b"), (9.0, "ghost"), (1.0, "c"), (1.0, "ghost")):
+            clock[0] += seconds
+            await client.get(f"/scopes/{scope_id}/data")
+            await _posts_end()
+
+    assert _scopes_posted(receiver) == ["ghost", "b", "ghost", "c"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("counted")
+async def test_a_post_that_fails_late_keeps_its_scope_s_place(
+    receiver: _Receiver, clock: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit forgets the scope whose last POST began first, whenever that one failed.
+
+    Mutation: remembering ghost as the last one when its POST fails, the limit forgets b
+    instead, and b is posted again inside its window.
+    """
+    monkeypatch.setattr(missing_scope, "_WEBHOOK_TRACKED_MAX", 2)
+    held = receiver.answers
+    held.clear()
+    receiver.status = 500
+
+    async with _client() as client:
+        await client.get("/scopes/ghost/data")
+        await _until(lambda: receiver.posts)
+        receiver.answers = asyncio.Event()
+        receiver.answers.set()
+        clock[0] += 1.0
+        receiver.status = 204
+        await client.get("/scopes/b/data")
+        await _until(lambda: len(receiver.posts) == 2)
+        receiver.status = 500
+        held.set()
+        await _posts_end()
+        receiver.status = 204
+        for scope_id in ("c", "b"):
+            clock[0] += 1.0
+            await client.get(f"/scopes/{scope_id}/data")
+            await _posts_end()
+
+    assert _scopes_posted(receiver) == ["ghost", "b", "c"]
+
+
+@pytest.mark.asyncio
+async def test_failed_posts_log_one_warning_a_minute_with_their_number(
+    receiver: _Receiver, counted: _Counted, clock: list[float]
+) -> None:
+    """The WARNING names the last scope that failed and why; each other failure is at DEBUG.
+
+    Mutation: a WARNING for each failure; one without the failures since the last one; the
+    minute counted from the last failure.
+    """
+    start = clock[0]
+
+    async with _client() as client:
+        with capture_records() as logs:
+            for seconds, scope_id, status in (
+                (0.0, "a", 401),
+                (1.0, "b", 401),
+                (59.9, "c", 401),
+                (60.0, "d", 503),
+                (61.0, "e", 503),
+            ):
+                clock[0] = start + seconds
+                receiver.status = status
+                await client.get(f"/scopes/{scope_id}/data")
+                await _posts_end()
+    lines = [
+        (r["level"].name, r["message"].removeprefix(_NOT_REPORTED))
+        for r in starting_with(logs.emitted, _NOT_REPORTED)
+    ]
+
+    def note(count: int) -> str:
+        return f" (failed since the last such line: {count}; logged once a minute at most)"
+
+    to = receiver.origin
+    assert lines == [
+        ("WARNING", f"a to {to}: it answered 401{note(1)}"),
+        ("DEBUG", f"b to {to}: it answered 401"),
+        ("DEBUG", f"c to {to}: it answered 401"),
+        ("WARNING", f"d to {to}: it answered 503{note(3)}"),
+        ("DEBUG", f"e to {to}: it answered 503"),
+    ]
+    assert _outcomes(counted) == ["rejected"] * 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("counted", "clock")
+async def test_a_fault_of_the_server_s_own_is_an_error_once_a_minute_beside_the_warning(
+    receiver: _Receiver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutation: one limit for both, the WARNING before it leaves the ERROR out."""
+    receiver.status = 500
+
+    async with _client() as client:
+        with capture_records() as logs:
+            await client.get("/scopes/a/data")
+            await _posts_end()
+            monkeypatch.setattr(missing_scope.aiohttp, "ClientSession", _BrokenSession)
+            for scope_id in ("b", "c"):
+                await client.get(f"/scopes/{scope_id}/data")
+                await _posts_end()
+
+    levels = [r["level"].name for r in starting_with(logs.emitted, _NOT_REPORTED)]
+    assert levels == ["WARNING", "ERROR", "DEBUG"]
 
 
 @pytest.mark.asyncio
@@ -386,26 +658,36 @@ async def test_a_redirect_is_not_followed_and_the_token_goes_nowhere_else(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("clock")
 async def test_at_most_a_hundred_posts_at_once_and_a_shed_scope_is_posted_later(
     receiver: _Receiver, counted: _Counted, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Only a scope that is due counts as shed.
+
+    Mutation: looking at the limit first counts the requests for ghost, whose POST is under way,
+    and for known, which was posted, too.
+    """
     monkeypatch.setattr(missing_scope, "_WEBHOOK_MAX_INFLIGHT", 1)
-    receiver.answers.clear()
 
     async with _client() as client:
-        await client.get("/scopes/ghost/policy")
-        await client.get("/scopes/phantom/policy")
-        assert _outcomes(counted) == ["shed"]
+        await client.get("/scopes/known/policy")
+        await _posts_end()
+        receiver.answers.clear()
+        for scope_id in ("ghost", "ghost", "known", "phantom"):
+            await client.get(f"/scopes/{scope_id}/policy")
+        assert _outcomes(counted) == ["sent", "shed"]
         receiver.answers.set()
-        await _until(lambda: _outcomes(counted) == ["shed", "sent"])
+        await _posts_end()
         await client.get("/scopes/phantom/policy")
-        await _until(lambda: _outcomes(counted) == ["shed", "sent", "sent"])
+        await _posts_end()
 
-    assert [p["body"]["scope_id"] for p in receiver.posts] == ["ghost", "phantom"]
+    assert _outcomes(counted) == ["sent", "shed", "sent", "sent"]
+    assert _scopes_posted(receiver) == ["known", "ghost", "phantom"]
 
 
 def test_the_cap_is_a_hundred() -> None:
     assert missing_scope._WEBHOOK_MAX_INFLIGHT == 100
+    assert missing_scope._WEBHOOK_TRACKED_MAX == 10_000
     assert missing_scope._WEBHOOK_WINDOW_SECONDS == 300.0
     assert missing_scope._WEBHOOK_TIMEOUT_SECONDS == 5.0
 
@@ -435,13 +717,15 @@ def test_the_printed_configuration_shows_neither_the_url_nor_the_token(
     assert "path-secret-value" not in config.debug_repr()
 
 
+@pytest.mark.parametrize("status", [204, 500], ids=["sent", "rejected"])
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("counted")
 async def test_the_scopes_remembered_are_bounded(
-    receiver: _Receiver, monkeypatch: pytest.MonkeyPatch, clock: list[float]
+    receiver: _Receiver, monkeypatch: pytest.MonkeyPatch, clock: list[float], status: int
 ) -> None:
     """The oldest scope is forgotten first, and may then be posted again inside its window."""
     monkeypatch.setattr(missing_scope, "_WEBHOOK_TRACKED_MAX", 2)
+    receiver.status = status
 
     async with _client() as client:
         for scope_id in ("a", "b", "c", "a", "c"):

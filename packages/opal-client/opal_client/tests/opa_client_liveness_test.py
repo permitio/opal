@@ -329,6 +329,38 @@ async def test_unhealthy_when_engine_hangs_then_recovers(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
+async def test_an_engine_that_is_away_is_looked_at_every_second(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """However long the interval is, `/healthy` says soon that the engine is back."""
+    clock = LoopClock()
+    async with (
+        _toggle_server() as (server, base_url),
+        _override_config(
+            POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
+            POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=_AN_HOUR,
+            POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=_AN_HOUR,
+        ),
+    ):
+        client = _make_client(base_url)
+        _record_successful_transactions(client)
+        samples = _watch_samples(monkeypatch, client)
+        server.mode = _ToggleHealthServer.UNHEALTHY_5XX
+        try:
+            await client.start_liveness_probe()
+            assert [await _next_sample(samples), await _next_sample(samples)] == [False, False]
+            clock.advance(1.1)
+            assert await _next_sample(samples) is False
+
+            server.mode = _ToggleHealthServer.HEALTHY
+            clock.advance(1.1)
+            assert await _next_sample(samples) is True
+            assert await client.is_healthy() is True
+        finally:
+            await client.stop_liveness_probe()
+
+
+@pytest.mark.asyncio
 async def test_unhealthy_when_engine_url_unreachable_connection_refused() -> None:
     """OPA process gone (connection refused) -> probe trips to unhealthy."""
     unused_port = free_port()

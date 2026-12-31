@@ -46,6 +46,24 @@ overrides:
   # cheerio, cheerio-select, css-select and htmlparser2 all resolve a patched 4.x.
   domutils: 4.1.2
 
+# Advisories that `pnpm audit` in CI passes over. List one only when no release fixes it and the
+# site is not exposed to it, with the reason, and remove it once a fixed release can be taken.
+auditConfig:
+  ignoreGhsas:
+    # html-minifier-terser, every release up to 8.0.0, the latest: no release fixes these. 7.2.0
+    # comes with @docusaurus/bundler, 6.1.0 with html-webpack-plugin. Both minify the pages of
+    # this site while it is built, so their only input is this repository's own docs. Neither
+    # runs in the published site, and no OPAL package or image holds them. Remove the ids once
+    # a release fixes them and Docusaurus accepts it, or an override can force it.
+    - GHSA-64vc-xmc6-68xc
+    - GHSA-8hjf-fpv2-qp3w
+    - GHSA-8qm5-hj8f-2jcg
+    - GHSA-fqqw-8w82-9whr
+    - GHSA-rhj3-8v7v-9x9v
+    - GHSA-w94h-pxwq-2r67
+    - GHSA-xj2w-hgmw-33h3
+    - GHSA-xwg2-h89f-j6f4
+
 # Build-script permissions (pnpm blocks postinstall scripts by default).
 #   @parcel/watcher - native module for fast file-watching in `pnpm start`; allowed.
 #   core-js         - postinstall only prints a funding message; not built.

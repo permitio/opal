@@ -8,6 +8,10 @@ from pydantic import ConfigDict, Field, ValidationInfo, field_validator
 # was stored, so that a scope stored before ids were checked is still read.
 STORED_SCOPE_CONTEXT = {"stored_scope": True}
 
+# The largest revision: a signed 64-bit integer's, which every JSON reader and
+# database a writer may keep it in can hold.
+_MAX_REVISION = 2**63 - 1
+
 
 def scope_id_refusal(scope_id: str) -> str | None:
     """Why ``scope_id`` cannot be a new scope's id; None when it can.
@@ -41,6 +45,18 @@ class Scope(BaseSchema):
     data: DataSourceConfig = Field(
         DataSourceConfig(entries=[]), description="Data source configuration"
     )
+    # Left out of every dump while it is None, so the record of a scope that has
+    # none is stored as it was before there were revisions.
+    revision: int | None = Field(
+        None,
+        ge=0,
+        le=_MAX_REVISION,
+        strict=True,
+        exclude_if=lambda value: value is None,
+        description="The number the writer of the scopes gives this version of the "
+        "scope, higher for each newer one: a PUT with a lower revision than the "
+        "stored scope's is ignored",
+    )
 
     @field_validator("scope_id")
     @classmethod
@@ -55,3 +71,36 @@ class Scope(BaseSchema):
         if refusal is not None:
             raise ValueError(refusal)
         return scope_id
+
+
+class ScopeSummary(BaseSchema):
+    """A scope as GET /scopes/summary lists it, without its data entries and credentials."""
+
+    scope_id: str = Field(..., description="Scope ID")
+    url: str = Field(..., description="The policy source's URL, with the credentials in it masked")
+    branch: str = Field(..., description="The branch the scope follows")
+    revision: int | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="The scope's revision, left out when it has none",
+    )
+    commit: str | None = Field(
+        ...,
+        description="The head of the branch in the clone of the server that answers, "
+        "or null when that server has none",
+    )
+
+
+class ScopeSummaryPage(BaseSchema):
+    """An answer of GET /scopes/summary: some of the stored scopes, sorted by id."""
+
+    scopes: list[ScopeSummary] = Field(..., description="The scopes, sorted by id")
+    unreadable: list[str] = Field(
+        ...,
+        description="The ids between them whose stored record the server cannot read, sorted",
+    )
+    next: str | None = Field(
+        ...,
+        description="The last id looked at, to ask for the scopes after it, or null when "
+        "there are no more",
+    )

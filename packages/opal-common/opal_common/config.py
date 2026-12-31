@@ -292,6 +292,19 @@ class OpalCommonConfig(Confi):
         finite=True,
         above=0,
     )
+    HTTP_FETCHER_SECOND_REQUEST_AFTER = confi.float(
+        "HTTP_FETCHER_SECOND_REQUEST_AFTER",
+        0,
+        description="Seconds without a byte from the source after which the HTTP fetch provider "
+        "sends the same request again, beside the first. The first answer that arrives whole is "
+        "used, and the other request is ended. While both are silent, a new one takes the place "
+        "of the second after twice as long, four times as long and so on, until "
+        "HTTP_FETCHER_TIMEOUT ends the first. An error to a later request ends only that one. "
+        "Only for a GET without data. 0 (the default), or HTTP_FETCHER_TIMEOUT or more, turns it "
+        "off. A number below 0, inf or nan stops OPAL at start.",
+        finite=True,
+        at_least=0,
+    )
     DATA_UPDATE_ALLOWED_HOSTS = confi.list(
         "DATA_UPDATE_ALLOWED_HOSTS",
         [],

@@ -49,13 +49,31 @@ WEBSOCKET_MESSAGES_ENV = "DD_TRACE_WEBSOCKET_MESSAGES_ENABLED"
 LEGACY_WEBSOCKET_ENV = "DD_ASGI_TRACE_WEBSOCKET"
 
 
+def _tracing_turned_off() -> bool:
+    """Whether ddtrace's own settings turn tracing off, as DD_TRACE_ENABLED=false does.
+
+    With DD_APM_TRACING_ENABLED=false, a tracer that serves one of ddtrace's
+    security products is not "enabled" either, yet it makes the spans that
+    product reads: that is not off.
+    """
+    apm_tracing = os.environ.get("DD_APM_TRACING_ENABLED", "true").lower()
+    return not tracer.enabled and apm_tracing in ("1", "true", "yes", "on")
+
+
 def configure_apm(
     enable_apm: bool,  # noqa: FBT001  # opal-server passes it positionally
     _service_name: str,  # ddtrace reads DD_SERVICE instead
 ) -> None:
-    """Enable Datadog APM and install the DropRootPathTraces filter."""
+    """Enable Datadog APM and install the DropRootPathTraces filter.
+
+    Does nothing when ddtrace's own settings turn tracing off.
+    """
     if not enable_apm:
         logger.info("Datadog APM disabled")
+        return
+    # tracer.configure, below, turns a tracer on that DD_TRACE_ENABLED=false turned off.
+    if _tracing_turned_off():
+        logger.info("Datadog APM is off: ddtrace's settings disable it (DD_TRACE_ENABLED=false)")
         return
 
     logger.info("Enabling Datadog APM")

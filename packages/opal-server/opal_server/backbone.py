@@ -9,6 +9,7 @@ publishes for clients while the backbone is in a gap (``BROADCAST_FREEZE_ON_DISC
 from typing import TYPE_CHECKING, Any, override
 
 from fastapi_websocket_pubsub import PubSubEndpoint
+from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.topics.utils import POLICY_PREFIX
@@ -39,6 +40,23 @@ def backbone_is_postgres(uri: object) -> bool:
         return False
     scheme = uri.split("://", 1)[0].lower()
     return scheme.split("+", 1)[0] in ("postgres", "postgresql")
+
+
+def broadcast_bytes(topic: str, payload: object) -> int:
+    """How many bytes the broadcast of ``payload`` on ``topic`` takes on the backbone.
+
+    That is as the broadcaster sends it (with a notifier id of its own), to compare with
+    ``POSTGRES_NOTIFY_MAX_BYTES``.
+
+    Args:
+        topic: The topic, with its prefix.
+        payload: The data published, JSON-serializable.
+
+    Returns:
+        The size in bytes.
+    """
+    notification = BroadcastNotification(notifier_id="0" * 32, topics=[topic], data=payload)
+    return len(notification.model_dump_json().encode())
 
 
 def topic_for_log(topic: object) -> object:
@@ -95,6 +113,10 @@ def frozen_publish_kind(topics: str | Sequence[object] | None) -> str:
     return "other"
 
 
+class PublishFrozenError(Exception):
+    """A backbone gap froze a publish: no client got it, and none will."""
+
+
 class FreezingPubSubEndpoint(PubSubEndpoint):
     """The library's endpoint, which freezes the server's publishes for clients in a backbone gap.
 
@@ -110,13 +132,15 @@ class FreezingPubSubEndpoint(PubSubEndpoint):
 
     A worker freezes in every gap: before its first subscription too, and when the other workers
     kept theirs. Those workers' clients are not resynced then, and get a frozen update only once
-    it is published again. A worker whose broadcaster runs no reader, as one without clients may
+    it is published again, as the scopes API does with the data entries of a ``PUT /scopes``
+    after the gap. A worker whose broadcaster runs no reader, as one without clients may
     be outside scopes mode, has no gap: the library holds its publish for the other workers.
 
     Topics prefixed ``__`` and ``freeze_exempt_topics`` are never frozen: they carry the
-    coordination of the servers (statistics, keepalive, the git webhook trigger, the scopes'
-    cache purge), which no resync rebuilds. Publishes of ``/ws`` peers do not come through
-    ``publish`` and are not frozen.
+    coordination of the servers (statistics, keepalive, the git webhook trigger with the scope
+    refreshes and announced commits, the scopes' cache purge, the refused scopes), which no
+    resync rebuilds. Publishes of ``/ws`` peers do not come through ``publish`` and are not
+    frozen.
     """
 
     def __init__(
@@ -173,6 +197,27 @@ class FreezingPubSubEndpoint(PubSubEndpoint):
 
         A frozen publish reaches no client; it is logged and counted.
         """
+        if not self._froze(topics):
+            await super().publish(topics, data)
+
+    async def publish_or_raise(self, topics: str | list[str], data: object = None) -> None:
+        """Publish ``data`` on ``topics`` as ``publish`` does, and raise when a gap freezes it.
+
+        For a caller that publishes again later. The question and the publish are one step: no
+        other task runs between them, so no gap can open there. One that opens during the
+        publish finds it on its way to this worker's clients, and the library holds it for the
+        other workers.
+
+        Raises:
+            PublishFrozenError: The backbone is in a gap. No client got the publish.
+        """
+        if self._froze(topics):
+            msg = "the broadcaster backbone is in a gap, which freezes the publish"
+            raise PublishFrozenError(msg)
+        await super().publish(topics, data)
+
+    def _froze(self, topics: str | Sequence[str]) -> bool:
+        """Whether a gap freezes a publish on ``topics`` made now, which this logs and counts."""
         in_gap = self._in_gap()
         if in_gap and self.broadcaster is not None and not self._is_exempt(topics):
             gap = self.broadcaster.gap_count
@@ -190,10 +235,10 @@ class FreezingPubSubEndpoint(PubSubEndpoint):
                 topics=topics_for_log([topics] if isinstance(topics, str) else topics),
                 count=self._frozen_in_gap,
             )
-            return
+            return True
         if self._frozen_in_gap and not in_gap:
             self._log_gap_summary()
-        await super().publish(topics, data)
+        return False
 
     def _log_gap_summary(self) -> None:
         count, self._frozen_in_gap = self._frozen_in_gap, 0

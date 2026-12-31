@@ -1,4 +1,4 @@
-from collections.abc import Iterable  # noqa: TC003  # inspect.signature evaluates signatures at runtime
+from collections.abc import Callable, Iterable  # noqa: TC003  # inspect.signature evaluates signatures at runtime
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
@@ -22,8 +22,9 @@ if TYPE_CHECKING:
     from jwt.algorithms import AllowedPublicKeys
 
 #: One count per token verified, tagged with its ``result`` (``ok``,
-#: ``expired``, ``revoked``, ``unknown_kid``, ``invalid``) and its ``kid``: a
-#: configured key id, ``none`` (the token has none) or ``unknown``.
+#: ``expired``, ``revoked``, ``before_cutoff``, ``unknown_kid``, ``invalid``)
+#: and its ``kid``: a configured key id, ``none`` (the token has none) or
+#: ``unknown``.
 VERIFIED_METRIC = "opal_server.auth.verified"
 
 
@@ -238,6 +239,7 @@ class JWTVerifier:
         self._issuer = issuer
         self._require_exp = require_exp
         self._revoked_token_ids = frozenset(_token_id(token_id) for token_id in revoked_token_ids)
+        self._cutoff_check: Callable[[JWTClaims], bool] | None = None
         self._enabled = True
         self._key_set: KeySet | None = None
         self._verify_public_key()
@@ -347,8 +349,31 @@ class JWTVerifier:
         if self._is_revoked(claims):
             self._count("revoked", kid_tag)
             raise Unauthorized(description="Access token is revoked")
+        if self.is_before_cutoff(claims):
+            self._count("before_cutoff", kid_tag)
+            raise Unauthorized(description="Access token was issued before its scope's cutoff")
         self._count("ok", kid_tag)
         return claims
+
+    def set_cutoff_check(self, check: Callable[[JWTClaims], bool]) -> None:
+        """Refuse from now on every token for whose claims ``check`` answers True.
+
+        Without one, no token is refused for when it was issued.
+
+        Args:
+            check: Told the claims of each token that is otherwise accepted, on whichever
+                thread verifies it; whether the token was issued before a cutoff that
+                applies to it.
+        """
+        self._cutoff_check = check
+
+    def is_before_cutoff(self, claims: JWTClaims) -> bool:
+        """Whether the check of ``set_cutoff_check`` refuses a token with ``claims`` now.
+
+        For a token that was accepted before, whose connection is still open. False without
+        a check.
+        """
+        return self._cutoff_check is not None and self._cutoff_check(claims)
 
     @staticmethod
     def _count(result: str, kid_tag: str) -> None:

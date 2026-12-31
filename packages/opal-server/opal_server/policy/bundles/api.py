@@ -20,7 +20,7 @@ from git.repo import Repo
 from opal_common.async_utils import run_sync, run_to_its_end
 from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI reads it at runtime
 from opal_common.git_utils.branch_tracker import last_fetch_time
-from opal_common.git_utils.bundle_maker import BundleMaker
+from opal_common.git_utils.bundle_maker import BundleMaker, PolicyFileNotUtf8Error
 from opal_common.git_utils.commit_viewer import CommitViewer
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder
 from opal_common.logger import logger
@@ -33,6 +33,7 @@ from opal_server.git_fetcher import (
     base_hash_not_reached,
     diff_base_commit,
 )
+from opal_server.policy_refusals import RefusalLog, file_not_utf8_refusal
 from opal_server.shared_builds import SharedBuilds
 
 if TYPE_CHECKING:
@@ -427,6 +428,8 @@ class _PolicyBuild:
 # The builds of bundles of the policy repo under way on this worker: requests
 # for the same bundle at the same time share one.
 _policy_builds: SharedBuilds[_PolicyBuild, PolicyBundle] = SharedBuilds("policy bundle")
+# Which requests refused for a policy file that is not UTF-8 this worker logs.
+_refusals = RefusalLog()
 
 
 async def _build_policy_bundle(build: _PolicyBuild) -> PolicyBundle:
@@ -486,7 +489,8 @@ async def get_policy(
     The request reads the clone to find which bundle that is: the head, the
     commit to diff it from, and the folders (``path``). It then waits for
     the build of that bundle, without the clone: requests for the same bundle
-    at the same time share one build (_policy_builds).
+    at the same time share one build (_policy_builds). A commit with a policy
+    file that is not UTF-8 is a 409.
     """
     # What reads the clone runs on a thread: _open_clone closes the request's
     # repo, so a cancelled request waits for the thread to be done with it.
@@ -508,4 +512,7 @@ async def get_policy(
             manifest=opal_server_config.POLICY_REPO_MANIFEST_PATH,
             bundle_ignore=_optional_tuple(opal_server_config.BUNDLE_IGNORE),
         )
-    return await _policy_builds.run(build, partial(_build_policy_bundle, build))
+    try:
+        return await _policy_builds.run(build, partial(_build_policy_bundle, build))
+    except PolicyFileNotUtf8Error as exc:
+        raise file_not_utf8_refusal(exc, _refusals, "file", "The policy repo's policy") from exc

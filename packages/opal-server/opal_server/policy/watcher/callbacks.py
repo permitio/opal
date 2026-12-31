@@ -1,7 +1,7 @@
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from git import Repo
 from opal_common.async_utils import run_sync
 from opal_common.git_utils.commit_viewer import (
@@ -22,15 +22,23 @@ from opal_common.topics.utils import policy_topics, remove_prefix
 from opal_server.backbone import (
     POSTGRES_NOTIFY_MAX_BYTES,
     backbone_is_postgres,
+    broadcast_bytes,
 )
 from opal_server.config import opal_server_config
 
 if TYPE_CHECKING:
     import os
-    from pathlib import Path
 
     from git.objects import Commit
     from opal_common.topics.publisher import TopicPublisher
+
+
+def _as_text(path: Path) -> Path:
+    """``path`` of a commit's tree as a diff names it, with U+FFFD for each byte not UTF-8.
+
+    The tree has a lone surrogate for each, which JSON, and so a notification, cannot hold.
+    """
+    return Path(str(path).encode(errors="surrogateescape").decode(errors="replace"))
 
 
 def create_update_all_directories_in_repo(
@@ -68,7 +76,7 @@ def create_update_all_directories_in_repo(
 
         else:
             file_filter = predicate
-        all_paths = [p.path for p in list(viewer.files(file_filter))]
+        all_paths = [_as_text(file.path) for file in viewer.files(file_filter)]
         directories = PathUtils.intermediate_directories(all_paths)
         logger.info(
             "Publishing policy update, directories: {directories}",
@@ -148,18 +156,11 @@ def create_policy_update(
         return PolicyUpdateMessageNotification(topics=topics, update=message)
 
 
-def _broadcast_bytes(topic: str, update: PolicyUpdateMessage) -> int:
-    """Return how many bytes the broadcast of ``update`` on ``topic`` takes.
-
-    The size is that of the broadcast the broadcaster sends to the backbone
-    (with a notifier id of its own).
-    """
-    note = BroadcastNotification(notifier_id="0" * 32, topics=[topic], data=update.model_dump())
-    return len(note.model_dump_json().encode())
-
-
 def publications_of(
-    notification: PolicyUpdateMessageNotification, topic_prefix: str = ""
+    notification: PolicyUpdateMessageNotification,
+    topic_prefix: str = "",
+    *,
+    level: str = "WARNING",
 ) -> list[PolicyUpdateMessageNotification]:
     """Return what to publish for ``notification``.
 
@@ -180,6 +181,7 @@ def publications_of(
     Args:
         notification: The policy update to publish.
         topic_prefix: What the publisher puts before each topic.
+        level: The level of the line logged for a notification that is split.
 
     Returns:
         The notifications to publish.
@@ -188,10 +190,11 @@ def publications_of(
         return [notification]
     update = notification.update
     longest_topic = max(notification.topics, key=len)
-    size = _broadcast_bytes(topic_prefix + longest_topic, update)
+    size = broadcast_bytes(topic_prefix + longest_topic, update.model_dump())
     if size < POSTGRES_NOTIFY_MAX_BYTES:
         return [notification]
-    logger.warning(
+    logger.log(
+        level,
         "A policy update of {count} directories would broadcast {size} bytes on a "
         "topic, too big for Postgres's NOTIFY (it takes less than {limit}): each "
         "policy topic is published with its own directory only. An opal-client "

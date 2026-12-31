@@ -28,9 +28,11 @@ from fastapi import FastAPI
 from opal_common.git_utils.bundle_maker import BundleMaker
 from opal_common.git_utils.commit_viewer import CommitViewer
 from opal_common.schemas.policy import PolicyBundle
+from opal_common.tests.log_capture import capture_records
 from opal_common.tests.loop_clock import loop_turns
 from opal_server.config import opal_server_config
 from opal_server.policy.bundles import api as bundles_api
+from opal_server.policy_refusals import RefusalLog
 from opal_server.shared_builds import SharedBuilds
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -39,11 +41,11 @@ AUTHOR = git.Actor("test", "test@example.com")
 _GIVE_UP_SECONDS = 30
 
 
-def _commit(repo: git.Repo, relpath: str, contents: str) -> str:
+def _commit(repo: git.Repo, relpath: str, contents: bytes) -> str:
     assert repo.working_tree_dir is not None
     path = Path(repo.working_tree_dir) / relpath
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(contents)
+    path.write_bytes(contents)
     repo.index.add([relpath])
     return repo.index.commit(f"update {relpath}", author=AUTHOR, committer=AUTHOR).hexsha
 
@@ -56,8 +58,8 @@ def first_commit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", clone.name)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_REUSE_CLONE_PATH", True)
     with git.Repo.init(clone) as repo:
-        first = _commit(repo, "root.rego", "package root\n")
-        _commit(repo, "team/team.rego", "package team\n")
+        first = _commit(repo, "root.rego", b"package root\n")
+        _commit(repo, "team/team.rego", b"package team\n")
     return first
 
 
@@ -266,6 +268,41 @@ async def test_a_failed_build_fails_the_requests_that_waited_for_it_and_no_later
     assert all(error is not original for error in errors)
     assert _module_paths(later) == ["root.rego", "team/team.rego"]
     assert builds.made == ["full", "full"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_diff", [False, True], ids=["full", "diff"])
+async def test_every_request_that_shares_the_build_is_refused_for_a_file_that_is_not_utf8(
+    client: httpx2.AsyncClient,
+    first_commit: str,
+    builds: _Builds,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    is_diff: bool,
+) -> None:
+    """Each gets a 409 that names the commit, and one line in the log names the file.
+
+    Mutation: without the route's arm for the error, each request raises it: a 500.
+    """
+    monkeypatch.setattr(bundles_api, "_refusals", RefusalLog())
+    clone = Path(opal_server_config.POLICY_REPO_CLONE_PATH)
+    with git.Repo(clone / opal_server_config.POLICY_REPO_CLONE_FOLDER_PREFIX) as repo:
+        refused_commit = _commit(repo, "latin.rego", b"package latin\n# name-\xe9\n")
+    params = {"base_hash": first_commit} if is_diff else {}
+
+    with capture_records() as logs:
+        requests = [asyncio.create_task(client.get("/policy", params=params)) for _ in range(3)]
+        await builds.all_waiting(3)
+        builds.go.set()
+        refused = await asyncio.gather(*requests)
+
+    assert [answer.status_code for answer in refused] == [409] * 3
+    [detail] = {answer.json()["detail"] for answer in refused}
+    assert refused_commit in detail
+    assert "latin" not in detail
+    [error] = [line["message"] for line in logs.emitted if line["level"].name == "ERROR"]
+    assert f"'latin.rego' in commit {refused_commit}" in error
+    assert builds.made == ["diff" if is_diff else "full"]
 
 
 @pytest.fixture

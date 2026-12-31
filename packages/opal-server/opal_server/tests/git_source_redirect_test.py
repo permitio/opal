@@ -429,7 +429,7 @@ async def test_a_refused_redirect_s_log_line_says_what_can_fix_it(
 
     [line] = [r["message"] for r in logs.emitted if r["message"].startswith("Refused to clone ")]
     if lifted_by is None:
-        assert line.endswith(" Only a change to the scope's source fixes this.")
+        assert " Only a change to the scope's source fixes this. (repo:" in line
     else:
         assert lifted_by in line
         assert "Only a change" not in line
@@ -499,16 +499,15 @@ async def test_a_redirect_whose_lookup_the_resolver_could_not_do_is_no_refusal(
     """A redirect whose host the resolver did not answer for fails the op on the server's side.
 
     The resolver did not answer for the redirect's host: that says nothing
-    of it, so the op fails on the server's side (GitCliLocalError, reason
+    of it, so the op fails on the server's side (GitCliLookupError, reason
     local, no backoff), naming the host and the resolver's error.
     """
     redirector.routes["/repo.git" + _SUFFIX] = f"http://{_UNANSWERED}/repo.git" + _SUFFIX
     fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
 
-    with pytest.raises(git_cli.GitCliLocalError) as failed:
+    with pytest.raises(git_cli.GitCliLookupError) as failed:
         await fetcher._clone_measured()
 
-    assert not isinstance(failed.value, git_cli.GitCliRefusedSourceError)
     message = str(failed.value)
     assert _UNANSWERED in message
     assert _RESOLVER_DOWN in message

@@ -236,6 +236,20 @@ async def test_a_file_that_shares_its_path_with_nothing_is_written_in_one_reques
     assert opa.data == {"x": {"k": 2, "m": 1}, "users": {"bob": 1}}
 
 
+@pytest.mark.asyncio
+async def test_a_commit_that_changes_no_data_file_writes_no_data(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    files = {"x/data.json": {"k": 1}, "y/data.json": {"n": 1}}
+    await client.load(files)
+    opa.writes.clear()
+
+    await client.update(files)
+
+    assert opa.writes == []
+    assert opa.data == {"x": {"k": 1}, "y": {"n": 1}}
+
+
 async def _put_users(store: OpaClient, folder: str) -> None:
     await store.set_policy_data({"bob": "viewer"}, path=f"{folder}/users")
 

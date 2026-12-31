@@ -7,7 +7,9 @@ an entry with each of the others.
 import asyncio
 import random
 from typing import Any, NamedTuple, override
+from unittest.mock import AsyncMock
 
+import pydantic
 import pytest
 from opal_client import data as client_data
 from opal_client.data import pending_entries
@@ -15,8 +17,9 @@ from opal_client.data.pending_entries import PendingEntries, PendingEntry, Write
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common import synchronization
-from opal_common.schemas.data import DataSourceEntry, DataUpdate, JsonableValue
+from opal_common.schemas.data import DataSourceConfig, DataSourceEntry, DataUpdate, JsonableValue
 from opal_common.schemas.store import JSONPatchAction
+from opal_common.tests.loop_clock import loop_turns
 from opal_common.tests.work_count import counted_work
 
 # spellings of few paths, so that many of them overlap
@@ -116,6 +119,7 @@ class _History:
         self._monkeypatch = monkeypatch
         self._is_split = self._rng.random() < 0.5
         self._entries = PendingEntries()
+        self._entries.start_config_load([])
         self._scan = _Scan()
         self.replaced = 0
         self.kept = 0
@@ -148,7 +152,7 @@ class _History:
         is_of_config = self._rng.random() < 0.1
         return PendingEntry(
             entry=entry,
-            update=DataUpdate(entries=[entry]),
+            update=DataUpdate(id=str(write.order), entries=[entry]),
             write=write,
             config_load=self._entries.config_load if is_of_config else None,
         )
@@ -207,8 +211,18 @@ class _History:
             items = [item for item in asked if item in self._scan.queued]
             self._entries.end_turns(*asked)
         elif how == "config":
-            items = [item for item in self._scan.unsaved() if item.config_load is not None]
-            self._entries.start_config_load()
+            of_config = [item for item in self._scan.unsaved() if item.config_load is not None]
+            waiting = [item for item in of_config if item in self._scan.queued]
+            newer = [item.entry for item in waiting[::2]]
+            # of those with the same entry the one that came first goes on
+            goes_on = [
+                item
+                for place, item in enumerate(waiting)
+                if item.entry in newer
+                and all(item.entry != earlier.entry for earlier in waiting[:place])
+            ]
+            items = [item for item in of_config if item not in goes_on]
+            self._entries.start_config_load(newer)
         else:
             items = list(self._scan.late)
             self._entries.clear()
@@ -295,6 +309,43 @@ async def test_twice_as_many_patches_take_about_twice_the_work(
         ]
         with counted_work(client_data, synchronization) as work:
             await _save_burst(entries, in_one_update=in_one_update)
+        steps.append(work.steps)
+
+    assert 0 < steps[1] < 2.5 * steps[0]
+
+
+@pytest.mark.asyncio
+async def test_a_reload_of_twice_as_many_sources_takes_about_twice_the_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Older loads still wait then, and each entry is looked for in the newer configuration."""
+    answers = asyncio.Event()
+
+    async def handle_url(*_args: object, **_kwargs: object) -> dict[str, JsonableValue]:
+        await answers.wait()
+        return {}
+
+    steps = []
+    for sources in (100, 200):
+        answers.clear()
+        updater = DataUpdater(
+            policy_store=_Store(), data_topics=["policy_data"], should_send_reports=False
+        )
+        monkeypatch.setattr(updater._data_fetcher, "handle_url", handle_url)
+        entries = [
+            {"url": f"{URL}{number}", "topics": ["policy_data"], "dst_path": f"/t{number}"}
+            for number in range(sources)
+        ]
+        configurations = [DataSourceConfig(entries=entries) for _ in range(3)]
+        config = AsyncMock(side_effect=configurations)
+        monkeypatch.setattr(updater, "get_policy_data_config", config)
+        with counted_work(client_data, pydantic) as work:
+            for _ in range(3):
+                await updater.get_base_policy_data()
+                await loop_turns()
+            answers.set()
+            await updater._tasks.shutdown()
+        assert updater.data_sources_loaded
         steps.append(work.steps)
 
     assert 0 < steps[1] < 2.5 * steps[0]

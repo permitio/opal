@@ -38,6 +38,7 @@ from opal_server.config import opal_server_config
 from opal_server.git_cli import (
     GitCliError,
     GitCliLocalError,
+    GitCliLookupError,
     GitCliRefusedSourceError,
     cli_clone,
     cli_fetch,
@@ -766,7 +767,7 @@ async def test_a_default_scope_stored_with_an_empty_url_is_refused(
     assert git_ops == []
     assert failures == [{"op": "clone", "reason": "source_refused"}]
     [error] = _errors(logs)
-    assert error.endswith("for scope default: the source's URL is empty")
+    assert "for scope default: the source's URL is empty (repo:" in error
 
 
 # --- the git command line's transports and redirects ------------------------
@@ -1404,7 +1405,7 @@ def test_a_name_with_no_address_is_still_refused(
     [
         pytest.param(
             socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution"),
-            GitCliLocalError,
+            GitCliLookupError,
             "could not be looked up",
             id="EAI_AGAIN",
         ),
@@ -1437,7 +1438,7 @@ def test_git_s_command_line_refuses_only_a_name_with_no_address(
 
     Where git's command line gets the addresses to connect to: a lookup the
     resolver could not do fails the op on the server's side
-    (GitCliLocalError), and only a name with no address is a refused source
+    (GitCliLookupError), and only a name with no address is a refused source
     (GitCliRefusedSourceError).
     """
     lookup_raises(error)

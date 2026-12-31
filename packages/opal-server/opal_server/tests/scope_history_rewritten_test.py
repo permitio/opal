@@ -5,8 +5,9 @@ It is logged and counted as the policy repository's branch is.
 The policy repository's tracker logs a WARNING and counts
 ``opal_server.policy_repo.history_rewritten`` when a fetch brings a head that
 does not follow the head it had (branch_tracker_test). A scope's sync follows
-such a push too, and says so the same way: one WARNING that names the scope
-and both heads, and the same count, tagged ``repo:scope``. A head that follows
+such a push too, and says so the same way: one WARNING that names the branch
+and both heads, and the same count, tagged ``repo:scope``, however many scopes
+are on the branch. A head that follows
 the old one is no rewrite, and neither is a move of the scope to another
 branch of its repository, whose head follows nothing the scope had.
 
@@ -25,7 +26,10 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_server import git_fetcher
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_repack_test import _SIG, _ScopeRepo
+from opal_server.tests.scope_fakes import git_scope
+from opal_server.tests.scope_leader import Leader
 
 _METRIC = "opal_server.policy_repo.history_rewritten"
 
@@ -88,7 +92,7 @@ async def test_a_force_push_is_logged_and_counted_once(
 
     A force push that replaces the scope's head with a new commit on an
     earlier one, or drops it: the scope follows the new head, one WARNING
-    names the scope and both heads, and the rewrite is counted once.
+    names the branch and both heads, and the rewrite is counted once.
     """
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.sync()  # the clone
@@ -108,7 +112,7 @@ async def test_a_force_push_is_logged_and_counted_once(
     assert _local_head(scope) == new_tip
     lines = _rewritten(captured)
     assert len(lines) == 1, lines
-    assert lines[0].startswith("Scope s1: "), lines[0]
+    assert lines[0].startswith("The history of branch 'master' "), lines[0]
     assert old_tip in lines[0], lines[0]
     assert new_tip in lines[0], lines[0]
     assert counted == [(_METRIC, {"repo": "scope"})]
@@ -118,6 +122,33 @@ async def test_a_force_push_is_logged_and_counted_once(
 
     assert _rewritten(captured) == []
     assert len(counted) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_force_push_on_many_scopes_is_logged_and_counted_once(
+    tmp_path: Path, git_origin: GitOrigin, counted: list[tuple[str, dict[str, str] | None]]
+) -> None:
+    """Every scope's clients are told; the history is walked for the first scope alone.
+
+    A push back to the first head, and the same force push again, are rewrites of their own.
+    """
+    scope_ids = [f"s{n}" for n in range(50)]
+    leader = Leader(tmp_path / "base", [git_scope(s, git_origin.url, "master") for s in scope_ids])
+    old = git_origin.commit()
+    await leader.service.sync_scopes()
+    base = git_origin.repo[old].peel(pygit2.Commit).parent_ids[0]
+    git_origin.repo.references.create("refs/heads/rewritten", base)
+    new = git_origin.commit("rewritten")
+
+    for n, head in enumerate((new, old, new), start=1):
+        git_origin.repo.references["refs/heads/master"].set_target(head)
+        del leader.clients.notices[:]
+        with capture_records() as captured:
+            await leader.service.sync_scopes()
+
+        assert sorted(leader.clients.notices) == sorted((s, head) for s in scope_ids)
+        assert len(_rewritten(captured)) == 1, _rewritten(captured)
+        assert counted == [(_METRIC, {"repo": "scope"})] * n
 
 
 @pytest.mark.asyncio
@@ -227,9 +258,9 @@ async def test_an_old_head_the_clone_cannot_read_is_reported_and_passed(
     [line] = [
         r["message"]
         for r in captured.deployed
-        if r["level"].name == "WARNING" and r["message"].startswith("Scope s1: ")
+        if r["level"].name == "WARNING" and "head" in r["message"]
     ]
-    assert line.startswith("Scope s1: could not tell whether"), line
+    assert line.startswith("Could not tell whether"), line
     assert missing in line, line
     assert new_tip in line, line
     assert counted == []

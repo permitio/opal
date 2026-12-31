@@ -11,6 +11,9 @@ Past it, git is stopped as at the timeout, and the op, which keeps its clone's
 lock, runs git once more, with the whole timeout: a connection that crawls
 stays slow until it ends, and a new one is almost always fast.
 
+``git ls-remote`` runs the same way (cli_list_branches), but once and in no clone: its
+lock is one of its own, and what it lists goes to a file without a name.
+
 Each op holds an flock on its clone (a lock file beside it), which git and the
 git processes it starts inherit: while any of them is alive, in this process
 or in one whose worker died, no other op, repack or cleanup touches that
@@ -47,6 +50,7 @@ import errno
 import fcntl
 import functools
 import hashlib
+import io
 import ipaddress
 import itertools
 import json
@@ -70,10 +74,12 @@ from collections.abc import (
     Container,
     Coroutine,
     Generator,
+    Iterable,
     Sequence,
 )
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from enum import StrEnum
 from http import HTTPStatus
 from pathlib import Path
 from typing import (
@@ -125,6 +131,14 @@ from opal_server.scopes.source_url import (
     local_source_allowed,
     pinned_http_addresses,
 )
+from opal_server.source_trouble import level_of_a_try, level_once_an_hour
+
+
+class RepackMode(StrEnum):
+    """How a repack merges a scope clone's packs: all into one, or the small ones only."""
+
+    full = "full"
+    geometric = "geometric"
 
 
 class GitCliError(RuntimeError):
@@ -161,8 +175,16 @@ class GitCliLocalError(GitCliError):
     had ended, and what it reported is not used), the clone or its remote
     is not there, its directory cannot be set up or put in place,
     SCOPES_GIT_SSH_KNOWN_HOSTS cannot be read, a host name could not be
-    looked up (HostLookupError), or the URL is one git cannot be given
+    looked up (GitCliLookupError), or the URL is one git cannot be given
     safely (128).
+    """
+
+
+class GitCliLookupError(GitCliLocalError):
+    """Raised when a host name of the source could not be looked up (HostLookupError).
+
+    The one local failure that the remote can be the reason for: its name
+    servers may be down with it.
     """
 
 
@@ -189,6 +211,14 @@ class GitCliRefusedSourceError(GitCliLocalError):
     (source_refusal).
 
     Nothing ran; only a change of the source makes it work.
+    """
+
+
+class UnusableBranchListError(GitCliError):
+    """Raised when a remote answered a request for its branches with no list that can be used.
+
+    The list is over MAX_BRANCH_LIST_BYTES, breaks off in the middle of a line,
+    or holds a line that is no branch. It says nothing of any branch.
     """
 
 
@@ -255,6 +285,32 @@ _STDERR_TAIL_CHARS = 2000
 MIN_GIT_VERSION = (2, 32)
 # http.curloptResolve needs 2.37; an older git takes the key and ignores it.
 PIN_GIT_VERSION = (2, 37)
+# TCP keepalives for git's http(s) connections, as ssh has its own (_SSH_OPTIONS): one that
+# the host has forgotten (it restarted, or a firewall between dropped it) ends after about 75
+# seconds, with git's own error rather than at the op's timeout. A host that is alive and says
+# nothing answers them, so only the timeout ends that. They need 2.50; an older git takes the
+# keys and ignores them. The count also needs a git built with libcurl 8.9: without it the
+# kernel's own applies (9 on Linux), and the connection ends after about 150 seconds.
+_HTTP_KEEPALIVE = (
+    ("http.keepAliveIdle", "15"),
+    ("http.keepAliveInterval", "15"),
+    ("http.keepAliveCount", "4"),
+)
+# git repack --geometric is older (2.32). This is the last release that fixed
+# what a scope clone's repack depends on: 2.37 no longer corrupts a repository
+# with a pack size limit, 2.39 no longer deletes a pack marked .keep when an
+# operator's repack.packKeptObjects is on, and 2.42 lists the packs the same
+# way throughout (one can land meanwhile) and removes an old pack's .idx before
+# its .pack, so that a run killed in between leaves no index without its pack.
+# Later fixes are for partial clones, alternates and multi-pack indexes, which
+# no scope clone has.
+GEOMETRIC_GIT_VERSION = (2, 42)
+# The lowest SCOPES_GIT_REPACK_PACK_LIMIT for geometric repacks. A geometric
+# repack leaves packs that each hold at least twice the objects of the next
+# smaller one, so 32 of them would hold over four billion objects: a repack
+# always ends below this many packs, and many fetches below the limit. With a
+# lower limit it could end at the limit, and run again after every fetch.
+GEOMETRIC_MIN_PACK_LIMIT = 32
 # The only variables git inherits, as for the repack: OPAL's own secrets have no
 # business in git's environment, and an inherited GIT_DIR or GIT_WORK_TREE
 # would point git at some other repository. Proxy variables are dropped: a
@@ -276,11 +332,14 @@ _REMOTE_PROTOCOLS = "http:https:ssh:git"
 # the scope preload runs in the gunicorn master, whose SIGCHLD handler reaps
 # every child with waitpid(-1), and subprocess reads 0 for a child that
 # handler reaped first (_Reaper).
-# git's own stdout goes to /dev/null, so the status is all that sh's stdout
-# carries, and no status at all means sh was killed before git's came back.
-_STATUS_SCRIPT = WATCHDOG_SCRIPT + (
-    '"$@" >/dev/null; s=$?; kill -KILL "$w" 2>/dev/null; wait "$w" 2>/dev/null; echo "$s"'
-)
+# git's own stdout goes to /dev/null, or to a file for an op that reads it
+# (_list_script), so the status is all that sh's stdout carries, and no status
+# at all means sh was killed before git's came back.
+_REPORT_STATUS = '; s=$?; kill -KILL "$w" 2>/dev/null; wait "$w" 2>/dev/null; echo "$s"'
+_STATUS_SCRIPT = WATCHDOG_SCRIPT + '"$@" >/dev/null' + _REPORT_STATUS
+# The most a remote's list of its branches may take, a multiple of 512: about
+# 100 bytes a branch.
+MAX_BRANCH_LIST_BYTES = 64 * 1024 * 1024
 # fetch.unpackLimit=1 keeps every object a fetch brings in a pack, which the
 # repack trigger counts (SCOPES_GIT_REPACK_PACK_LIMIT). It holds for the smart
 # transports only: over git's dumb HTTP transport a fetch writes each object it
@@ -314,6 +373,12 @@ _FETCH_ARGS = (
     "--no-auto-maintenance",
     "--no-show-forced-updates",
 )
+# --heads asks for the branches alone, which a remote that speaks protocol v2
+# then sends alone; --refs leaves out the names git makes up for what an
+# annotated tag points at (<name>^{}).
+_LIST_BRANCHES_ARGS = ("ls-remote", "--heads", "--refs")
+# A line of what it prints.
+_LISTED_BRANCH = re.compile(rb"([0-9a-f]{40}|[0-9a-f]{64})\trefs/heads/(.+)\n")
 # git clone writes the remote's refs into packed-refs in one go, where a fetch
 # into a new repository writes one file per ref (half a minute for 60,000
 # branches). core.logAllRefUpdates=false, kept in the clone's config: no
@@ -544,12 +609,13 @@ def free_bytes(path: Path) -> int:
     return usage.f_bavail * usage.f_frsize
 
 
-def low_disk_problem(clones_dir: Path) -> str | None:
+def low_disk_problem(clones_dir: Path, adding: int = 0) -> str | None:
     """Return why no clone or fetch may run into ``clones_dir`` for want of free space.
 
-    Why no clone or fetch may run into ``clones_dir`` now: its filesystem
-    has less free space than SCOPES_GIT_MIN_FREE_BYTES; None when it has
-    enough, the floor is off, or the free space cannot be read.
+    Why no clone or fetch may run into ``clones_dir`` now: its filesystem,
+    with ``adding`` more bytes on it, has less free space than
+    SCOPES_GIT_MIN_FREE_BYTES; None when it has enough, the floor is off, or
+    the free space cannot be read.
     """
     floor = min_free_bytes(clones_dir)
     if not floor:
@@ -559,10 +625,11 @@ def low_disk_problem(clones_dir: Path) -> str | None:
     except OSError as e:
         logger.warning("Could not read the free space of {path}: {err!r}", path=clones_dir, err=e)
         return None
-    if free >= floor:
+    if free - adding >= floor:
         return None
+    left = f" ({free - adding} with {adding:+} in use)" if adding else ""
     return (
-        f"the filesystem of {clones_dir} has {free} bytes free, below "
+        f"the filesystem of {clones_dir} has {free} bytes free{left}, below "
         f"SCOPES_GIT_MIN_FREE_BYTES ({floor} bytes); free some space or lower "
         "OPAL_SCOPES_GIT_MIN_FREE_BYTES"
     )
@@ -604,6 +671,13 @@ class _ClonesSize:
 # again, at most every _RESCAN_SECONDS, before an op is refused or stopped
 # (clones removed meanwhile, and other processes' ops). Per process.
 _clone_sizes: dict[str, _ClonesSize] = {}
+# What a clone's git directory (its absolute path) took on disk apart from its
+# objects, when it was last read whole (measure_clone). With what its objects
+# take, which is cheap to read, it is what the clone takes as its next op
+# starts (_read_disk_watch): a clone of many refs takes long to walk, and is
+# walked once for each op, after it. Per process.
+_apart_from_objects: dict[str, int] = {}
+# Guards both.
 _clone_sizes_lock = threading.Lock()
 # (pid, path) of each size that could not be read and was warned of
 # (_warn_size_unread).
@@ -708,7 +782,7 @@ def clones_total(clones_dir: Path, *, again: bool = False) -> int:
     """Return what the clones in ``clones_dir`` take on disk together.
 
     What the clones in ``clones_dir`` take on disk together: read whole the
-    first time (and with ``again``), else as each op left it (note_clone_size).
+    first time (and with ``again``), else as each op left it (measure_clone).
 
     Off the event loop the first time: it walks every clone.
     """
@@ -723,29 +797,74 @@ def clones_total(clones_dir: Path, *, again: bool = False) -> int:
         return sum(known.sizes.values())
 
 
-def note_clone_size(repo_path: Path) -> None:
-    """Note what the clone at ``repo_path`` takes on disk after an op on it.
+def measure_clone(repo_path: Path) -> int:
+    """Read what the clone at ``repo_path`` takes on disk after an op on it, and note it.
 
-    After an op on the clone at ``repo_path``: what it takes on disk now,
-    for clones_total; nothing without SCOPES_GIT_MAX_TOTAL_CLONE_BYTES, or
-    before the clones were read once.
+    The one whole read of the clone that an op on it needs, for both size
+    limits: the size it returns is held to SCOPES_GIT_MAX_CLONE_BYTES, and
+    noted for where the clone's next op starts from (_read_disk_watch) and,
+    once the clones were read, for clones_total.
 
-    Off the event loop: it walks the
-    clone.
+    Args:
+        repo_path: The clone.
+
+    Returns:
+        The size as git_dir_bytes counts it: 0 for a clone that is gone, and,
+        with nothing read, when neither SCOPES_GIT_MAX_CLONE_BYTES nor
+        SCOPES_GIT_MAX_TOTAL_CLONE_BYTES is set.
+
+    Off the event loop: it walks the clone.
     """
-    if not max_total_clone_bytes():
-        return
-    key = _absolute_path(Path(repo_path).parent)
-    with _clone_sizes_lock:
-        known = _clone_sizes.get(key)
-    if known is None:
-        return
-    size = _disk_bytes(Path(repo_path))
+    total_limit = max_total_clone_bytes()
+    if not total_limit and not max_clone_bytes():
+        return 0
+    repo_path = Path(repo_path)
+    git_dir = repo_path / ".git"
+    size = git_dir_bytes(git_dir)
+    apart = max(size - _objects_bytes(git_dir / "objects"), 0)
     with _clone_sizes_lock:
         if size:
-            known.sizes[Path(repo_path).name] = size
+            _apart_from_objects[_absolute_path(git_dir)] = apart
         else:
-            known.sizes.pop(Path(repo_path).name, None)
+            _apart_from_objects.pop(_absolute_path(git_dir), None)
+    if total_limit:
+        _note_in_total(repo_path, size + _own_bytes(repo_path) + _own_bytes(git_dir))
+    return size
+
+
+def _own_bytes(directory: Path) -> int:
+    """What ``directory`` itself takes on disk, without what it holds; 0 when it is gone."""
+    try:
+        return os.lstat(directory).st_blocks * 512
+    except OSError:
+        return 0
+
+
+def _note_in_total(repo_path: Path, size: int) -> None:
+    """Note the clone's ``size`` for clones_total; nothing before the clones were read once."""
+    with _clone_sizes_lock:
+        known = _clone_sizes.get(_absolute_path(repo_path.parent))
+        if known is None:
+            return
+        if size:
+            known.sizes[repo_path.name] = size
+        else:
+            known.sizes.pop(repo_path.name, None)
+
+
+def forget_clone_size(repo_path: Path) -> None:
+    """Forget what measure_clone noted of a clone that was removed.
+
+    For the next op on it, and for clones_total once nothing of it is left: a clone made again
+    at once has the room of the one it follows.
+
+    Args:
+        repo_path: The clone.
+    """
+    with _clone_sizes_lock:
+        _apart_from_objects.pop(_absolute_path(Path(repo_path) / ".git"), None)
+    if not os.path.lexists(repo_path):
+        _note_in_total(Path(repo_path), 0)
 
 
 def total_problem(clones_dir: Path, adding: int = 0) -> str | None:
@@ -777,6 +896,36 @@ def total_problem(clones_dir: Path, adding: int = 0) -> str | None:
         f"SCOPES_GIT_MAX_TOTAL_CLONE_BYTES ({limit} bytes); remove clones or raise "
         "OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES"
     )
+
+
+def no_room_beside(repo_path: Path) -> str | None:
+    """Return why a second clone of the size of the one at ``repo_path`` has no room beside it.
+
+    A limit that two of them would pass (SCOPES_GIT_MIN_FREE_BYTES,
+    SCOPES_GIT_MAX_TOTAL_CLONE_BYTES); None when they pass neither. A damaged clone can be smaller
+    than a new one of its source: what git downloads is held to the limits all the same
+    (_DiskWatch).
+
+    Off the event loop: it walks the clone.
+    """
+    return _limit_passed_with(repo_path, 1)
+
+
+def no_room_without(repo_path: Path) -> str | None:
+    """Return why no clone may run even with the one at ``repo_path`` gone; None when one may.
+
+    Off the event loop: it walks the clone.
+    """
+    return _limit_passed_with(repo_path, -1)
+
+
+def _limit_passed_with(repo_path: Path, more: int) -> str | None:
+    """The limit on the clones' disk that is passed with ``more`` clones like this one, or None."""
+    if floor_off() and not max_total_clone_bytes():
+        return None
+    clones_dir = Path(repo_path).parent
+    adding = more * git_dir_bytes(Path(repo_path) / ".git")
+    return low_disk_problem(clones_dir, adding) or total_problem(clones_dir, adding)
 
 
 def _files_bytes(directory: str) -> int:
@@ -1012,8 +1161,9 @@ def validate_git_cli_settings() -> None:
     git op, and needs no git. A uid with no entry in the user database,
     which ssh refuses to run under, is logged as an ERROR: only SSH sources
     fail. SCOPES_GIT_CLONE_PER_CREDENTIALS off, SCOPES_GIT_FETCH_TIMEOUT not
-    positive and a setting of the libgit2 backend the environment still sets
-    (_warn_removed_settings) are logged at WARNING. Each line is logged once
+    positive, a SCOPES_GIT_REPACK_MODE this server cannot follow
+    (_check_repack_mode) and a setting of the libgit2 backend the environment
+    still sets (_warn_removed_settings) are logged at WARNING. Each line is logged once
     per process; every refusal is raised on every call.
 
     Raises:
@@ -1055,6 +1205,7 @@ def validate_git_cli_settings() -> None:
         raise ValueError(msg)
     _check_git_version()
     _check_git_pins()
+    _check_repack_mode()
     if not os.access(SH, os.X_OK):
         msg = f"{SH} is not executable: git runs under it, and scope sources are fetched with git"
         raise ValueError(msg)
@@ -1290,6 +1441,54 @@ def _git_pins() -> bool:
             needed=".".join(map(str, PIN_GIT_VERSION)),
         )
     return False
+
+
+def repack_mode() -> RepackMode:
+    """SCOPES_GIT_REPACK_MODE, which the settings load reads as one of the modes."""
+    return RepackMode(opal_server_config.SCOPES_GIT_REPACK_MODE)
+
+
+def geometric_repack_problem() -> str | None:
+    """Return why this server cannot repack geometrically, None when it can.
+
+    SCOPES_GIT_REPACK_PACK_LIMIT is below GEOMETRIC_MIN_PACK_LIMIT, or the git on
+    PATH is older than GEOMETRIC_GIT_VERSION or does not say its version.
+
+    Blocking: the first call for a git runs ``git --version``.
+    """
+    limit = opal_server_config.SCOPES_GIT_REPACK_PACK_LIMIT
+    if limit < GEOMETRIC_MIN_PACK_LIMIT:
+        return (
+            f"it needs SCOPES_GIT_REPACK_PACK_LIMIT at {GEOMETRIC_MIN_PACK_LIMIT} or more, "
+            f"and it is {limit}"
+        )
+    git = shutil.which("git")
+    if git is None:
+        return "there is no git on PATH"
+    version = _git_version(git)
+    if version is None or version < GEOMETRIC_GIT_VERSION:
+        found = ".".join(map(str, version)) if version is not None else "of an unknown version"
+        needed = ".".join(map(str, GEOMETRIC_GIT_VERSION))
+        return f"it needs git {needed} or later, and {git} is git {found}"
+    return None
+
+
+def _check_repack_mode() -> None:
+    """Warn, once per process, when geometric repacks are asked for and cannot run.
+
+    Not with SCOPES_GIT_REPACK_PACK_LIMIT at 0 or less: nothing is repacked then.
+    """
+    if repack_mode() is not RepackMode.geometric or (
+        opal_server_config.SCOPES_GIT_REPACK_PACK_LIMIT <= 0
+    ):
+        return
+    problem = geometric_repack_problem()
+    if problem is not None and _first_time_in_process("no geometric repacks"):
+        logger.warning(
+            "SCOPES_GIT_REPACK_MODE=geometric has no effect: {problem}. Every repack of a "
+            "scope clone is a full one",
+            problem=problem,
+        )
 
 
 @functools.lru_cache(maxsize=8)
@@ -2080,7 +2279,9 @@ async def cli_fetch(
 
     def _clean_up(status: int | None) -> bool:
         if killed_by_signal(status):
-            complete = remove_kill_leftovers(repo_path)
+            complete = remove_kill_leftovers(
+                repo_path, level=level_of_a_try(repo_path.name, "INFO")
+            )
         else:
             # git's own error exit (a full disk, a cut connection) rolls back
             # its locks, not the temp files of what it was downloading, which
@@ -2172,6 +2373,7 @@ async def cli_clone(
     resolved: ResolvedHosts | None = None,
     check_hop: CheckHop | None = None,
     on_started: Callable[[], None] | None = None,
+    replace: bool = False,
 ) -> None:
     """Clone ``url`` to ``repo_path`` with ``git clone``.
 
@@ -2187,7 +2389,7 @@ async def cli_clone(
 
     Args:
         url: The remote's URL.
-        repo_path: Where the clone goes. It must not exist, or be empty.
+        repo_path: Where the clone goes. It must not exist, or be empty, without ``replace``.
         source: The scope source, for its credentials.
         remote: The remote's name in the clone.
         timeout: As for cli_fetch.
@@ -2195,6 +2397,8 @@ async def cli_clone(
         resolved: As for cli_fetch.
         check_hop: As for cli_fetch.
         on_started: As for cli_fetch.
+        replace: Whether there is a clone at ``repo_path``. It stays as it is until the new one
+            is complete, then makes room for it and is removed; a clone that fails leaves it.
 
     Raises:
         GitCliTimeoutError: git ran past ``timeout`` and was stopped; the
@@ -2202,15 +2406,17 @@ async def cli_clone(
             TimeoutError.
         GitCliBusyError: another op holds the clone's lock.
         GitCliLocalError: the op failed locally, ``repo_path`` exists and
-            is not empty included.
+            is not empty included, without ``replace``.
         CloneTooLargeError: what git downloaded passed
-            SCOPES_GIT_MAX_CLONE_BYTES, and git was stopped; the new directory
+            SCOPES_GIT_MAX_CLONE_BYTES, and git was stopped, or, with
+            ``replace``, the complete clone is past it; the new directory
             is removed.
         GitCliError: git exited non-zero; the new directory is removed.
         ValueError: ``remote`` cannot be given to git.
     """
     repo_path = Path(repo_path)
-    new_dir = repo_path.parent / (f".{repo_path.name}{_CLONE_DIR_MARK}{secrets.token_hex(8)}")
+    new_dir = _name_beside(repo_path)
+    make_dir = new_dir.mkdir if replace else functools.partial(_make_clone_dir, repo_path, new_dir)
     op = _Op(
         f"clone into {repo_path}",
         repo_path,
@@ -2225,7 +2431,7 @@ async def cli_clone(
         remote_for_git = _remote_for_git(url, source)
         await _run_local(_make_parent, repo_path)
         await op.start()
-        await op.make_ready(functools.partial(_make_clone_dir, repo_path, new_dir))
+        await op.make_ready(make_dir)
     except BaseException:
         await op.not_started()
         raise
@@ -2248,10 +2454,185 @@ async def cli_clone(
         check_hop=check_hop,
         on_started=on_started,
     )
-    await op.finish(
-        succeeded=True,
-        then=lambda: _place_clone(new_dir, repo_path, remote, url, op.remove_left),
+
+    def _put_in_place() -> None:
+        replaced = _place_clone(new_dir, repo_path, remote, url, op.remove_left, replace=replace)
+        if replaced is not None and not remove_tree(replaced):
+            op.left_behind = True
+
+    await op.finish(succeeded=True, then=_put_in_place)
+
+
+class _ListFile:
+    """The file git writes a remote's branches to.
+
+    It has no name, so nothing is left of it once it is closed and git is gone,
+    whatever ended either. Used off the event loop.
+    """
+
+    def __init__(self, directory: Path) -> None:
+        self._directory = directory
+        self._file: io.FileIO | None = None
+        # Whether the file had reached its limit when it was closed.
+        self.full = False
+
+    def open(self) -> int:
+        """Make the file and return its fd, which git gets as its stdout (_list_script).
+
+        Raises:
+            OSError: it cannot be made.
+        """
+        with tempfile.TemporaryFile(dir=self._directory, buffering=0) as made:
+            # Not one of the low numbers, which sh uses itself.
+            fd = fcntl.fcntl(made.fileno(), fcntl.F_DUPFD_CLOEXEC, _LOCK_FD_MIN)
+        self._file = io.FileIO(fd, "r+b")
+        return fd
+
+    def close(self) -> bool:
+        """Close the file; True, as nothing of it is left."""
+        if self._file is not None and not self._file.closed:
+            self.full = self._size(self._file) >= MAX_BRANCH_LIST_BYTES
+            self._file.close()
+        return True
+
+    def _size(self, file: io.FileIO) -> int:
+        return os.fstat(file.fileno()).st_size
+
+    def read(self) -> dict[str, str]:
+        """Return the commit of each branch git listed, and close the file.
+
+        Raises:
+            UnusableBranchListError: as that class says.
+            OSError: the file cannot be read.
+        """
+        if self._file is None:
+            msg = "a list of branches was read before git was given a file to write it to"
+            raise AssertionError(msg)
+        try:
+            if self._size(self._file) >= MAX_BRANCH_LIST_BYTES:
+                raise _too_many_branches(0)
+            self._file.seek(0)
+            with io.BufferedReader(self._file) as lines:
+                return _listed_branches(lines)
+        finally:
+            self.close()
+
+
+def _too_many_branches(status: int) -> UnusableBranchListError:
+    return UnusableBranchListError(
+        status, f"fatal: the remote lists more than {MAX_BRANCH_LIST_BYTES} bytes of branches"
     )
+
+
+def _listed_branches(lines: Iterable[bytes]) -> dict[str, str]:
+    """Return the commit of each branch in the ``lines`` git ls-remote printed.
+
+    Raises:
+        UnusableBranchListError: a line is no branch, or is not whole.
+    """
+    branches: dict[str, str] = {}
+    for line in lines:
+        listed = _LISTED_BRANCH.fullmatch(line)
+        if listed is None:
+            raise UnusableBranchListError(
+                0,
+                "fatal: the list of the remote's branches breaks off or holds a line that is "
+                f"no branch, after {len(branches)} branches",
+            )
+        commit, name = listed.groups()
+        branches[name.decode("utf-8", "surrogateescape")] = commit.decode("ascii")
+    return branches
+
+
+async def cli_list_branches(
+    source: GitPolicyScopeSource,
+    lane: Path,
+    *,
+    timeout: float,  # noqa: ASYNC109  # git is stopped at it (SIGTERM, then SIGKILL)
+    on_gone: OnGone | None = None,
+    resolved: ResolvedHosts | None = None,
+    check_hop: CheckHop | None = None,
+    on_started: Callable[[], None] | None = None,
+) -> dict[str, str]:
+    """Return the branches of ``source``'s remote and the commit of each, asked with git.
+
+    It needs no clone, and takes no clone's lock: a fetch, a clone or a repack
+    of the same source can run beside it. Only a list that git finished (exit
+    status 0) and that was read to its end is returned, so a branch that is not
+    in it is not on the remote; an empty one is a remote without branches.
+
+    Args:
+        source: The scope source, for its URL and credentials.
+        lane: A path in the clones' directory where nothing is: the op holds the
+            lock a clone there would have. Lists with different ones can run
+            beside each other.
+        timeout: As for cli_fetch, but git runs once: a first try that hangs would only
+            put off the answer that the remote gives none.
+        on_gone: As for cli_fetch.
+        resolved: As for cli_fetch.
+        check_hop: As for cli_fetch.
+        on_started: As for cli_fetch.
+
+    Raises:
+        GitCliTimeoutError: git ran past ``timeout`` and was stopped. A
+            TimeoutError.
+        GitCliBusyError: another op holds the lane's lock.
+        GitCliLocalError: the op failed locally (see that class).
+        UnusableBranchListError: the remote answered with no list that can be
+            used (see that class).
+        GitCliError: git exited non-zero.
+    """
+    listed = _ListFile(lane.parent)
+    op = _Op(
+        f"list of the branches of {redact_url(source.url)}",
+        lane,
+        on_gone,
+        clean_up=lambda _status: listed.close(),
+        on_unstarted=listed.close,
+        quiet_stop=True,
+    )
+
+    def _make_file() -> None:
+        op.stdout_fd = listed.open()
+
+    try:
+        remote_for_git = _remote_for_git(source.url, source)
+        await _run_local(_make_parent, lane)
+        await op.start()
+        await op.make_ready(_make_file)
+    except BaseException:
+        await op.not_started()
+        raise
+    args = [
+        "-C",
+        os.fspath(lane.parent),
+        *_GIT_CONFIG_ARGS,
+        *_LIST_BRANCHES_ARGS,
+        "--",
+        remote_for_git.url,
+    ]
+    try:
+        await _run_op(
+            op,
+            args,
+            source,
+            remote_for_git,
+            timeout,
+            resolved=resolved,
+            check_hop=check_hop,
+            on_started=on_started,
+        )
+    except GitCliError as e:
+        if type(e) is GitCliError and listed.full:
+            raise _too_many_branches(e.returncode) from None
+        raise
+    branches: dict[str, str] = {}
+
+    def _read() -> None:
+        branches.update(listed.read())
+
+    await op.finish(succeeded=True, then=_read)
+    return branches
 
 
 def _off_loop[T](func: Callable[..., T], *args: Any) -> asyncio.Future[T]:
@@ -2289,6 +2670,14 @@ async def _run_local[T](func: Callable[..., T], *args: Any) -> T:
 
 def _make_parent(repo_path: Path) -> None:
     repo_path.parent.mkdir(parents=True, exist_ok=True)
+
+
+def _name_beside(repo_path: Path) -> Path:
+    """A new name for a directory of the clone at ``repo_path``, which a sweep removes.
+
+    _remove_clone_dirs finds it, should this process die.
+    """
+    return repo_path.parent / f".{repo_path.name}{_CLONE_DIR_MARK}{secrets.token_hex(8)}"
 
 
 def _make_clone_dir(repo_path: Path, new_dir: Path) -> None:
@@ -2455,7 +2844,7 @@ async def _follow_redirects(
         GitCliRefusedSourceError: a redirect is refused: its URL is not
             http(s), does not keep the path git asked for, or fails the
             check; or it is one past MAX_REDIRECTS.
-        GitCliLocalError: a redirect's host name could not be looked up
+        GitCliLookupError: a redirect's host name could not be looked up
             (HostLookupError).
         GitCliTimeoutError: it all took longer than ``timeout``.
     """
@@ -2489,7 +2878,7 @@ async def _follow_redirects(
                 f"fatal: the source's URL redirects to {host}, which is refused: {e}",
             ) from e
         except HostLookupError as e:
-            raise GitCliLocalError(
+            raise GitCliLookupError(
                 128, f"fatal: the source's URL redirects to {host}, and {e}"
             ) from None
     msg = "unreachable"
@@ -2723,14 +3112,14 @@ def pinned_resolve(
     Raises:
         GitCliRefusedSourceError: the name resolves to a refused address, or to
             none.
-        GitCliLocalError: the name could not be looked up (HostLookupError).
+        GitCliLookupError: the name could not be looked up (HostLookupError).
     """
     try:
         pinned = pinned_http_addresses(url, resolved)
     except ScopeSourceRefusedError as e:
         raise GitCliRefusedSourceError(128, f"fatal: {e}") from None
     except HostLookupError as e:
-        raise GitCliLocalError(128, f"fatal: {e}") from None
+        raise GitCliLookupError(128, f"fatal: {e}") from None
     if pinned is None or not _git_pins():
         return None
     return pinned
@@ -2746,14 +3135,14 @@ def pinned_connect(url: str, resolved: ResolvedHosts | None = None) -> tuple[str
     Raises:
         GitCliRefusedSourceError: the name resolves to a refused address, or to
             none.
-        GitCliLocalError: the name could not be looked up (HostLookupError).
+        GitCliLookupError: the name could not be looked up (HostLookupError).
     """
     try:
         return connect_address(url, resolved)
     except ScopeSourceRefusedError as e:
         raise GitCliRefusedSourceError(128, f"fatal: {e}") from None
     except HostLookupError as e:
-        raise GitCliLocalError(128, f"fatal: {e}") from None
+        raise GitCliLookupError(128, f"fatal: {e}") from None
 
 
 def _at_address(url: str, address: str) -> str:
@@ -2839,11 +3228,22 @@ class _Op:
     starting_over: bool = False
     # How long the first git got, once another runs after it.
     first_try: float | None = None
+    # A file for git's stdout, MAX_BRANCH_LIST_BYTES at most (_list_script);
+    # None: git's stdout goes to /dev/null.
+    stdout_fd: int | None = None
+    # Whether how its git was stopped is no news: whoever runs the op tries it again
+    # and again, and logs what came of it (cli_list_branches).
+    quiet_stop: bool = False
     lock_fd: int | None = None
     _done: bool = False
     # The work before git starts, on its thread, which not_started waits for.
     _starting: asyncio.Future[Any] | None = None
     left_behind: bool = False
+
+    def level(self, level: str) -> str:
+        """Return ``level`` for a line about the op's stop, or DEBUG where it would repeat."""
+        # A scope clone's directory is named by its source's id.
+        return "DEBUG" if self.quiet_stop else level_of_a_try(self.repo_path.name, level)
 
     async def start(self) -> None:
         """Take the clone's lock, and record the op in it.
@@ -3205,13 +3605,28 @@ def _place_clone(
     remote: str,
     url: str,
     remove: Callable[[int | None], None],
-) -> None:
+    *,
+    replace: bool = False,
+) -> Path | None:
     """Put the filled clone in place with its remote's URL and its markers.
 
     Give the filled clone its remote's URL (stored_remote_url: no
     credential), an empty FETCH_HEAD and its CLONE_ID_MARKER, and rename it
     into place; on failure, ``remove`` it.
+
+    Returns:
+        With ``replace``, where the clone that was there is now (_swap_in); else None.
+
+    Raises:
+        GitCliLocalError: it could not be put in place.
+        CloneTooLargeError: with ``replace``, it is past SCOPES_GIT_MAX_CLONE_BYTES. Without, the
+            caller finds out: there is no other clone to keep in its place.
     """
+    limit = max_clone_bytes() if replace else 0
+    if limit and (size := git_dir_bytes(new_dir / ".git")) > limit:
+        remove(None)
+        msg = f"the new clone takes {size} bytes, past SCOPES_GIT_MAX_CLONE_BYTES ({limit} bytes)"
+        raise CloneTooLargeError(msg)
     try:
         repo = pygit2.Repository(os.fspath(new_dir))
         try:
@@ -3220,12 +3635,41 @@ def _place_clone(
             repo.free()
         (new_dir / ".git" / "FETCH_HEAD").touch()
         write_clone_id_marker(new_dir / ".git", repo_path.name)
+        if replace:
+            return _swap_in(new_dir, repo_path)
         new_dir.rename(repo_path)
     except (OSError, pygit2.GitError) as e:
         remove(None)
         raise GitCliLocalError(
             128, f"fatal: could not put the clone in place at '{repo_path}': {e}"
         ) from None
+    return None
+
+
+def _swap_in(new_dir: Path, repo_path: Path) -> Path | None:
+    """Rename ``new_dir`` to ``repo_path``, and the clone there out of its way; return where to.
+
+    None when no clone was there any more.
+
+    That name is one of a clone being made: a policy request that comes between the two renames is
+    held as for any clone under way (clone_under_way), and the sweep removes the old clone if this
+    process dies.
+
+    Raises:
+        OSError: one of them could not be renamed; the clone that was there is there again.
+    """
+    replaced = _name_beside(repo_path)
+    try:
+        repo_path.rename(replaced)
+    except FileNotFoundError:
+        new_dir.rename(repo_path)
+        return None
+    try:
+        new_dir.rename(repo_path)
+    except OSError:
+        replaced.rename(repo_path)
+        raise
+    return replaced
 
 
 def remove_tree(path: Path) -> bool:
@@ -3323,7 +3767,11 @@ def _remove_new_pack_leftovers(repo_path: Path, before: frozenset[Path]) -> bool
             )
             complete = False
             continue
-        logger.info("Removed {path}, left by a git fetch that failed", path=path)
+        logger.log(
+            level_of_a_try(repo_path.name, "INFO"),
+            "Removed {path}, left by a git fetch that failed",
+            path=path,
+        )
     return complete
 
 
@@ -3892,6 +4340,9 @@ def _git_env(
     """
     env = _isolated_env()
     env["GIT_ALLOW_PROTOCOL"] = _allowed_protocols(source)
+    # A git that runs in no clone (cli_list_branches) would read the config of a
+    # repository around the clones' directory.
+    env["GIT_CEILING_DIRECTORIES"] = os.fspath(repo_path.parent.parent.absolute())
     config = _git_config(source, remote, pinned, redirects_followed=redirects_followed)
     if remote.credential is not None:
         env.update(zip(CREDENTIAL_ENV, remote.credential, strict=False))
@@ -3943,6 +4394,7 @@ def _git_config(
         ("credential.helper", ""),
         ("credential.useHttpPath", "false"),
         ("core.hooksPath", os.devnull),
+        *_HTTP_KEEPALIVE,
     ]
     config += [("safe.directory", path) for path in _safe_directories()]
     if redirects_followed or follow_no_redirects(source.url):
@@ -4432,7 +4884,8 @@ async def _run_git(
         if await wait(group, limit=first_try, start_over=True):
             await _end_git_op(group, op, redact)
             return
-        logger.info(
+        logger.log(
+            op.level("INFO"),
             "git {what} was not done after {first_try:g}s, its first try: stopped, and starting "
             "over on a new connection, with {timeout:g}s",
             what=op.what,
@@ -4474,6 +4927,21 @@ def _sh_pipes() -> list[int]:
     return fds
 
 
+def _list_script(fd: int) -> str:
+    """_STATUS_SCRIPT with git's stdout going to ``fd``, a file sh is handed.
+
+    /dev/fd, as sh takes no fd over 9 after ``>&``. git's write past
+    MAX_BRANCH_LIST_BYTES fails, and git with it: ulimit sets the limit, and the
+    ignored SIGXFSZ keeps it from killing git with a core dump, whose memory
+    holds the credentials. A shell whose ulimit counts in blocks of 1024 bytes
+    allows twice as much, which the reader refuses (_ListFile.read).
+    """
+    return (
+        f"{WATCHDOG_SCRIPT}trap '' XFSZ; ulimit -f {MAX_BRANCH_LIST_BYTES // 512}; "
+        f'"$@" >/dev/fd/{fd}{_REPORT_STATUS}'
+    )
+
+
 async def _start_group(
     command: list[str],
     *,
@@ -4484,7 +4952,8 @@ async def _start_group(
 ) -> _Group:
     """Start ``command`` (git and its args) under sh, in a process group of its own (_run_git).
 
-    sh is handed ``lock_fd``, the op's clone lock. A start that fails before
+    sh is handed ``lock_fd``, the op's clone lock, and the op's file for git's
+    stdout if it has one. A start that fails before
     sh runs tells the op it never started; one that fails once sh may run
     finishes the op once the lock is free (_Op.finish_once_unlocked).
 
@@ -4499,6 +4968,9 @@ async def _start_group(
         await op.not_started()
         raise GitCliLocalError(127, f"could not start git: {e}") from None
     watched, watching, status_read, status_write, stderr_read, stderr_write = fds
+    script, handed = _STATUS_SCRIPT, (lock_fd,)
+    if op.stdout_fd is not None:
+        script, handed = _list_script(op.stdout_fd), (lock_fd, op.stdout_fd)
     # sh's pipes are read from before sh starts: nothing is left to fail
     # between its start and its group's stop.
     try:
@@ -4526,13 +4998,13 @@ async def _start_group(
     proc: subprocess.Popen[bytes] | None = None
     try:
         proc = subprocess.Popen(  # noqa: ASYNC220, S603  # on purpose, see above; no shell
-            [SH, "-c", _STATUS_SCRIPT, "sh", *command],
+            [SH, "-c", script, "sh", *command],
             stdin=watched,
             stdout=status_write,
             stderr=stderr_write,
             env=env,
             start_new_session=True,
-            pass_fds=(lock_fd,),
+            pass_fds=handed,
         )
         reaper = _Reaper(proc)
     except BaseException as e:
@@ -4655,7 +5127,7 @@ async def _end_git_op(group: _Group, op: _Op, redact: Callable[[str], str]) -> N
     raise GitCliError(status, group.stderr_tail(redact))
 
 
-@dataclass(frozen=True)
+@dataclass
 class _DiskWatch:
     """What an op's download is held to while git runs.
 
@@ -4671,6 +5143,10 @@ class _DiskWatch:
     clone_before: int
     # What objects_dir held before git started.
     objects_before: int
+    # clone_before comes from the read after the clone's last op, and not from
+    # one of its own. What was removed since (a repack removes a file per ref)
+    # is still in it.
+    before_is_noted: bool = False
 
     def problem(self) -> Exception | None:
         """Return why the op must be stopped now, or None.
@@ -4684,7 +5160,7 @@ class _DiskWatch:
         Off the event loop: it reads the filesystem.
         """
         grown = max(_objects_bytes(self.objects_dir) - self.objects_before, 0)
-        if self.clone_limit and self.clone_before + grown > self.clone_limit:
+        if self._past_clone_limit(grown):
             return CloneTooLargeError(
                 f"the clone takes {self.clone_before + grown} bytes with what git "
                 "downloaded into it so far, past SCOPES_GIT_MAX_CLONE_BYTES "
@@ -4695,6 +5171,18 @@ class _DiskWatch:
         )
         return None if problem is None else LowDiskSpaceError(problem)
 
+    def _past_clone_limit(self, grown: int) -> bool:
+        """Whether the clone, ``grown`` by that much, is past SCOPES_GIT_MAX_CLONE_BYTES.
+
+        Git is never stopped for a noted size alone: the clone is read whole first, once.
+        """
+        if not self.clone_limit or self.clone_before + grown <= self.clone_limit:
+            return False
+        if self.before_is_noted and self.objects_dir is not None:
+            self.clone_before = max(git_dir_bytes(self.objects_dir.parent) - grown, 0)
+            self.before_is_noted = False
+        return self.clone_before + grown > self.clone_limit
+
 
 async def _read_disk_watch(op: _Op) -> _DiskWatch | None:
     """Return the op's _DiskWatch, read before git starts.
@@ -4703,20 +5191,32 @@ async def _read_disk_watch(op: _Op) -> _DiskWatch | None:
     git writes is then all counted, and once. None when there is nothing to
     watch: SCOPES_GIT_MIN_FREE_BYTES off, and neither
     SCOPES_GIT_MAX_TOTAL_CLONE_BYTES nor SCOPES_GIT_MAX_CLONE_BYTES set.
+
+    The clone is read whole here only when no op of this process measured it
+    before (measure_clone): otherwise its objects are, and the rest is as
+    noted then.
     """
     clone_limit = max_clone_bytes()
     if floor_off() and not max_total_clone_bytes() and not clone_limit:
         return None
-    clone_before = 0
-    if clone_limit and op.objects_dir is not None:
-        clone_before = await _off_loop(git_dir_bytes, op.objects_dir.parent)
     objects_before = await _off_loop(_objects_bytes, op.objects_dir)
+    clone_before = 0
+    noted = None
+    if clone_limit and op.objects_dir is not None:
+        git_dir = op.objects_dir.parent
+        with _clone_sizes_lock:
+            noted = _apart_from_objects.get(_absolute_path(git_dir))
+        if noted is None:
+            clone_before = await _off_loop(git_dir_bytes, git_dir)
+        else:
+            clone_before = noted + objects_before
     return _DiskWatch(
         clones_dir=op.repo_path.parent,
         objects_dir=op.objects_dir,
         clone_limit=clone_limit,
         clone_before=clone_before,
         objects_before=objects_before,
+        before_is_noted=noted is not None,
     )
 
 
@@ -4937,7 +5437,7 @@ async def _left_to_start_over(op: _Op) -> bool:
 
 async def _stop_then_finish(group: _Group, op: _Op, stopped: asyncio.Future[bool]) -> None:
     try:
-        gone = await _stop(group, op.what, kill_grace_seconds())
+        gone = await _stop(group, op, kill_grace_seconds())
         if gone and await _left_to_start_over(op):
             stopped.set_result(True)
             return
@@ -4971,7 +5471,7 @@ async def _stop_then_finish(group: _Group, op: _Op, stopped: asyncio.Future[bool
                 stopped.set_result(False)
 
 
-async def _stop(group: _Group, what: str, grace: float) -> bool:
+async def _stop(group: _Group, op: _Op, grace: float) -> bool:
     """SIGTERM the group, then SIGKILL it if it is still there after ``grace`` seconds.
 
     SIGTERM the group, then SIGKILL it if it is still there after ``grace``
@@ -4981,26 +5481,35 @@ async def _stop(group: _Group, what: str, grace: float) -> bool:
     if grace > 0:
         group.signal(signal.SIGTERM)
         if await group.wait(grace):
-            logger.info(
+            logger.log(
+                op.level("INFO"),
                 "Stopped git {what} (pid {pid}): SIGTERM was enough",
-                what=what,
+                what=op.what,
                 pid=group.pid,
             )
             return True
-        logger.warning(
+        logger.log(
+            "DEBUG"
+            if op.quiet_stop
+            else level_once_an_hour(op.repo_path.name, "SIGKILL", "WARNING"),
             "git {what} (pid {pid}) still running {grace}s after SIGTERM; sending SIGKILL",
-            what=what,
+            what=op.what,
             pid=group.pid,
             grace=grace,
         )
     group.signal(signal.SIGKILL)
     if await group.wait(KILL_WAIT_SECONDS):
-        logger.info("Stopped git {what} (pid {pid}) with SIGKILL", what=what, pid=group.pid)
+        logger.log(
+            op.level("INFO"),
+            "Stopped git {what} (pid {pid}) with SIGKILL",
+            what=op.what,
+            pid=group.pid,
+        )
         return True
     logger.error(
         "git {what} (pid {pid}) still running {secs}s after SIGKILL (stuck in "
         "uninterruptible I/O?); its clone is left alone until it exits",
-        what=what,
+        what=op.what,
         pid=group.pid,
         secs=KILL_WAIT_SECONDS,
     )

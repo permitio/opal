@@ -21,6 +21,7 @@ clone's size, for its next fetch to start from.
 """
 
 import asyncio
+import datetime as dt
 import os
 import shutil
 import threading
@@ -217,6 +218,72 @@ async def test_a_fetch_past_the_limit_is_not_served(
     assert updates_of(fetcher) == first
     assert fetcher._backoff_entry() is not None
     assert any("OPAL_SCOPES_GIT_MAX_CLONE_BYTES" in e for e in _errors(logs))
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_whose_clone_is_not_kept_is_on_record_as_failed(
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
+) -> None:
+    """It goes on record as done before the clone is measured, and as failed once that is known.
+
+    Git ends here before the watch reads the clone.
+
+    Mutation: leaving the first record has a sync that waited for this fetch go on as if its
+    branch were in the clone.
+    """
+    monkeypatch.setattr(git_cli._DiskWatch, "problem", lambda _watch: None)
+    origin = make_origin(git_http.root / "repo.git")
+    _limit(monkeypatch, _MIB)
+    fetcher = _fetcher(git_http.url("repo.git"))
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+    origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
+    before = dt.datetime.now(dt.UTC)
+
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    assert failures == [{"op": "fetch", "reason": "too_large"}]
+    assert not fetcher._repo_path.exists()
+    assert fetcher._fetched_after("master", before) is False
+
+
+@pytest.mark.parametrize("held", [_MIB // 4, 2 * _MIB], ids=["within", "past"])
+def test_git_is_stopped_for_what_the_clone_takes_and_not_for_a_noted_size_alone(
+    held: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the clone took after its last fetch is noted; a repack since makes it smaller.
+
+    Mutation: stopping git for the noted size fails the clone that is within the limit now, and
+    reading the clone at each look of the watch counts more than one read.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", 0)
+    git_dir = tmp_path / "clone" / ".git"
+    objects = git_dir / "objects"
+    objects.mkdir(parents=True)
+    (objects / "pack-1.pack").write_bytes(os.urandom(held))
+    measured = git_cli.git_dir_bytes
+    reads: list[Path] = []
+
+    def _counted(path: Path) -> int:
+        reads.append(path)
+        return measured(path)
+
+    monkeypatch.setattr(git_cli, "git_dir_bytes", _counted)
+    watch = git_cli._DiskWatch(
+        clones_dir=tmp_path,
+        objects_dir=objects,
+        clone_limit=_MIB,
+        clone_before=8 * _MIB,
+        objects_before=git_cli._objects_bytes(objects),
+        before_is_noted=True,
+    )
+
+    found = [watch.problem() for _ in range(3)]
+
+    assert [isinstance(problem, CloneTooLargeError) for problem in found] == [held > _MIB] * 3
+    assert reads == [git_dir]
 
 
 @pytest.mark.asyncio

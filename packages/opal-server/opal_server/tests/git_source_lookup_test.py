@@ -368,6 +368,64 @@ async def test_git_gets_what_the_lookup_left_of_the_timeout(
     assert 0 < git_runs[0]["timeout"] <= 3000
 
 
+@pytest.mark.parametrize(("fetch_timeout", "left"), [(3600.0, 40.0), (30.0, 10.0), (0.0, 40.0)])
+@pytest.mark.asyncio
+async def test_a_list_of_branches_has_a_limit_of_its_own_that_the_lookup_counts_in(
+    *,
+    fetch_timeout: float,
+    left: float,
+    resolver: _Resolver,
+    git_runs: list[_GitRun],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Of 60 seconds, or a shorter fetch timeout, a lookup of 20 leaves git the rest."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", fetch_timeout)
+    clock = ManualClock()
+    monkeypatch.setattr(git_fetcher_module, "time", TimeWith(clock))
+
+    def _twenty_seconds_pass() -> None:
+        clock.now += 20
+
+    resolver.meanwhile = _twenty_seconds_pass
+
+    with pytest.raises(_GitStopped):
+        await _fetcher(tmp_path).list_remote_branches(1)
+
+    assert 0 < git_runs[0]["timeout"] <= left
+
+
+@pytest.mark.asyncio
+async def test_a_list_of_branches_whose_lookup_hangs_fails_at_its_limit(
+    resolver: _Resolver, git_runs: list[_GitRun], tmp_path: Path
+) -> None:
+    """Not after the hour a fetch has here."""
+    resolver.gate = threading.Event()  # never set: the lookup never ends
+    clock = LoopClock()
+
+    listing = asyncio.ensure_future(_fetcher(tmp_path).list_remote_branches(1))
+    await _asked(resolver)
+    clock.advance(60)
+    with pytest.raises(SourceLookupTimeoutError, match=r"\(60\.0s\)"):
+        async with asyncio.timeout(30):
+            await listing
+
+    assert git_runs == []
+
+
+@pytest.mark.asyncio
+async def test_a_list_of_branches_whose_lookup_gets_no_answer_fails_as_a_lookup(
+    resolver: _Resolver, git_runs: list[_GitRun], tmp_path: Path
+) -> None:
+    """The remote check takes it for a host that does not answer, and no other local failure."""
+    resolver.answers, resolver.unanswered = {}, True
+
+    with pytest.raises(git_cli.GitCliLookupError, match=_RESOLVER_DOWN):
+        await _fetcher(tmp_path).list_remote_branches(1)
+
+    assert git_runs == []
+
+
 @pytest.mark.asyncio
 async def test_git_does_not_start_when_the_check_left_nothing_of_the_timeout(
     resolver: _Resolver, git_runs: list[_GitRun], tmp_path: Path, monkeypatch: pytest.MonkeyPatch

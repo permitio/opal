@@ -22,6 +22,7 @@ from opal_common.logger import configure_logs, logger, logs_configured
 from opal_common.start_refusal import refuse_to_start
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.git_cli import validate_git_cli_settings
+from opal_server.scopes.last_policy import validate_keep_last_policy_settings
 from opal_server.scopes.missing_scope import validate_missing_scope_settings
 from opal_server.scopes.readiness import validate_required_repos
 from opal_server.scopes.record_encryption import validate_record_key_settings
@@ -214,10 +215,11 @@ def check_scopes_settings() -> None:
     """Stop a scopes server whose scope settings cannot work.
 
     The settings are its git settings, ``OPAL_SCOPES_GIT_ALLOWED_HOSTS``,
-    ``OPAL_SCOPES_READY_REQUIRED_REPOS``, the missing-scope settings and
-    ``OPAL_SCOPES_SECRETS_KEY`` with ``OPAL_SCOPES_SECRETS_OLD_KEYS``, in that
-    order. A worker runs these checks at startup, and so do the two places that
-    run before one exists. Without ``OPAL_SCOPES`` none of them checks anything.
+    ``OPAL_SCOPES_READY_REQUIRED_REPOS``, the missing-scope settings,
+    ``OPAL_SCOPES_KEEP_LAST_POLICY`` and ``OPAL_SCOPES_SECRETS_KEY`` with
+    ``OPAL_SCOPES_SECRETS_OLD_KEYS``, in that order. A worker runs these checks
+    at startup, and so do the two places that run before one exists. Without
+    ``OPAL_SCOPES`` none of them checks anything.
 
     Raises:
         ValueError: the first check that refuses; its message names the
@@ -227,6 +229,7 @@ def check_scopes_settings() -> None:
     validate_source_url_settings()
     validate_required_repos()
     validate_missing_scope_settings()
+    validate_keep_last_policy_settings()
     validate_record_key_settings()
 
 

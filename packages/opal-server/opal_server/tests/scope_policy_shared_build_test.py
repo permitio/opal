@@ -13,6 +13,7 @@ the branch while it waits.
 
 import asyncio
 import threading
+import time
 from collections.abc import Awaitable, Callable, Hashable, Iterator
 from pathlib import Path
 from typing import cast, override
@@ -21,12 +22,14 @@ import httpx
 import pygit2
 import pytest
 from fastapi import FastAPI
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_common.tests.loop_clock import loop_turns
+from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import BranchHeadNotFoundError, GitPolicyFetcher
@@ -36,7 +39,7 @@ from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.shared_builds import SharedBuilds
 from opal_server.tests.git_clone import git_clone
-from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT, DisabledAuthenticator, ScopeStore
+from opal_server.tests.scope_fakes import DisabledAuthenticator, NullPubSub, ScopeStore
 from opal_server.tests.scope_policy_clone_wait_test import until
 
 _SIG = pygit2.Signature("opal-test", "opal-test@example.com")
@@ -95,6 +98,13 @@ class _Bed:
         self.clone = GitPolicyFetcher.repo_clone_path(base_dir, _scope("any", self.url).policy)
         git_clone(self.url, self.clone)
         write_clone_id_marker(self.clone / ".git", self.clone.name)
+        # A fetch from after every request here found the clone as it is, so that none is
+        # held for one, whichever commit its client has.
+        git_fetcher._write_fetch_marks(
+            self.clone / ".git" / git_fetcher._FETCH_MARKS_DIR,
+            [git_fetcher._FETCH_MARK_ALL],
+            time.time() + 3600,
+        )
 
     def fetcher(self, scope: Scope) -> GitPolicyFetcher:
         assert isinstance(scope.policy, GitPolicyScopeSource)
@@ -108,6 +118,27 @@ class _Bed:
         finally:
             clone.free()
 
+    def commit(self, name: bytes, contents: bytes) -> str:
+        """Move the clone's ``origin/main`` to a commit on ``main`` that adds one file.
+
+        Args:
+            name: Its name, which sorts before the others'. TreeBuilder takes UTF-8 alone.
+            contents: Its contents.
+
+        Returns:
+            The commit's hash.
+        """
+        clone = pygit2.Repository(str(self.clone))
+        try:
+            entry = b"100644 " + name + b"\0" + clone.create_blob(contents).raw
+            main_tree = clone[self.main].peel(pygit2.Tree)
+            tree = clone.write(pygit2.enums.ObjectType.TREE, entry + main_tree.read_raw())
+            made = clone.create_commit(None, _SIG, _SIG, "add", tree, [pygit2.Oid(hex=self.main)])
+        finally:
+            clone.free()
+        self.move("main", str(made))
+        return str(made)
+
     def client(self, *scopes: Scope) -> httpx.AsyncClient:
         """A client of the scopes routes on ``scopes``, with authentication off."""
         store = cast(ScopeRepository, ScopeStore(scopes))
@@ -115,7 +146,10 @@ class _Bed:
         app = FastAPI()
         app.include_router(
             init_scope_router(
-                store, cast(JWTAuthenticator, DisabledAuthenticator()), NO_PUBSUB_ENDPOINT, service
+                store,
+                cast(JWTAuthenticator, DisabledAuthenticator()),
+                cast(PubSubEndpoint, NullPubSub()),
+                service,
             ),
             prefix="/scopes",
         )
@@ -424,6 +458,44 @@ async def test_a_failed_build_fails_the_requests_that_waited_for_it_and_no_later
 
     assert [(r.status_code, r.headers.get("retry-after")) for r in failed] == [(503, "5")] * 3
     assert later.status_code == 200, later.text
+    assert builds.scopes == ["live", "live"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_diff", [False, True], ids=["full", "diff"])
+async def test_every_request_that_shares_the_build_is_refused_for_a_file_that_is_not_utf8(
+    bed: _Bed, builds: _Builds, *, is_diff: bool
+) -> None:
+    """Each gets a 409 that names the commit, and one line in the log names the file.
+
+    Never the policy without the file: a client that holds the commit before keeps its policy.
+
+    Mutation: leaving the file out answers 200; the 409 of the requests in turn, each with a
+    line of its own, fails too.
+    """
+    refused_commit = bed.commit(b"name-\xe9.rego", b"package app\n")
+    params = {"base_hash": bed.main} if is_diff else {}
+    live = _scope("live", bed.url)
+    async with bed.client(live) as client:
+        with capture_records() as logs:
+            requests = [
+                asyncio.ensure_future(client.get("/scopes/live/policy", params=params))
+                for _ in range(3)
+            ]
+            await builds.all_waiting(3)
+            builds.go.set()
+            refused = await asyncio.gather(*requests)
+        fixed_commit = bed.commit(b"name-e.rego", b"package app\n")
+        fixed = await client.get("/scopes/live/policy", params=params)
+
+    assert [answer.status_code for answer in refused] == [409] * 3
+    [detail] = {answer.json()["detail"] for answer in refused}
+    assert refused_commit in detail
+    assert "name-" not in detail
+    [error] = [line["message"] for line in logs.emitted if line["level"].name == "ERROR"]
+    assert rf"'name-\xe9.rego' in commit {refused_commit}" in error
+    assert fixed.json()["hash"] == fixed_commit
+    assert _rego(fixed)["name-e.rego"] == "package app\n"
     assert builds.scopes == ["live", "live"]
 
 

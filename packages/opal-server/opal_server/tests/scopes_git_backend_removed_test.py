@@ -10,7 +10,7 @@ fetches with git, one clone per repository, all the same.
 pygit2 works on the clone on disk only: nothing in opal_server or opal_common
 clones, fetches, sends refs, lists a remote's refs or connects through it, so
 the libgit2 and libssh2 it bundles never open a connection; and the libgit2
-it bundles is 1.9.7 or later. The server image runs this file too, so both
+it bundles is 1.9.8 or later. The server image runs this file too, so both
 hold for the pygit2 it ships.
 """
 
@@ -172,8 +172,8 @@ def test_what_changes_nothing_is_not_warned_about(
     assert not _named(warnings(), _SHARDS)
 
 
-# The libgit2 that pygit2 1.21.0 bundles.
-_LIBGIT2_FLOOR = (1, 9, 7)
+# The libgit2 that pygit2 1.21.1 bundles: a security release.
+_LIBGIT2_FLOOR = (1, 9, 8)
 
 # What pygit2 has only for reaching a remote: a clone, and the callbacks that
 # carry a connection's credentials and host key check.
@@ -235,7 +235,7 @@ def _package_modules(package: ModuleType) -> Iterator[Path]:
             yield path
 
 
-def test_pygit2_bundles_libgit2_1_9_7_or_later() -> None:
+def test_pygit2_bundles_libgit2_1_9_8_or_later() -> None:
     floor = ".".join(str(part) for part in _LIBGIT2_FLOOR)
 
     assert pygit2.LIBGIT2_VER >= _LIBGIT2_FLOOR, (

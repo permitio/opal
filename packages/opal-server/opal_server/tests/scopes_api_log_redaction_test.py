@@ -32,6 +32,8 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
+from opal_server.tests.scope_fakes import PutNewOnPut
+from opal_server.tests.scope_policy_clone_wait_test import fetches_work
 
 type _MakeBundle = Callable[[GitPolicyFetcher, str | None], Never]
 
@@ -41,7 +43,7 @@ FAKE_REMOTE = f"https://fakeuser:{FAKE_KEY}@git.example.com/org/policy.git"
 GIT_ERROR_TEXT = f"failed to fetch {FAKE_REMOTE}"
 
 
-class FakeScopeRepository:
+class FakeScopeRepository(PutNewOnPut):
     def __init__(self, scopes: Iterable[Scope], get_error: Exception | None = None) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
         self._get_error = get_error
@@ -201,6 +203,7 @@ def test_policy_bundle_error_logs_redact_remote_auth(
 ) -> None:
     repo = FakeScopeRepository([_scope("live"), _scope("default")])
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", make_bundle)
+    fetches_work(monkeypatch)
 
     with _captured_logs() as (text, serialized):
         response = _client(repo, tmp_path).get(f"/scopes/{requested_scope}/policy")

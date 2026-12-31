@@ -10,7 +10,7 @@ that is not a list is refused on every route.
 A token without the claim, and every caller while authentication is off,
 are not limited on the routes that manage scopes. GET
 /scopes/{scope_id}/policy and /data serve, with authentication on, only
-a token whose claim lists the scope, as before.
+a token whose claim lists the scope, and no listener token.
 """
 
 import json
@@ -34,7 +34,7 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import fresh_fetcher_state
-from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT
+from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT, FirstOnAll, PutNewOnPut
 from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
 
 _STORED = ["acme", "acme:prod", "other"]
@@ -60,7 +60,7 @@ def _scope(scope_id: str, branch: str = "main") -> Scope:
     )
 
 
-class _Scopes:
+class _Scopes(FirstOnAll, PutNewOnPut):
     """A scope store on a dict."""
 
     def __init__(self, scope_ids: list[str]) -> None:
@@ -394,6 +394,34 @@ def test_the_policy_and_data_routes_serve_only_the_token_s_scopes(
         # Clients poll these routes: a refusal is logged at DEBUG, not once per
         # retry at WARNING.
         _assert_refused(response, server, logs, scope_id, outcome, level="DEBUG")
+
+
+@pytest.mark.parametrize("route", ["policy", "data"])
+@pytest.mark.parametrize("scope_id", ["acme", "ghost"], ids=["stored", "not-stored"])
+def test_the_policy_and_data_routes_refuse_a_listener_token(
+    tmp_path: Path, route: str, scope_id: str
+) -> None:
+    """Without the refusal it gets what a client token whose claim lists the scope gets."""
+    claims = {"peer_type": "listener", "allowed_scopes": ["acme", "ghost"]}
+    server = _Server(tmp_path, claims, pubsub=False)
+
+    with capture_logs() as logs:
+        response = _serve(server, route, scope_id)
+
+    _assert_refused(response, server, logs, scope_id, _REFUSED_SCOPE, level="DEBUG")
+    assert "a listener token is for an opal-client's own API" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("route", ["policy", "data"])
+@pytest.mark.parametrize("claims", [{"peer_type": "client"}, {}], ids=["client", "no-peer-type"])
+def test_the_policy_and_data_routes_serve_a_client_s_token(
+    tmp_path: Path, route: str, claims: dict[str, Any]
+) -> None:
+    server = _Server(tmp_path, {**claims, "allowed_scopes": ["acme"]}, pubsub=False)
+
+    response = _serve(server, route, "acme")
+
+    assert response.status_code == 200, response.text
 
 
 def test_a_listed_scope_that_is_not_stored_is_answered_as_an_unknown_scope(tmp_path: Path) -> None:

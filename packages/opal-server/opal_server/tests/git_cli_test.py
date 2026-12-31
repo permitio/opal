@@ -48,6 +48,7 @@ from opal_server.git_cli import (
     OnGone,
     cli_clone,
     cli_fetch,
+    cli_list_branches,
     clone_lock_path,
     kill_grace_seconds,
     known_hosts_file,
@@ -3326,6 +3327,45 @@ async def test_the_ssh_git_runs_ends_a_silent_link_on_its_own(
         "ServerAliveCountMax=4",
     ):
         assert ssh[ssh.index(option) - 1] == "-o", ssh
+
+
+@pytest.mark.parametrize("op", ["clone", "fetch", "list"])
+@pytest.mark.asyncio
+async def test_the_https_git_runs_ends_a_connection_its_host_has_forgotten(
+    op: str, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git gives up after 4 TCP keepalives 15 s apart, the first after 15 s of silence.
+
+    Without them it waits for the rest of an answer until the op's timeout. A git before 2.50
+    ignores the settings, so this reads what git is given.
+    """
+    url = "https://127.0.0.1:1/repo.git"
+    clone = tmp_path / "cli"
+    git_clone(git_origin.url, clone)
+    _point_at(clone, url)
+    given = tmp_path / "git.config"
+    real_git = on_path("git")
+    _shim(
+        tmp_path,
+        monkeypatch,
+        "git",
+        f"'{real_git}' config --get-regexp '^http[.]keepalive' > '{given}'\nexit 128",
+    )
+
+    ops: dict[str, Callable[[], Awaitable[object]]] = {
+        "clone": lambda: _clone(url, tmp_path / "new"),
+        "fetch": lambda: _fetch(clone, _source(url)),
+        "list": lambda: cli_list_branches(_source(url), tmp_path / "remote-check-1", timeout=60),
+    }
+
+    with pytest.raises(GitCliError):
+        await ops[op]()
+
+    assert given.read_text().splitlines() == [
+        "http.keepaliveidle 15",
+        "http.keepaliveinterval 15",
+        "http.keepalivecount 4",
+    ]
 
 
 @pytest.mark.parametrize("known_hosts", [False, True], ids=["on-first-use", "file"])

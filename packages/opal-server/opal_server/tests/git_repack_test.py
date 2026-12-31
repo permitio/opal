@@ -88,6 +88,7 @@ from opal_server.tests.git_clone import (
     out_of_reach,
     unpack_refs,
 )
+from opal_server.tests.scope_fakes import AllOfOnAll, FirstOnAll
 
 if TYPE_CHECKING:
     from loguru import Record
@@ -582,15 +583,11 @@ def test_timeout_stops_git_and_removes_its_temp_packs(
     clone_path = _fake_clone(tmp_path)
     state = tmp_path / "state"
     state.mkdir()
-    if ignores_term:
-        # Ignored, not trapped: a child inherits the ignored signal.
-        head = "trap '' TERM\n"
-        child = "/bin/sleep 30 &"
-        tail = f': > "{state}/ready"\nwhile :; do /bin/sleep 1; done\n'
-    else:
-        head = ""
-        child = "/bin/sleep 30 &"
-        tail = f': > "{state}/ready"\nwait\n'
+    # Ignored, not trapped: a child inherits the ignored signal.
+    head = "trap '' TERM\n" if ignores_term else ""
+    child = "/bin/sleep 30 &"
+    # Waits without a new child: on macOS the SIGKILL can miss one that sh is forking.
+    tail = f': > "{state}/ready"\nwait\n'
     _install_git_shim(
         tmp_path,
         monkeypatch,
@@ -1283,6 +1280,24 @@ def test_repack_runs_git_with_expected_args_and_minimal_env(
     assert "OPAL_AUTH_MASTER_TOKEN" not in env
 
 
+@pytest.mark.parametrize("mode", list(git_cli.RepackMode))
+def test_a_repack_of_a_broken_clone_leaves_the_repository_around_it_alone(
+    tmp_path: Path, mode: git_cli.RepackMode
+) -> None:
+    """OPAL_BASE_DIR can be inside a repository, which git takes for a clone without a HEAD."""
+    around, _ = _clone_with_fetch_packs(tmp_path, fetches=2)
+    clone_path = around / "opal" / "clone"
+    git_clone(str(tmp_path / "remote.git"), clone_path)
+    (clone_path / ".git" / "HEAD").unlink()
+    config, packs = (around / ".git" / "config").read_bytes(), _names(_pack_dir(around))
+
+    with pytest.raises(GitRepackError, match="not a git repository"):
+        _repack_clone(clone_path, timeout=60, mode=mode)
+
+    assert (around / ".git" / "config").read_bytes() == config
+    assert _names(_pack_dir(around)) == packs
+
+
 @pytest.mark.parametrize("kind", ["empty-string", "empty-dir", "unsearchable-dir"])
 def test_missing_git_raises_git_not_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
@@ -1771,9 +1786,10 @@ async def test_sync_repacks_the_clone_once_its_packs_reach_the_limit(
     assert _repack_outcomes(emitted) == ["ok"]
     [(seconds, tags)] = _repack_seconds(emitted)
     assert seconds >= 0
-    assert tags == {"outcome": "ok"}
+    assert tags == {"outcome": "ok", "mode": "full"}
     [done] = [r for r in records if r["message"].startswith("Repacked scope clone")]
     assert done["level"].name == "INFO"
+    assert re.search(rf"\) in \d+\.\ds: {_LIMIT} packs \(", done["message"])
     assert done["extra"]["packs_before"] == _LIMIT
     assert done["extra"]["packs_after"] == 1
     assert done["extra"]["bytes_before"] > 0
@@ -2087,8 +2103,8 @@ async def test_a_clone_full_of_loose_objects_is_repacked_into_one_pack(
     A clone fetched over git's dumb HTTP transport holds loose objects and
     no pack, so the pack limit never marks it. It is marked once git's own
     estimate of its loose objects (objects/17 times 256) reaches
-    _LOOSE_OBJECTS_REPACK_LIMIT, lowered here to 256 so that the one object
-    in objects/17 reaches it, and the due repack is a full one: git repack
+    _LOOSE_OBJECTS_REPACK_LIMIT, lowered here to 256 so that one object in
+    objects/17 reaches it, and the due repack is a full one: git repack
     packs every loose object and removes it. Its "Repacked" line gives the
     estimate of the loose objects it packed, so that its 0 packs -> 1 does
     not read as a clone that grew. A fetch that brings nothing then marks
@@ -2109,6 +2125,8 @@ async def test_a_clone_full_of_loose_objects_is_repacked_into_one_pack(
     assert _count_pack_files(clone) == 0
     assert f"17/{blob[2:]}" in _loose_objects(clone)
     assert set(git_fetcher._repacks_due) == {fetcher._source_id}
+    # A commit's id depends on the time it was made, so it can start with 17 too.
+    estimate = 256 * sum(name.startswith("17/") for name in _loose_objects(clone))
 
     await GitPolicyFetcher.run_due_repacks(set(git_fetcher._repacks_due))
 
@@ -2119,8 +2137,8 @@ async def test_a_clone_full_of_loose_objects_is_repacked_into_one_pack(
     assert git_fetcher._repacks_due == {}
     [done] = [r for r in records if r["message"].startswith("Repacked scope clone")]
     assert (done["extra"]["packs_before"], done["extra"]["packs_after"]) == (0, 1)
-    assert done["extra"]["loose_before"] == 256
-    assert "about 256 loose objects" in done["message"]
+    assert done["extra"]["loose_before"] == estimate
+    assert f"about {estimate} loose objects" in done["message"]
 
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
     assert git_fetcher._repacks_due == {}
@@ -2204,7 +2222,7 @@ async def test_failed_repack_still_completes_the_sync_and_waits_out_an_hour(
     assert _repack_outcomes(emitted) == [outcome]
     assert not git_fetcher._repack_git_missing
     [(_, tags)] = _repack_seconds(emitted)
-    assert tags == {"outcome": outcome}
+    assert tags == {"outcome": outcome, "mode": "full"}
     [warning] = [r for r in records if r["level"].name == "WARNING"]
     assert str(exc) in warning["message"]
     # git ran and exited, so it may have deleted packs: release the handle.
@@ -2712,7 +2730,7 @@ async def test_tip_dropped_by_a_force_push_is_still_readable_after_the_repack(
 # service, against an in-memory scope store.
 
 
-class _FakeScopes:
+class _FakeScopes(AllOfOnAll, FirstOnAll):
     """The scope store the service reads, in memory."""
 
     def __init__(self, *scopes: Scope) -> None:
@@ -2743,6 +2761,8 @@ class _FakePubSub:
         """(scope id, new policy hash) of every notification so far."""
         seen: set[tuple[str, str]] = set()
         for topics, data in self.published:
+            if topics == [opal_server_config.POLICY_REPO_WEBHOOK_TOPIC]:
+                continue  # for the other servers
             assert isinstance(data, PolicyUpdateMessage), data
             seen.add((topics[0].split(":", 1)[0], data.new_policy_hash))
         return seen
@@ -3513,7 +3533,10 @@ async def test_new_commits_callback_closes_its_repo(
     )
     published: list[PolicyUpdateMessageNotification] = []
 
-    async def _publish(notification: PolicyUpdateMessageNotification) -> None:
+    async def _publish(
+        notification: PolicyUpdateMessageNotification, *, reused: bool = False
+    ) -> None:
+        assert not reused
         published.append(notification)
 
     callbacks.trigger_notification = _publish
@@ -3735,6 +3758,53 @@ async def test_a_pass_counts_as_in_flight_only_until_its_own_repacks(
     monkeypatch.setattr(GitPolicyFetcher, "run_due_repacks", staticmethod(_repacks))
     await svc.sync_scopes()
     assert seen == [("phase", 1), ("phase", 1), ("repacks", 0)]
+
+
+@pytest.mark.asyncio
+async def test_of_two_passes_side_by_side_the_last_one_to_end_repacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A poll that ends beside a pass of every scope leaves the repack to it, with the mark.
+
+    Started at the poll's end, the repack would hold the clone's lock, and the running pass's
+    syncs of that clone would wait for it in their slots.
+    """
+    spy = _RepackSpy()
+    monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
+    polled = _ScopeRepo(tmp_path, "polled")
+    polled.fetcher._source.poll_updates = True
+    other = _ScopeRepo(tmp_path, "other")
+    await polled.fetched(_LIMIT - 1)
+    await other.sync()
+    other.push()
+    held, go_on = asyncio.Event(), asyncio.Event()
+
+    class _HoldsOther(_FakePubSub):
+        @override
+        async def publish(self, topics: Iterable[str], data: object = None) -> None:
+            await super().publish(topics, data)
+            if self.published[-1][0][0].startswith("other:"):
+                held.set()
+                await go_on.wait()
+
+    svc = _service(
+        tmp_path, _scope_on(polled, "polled"), _scope_on(other, "other"), pubsub=_HoldsOther()
+    )
+    full = asyncio.ensure_future(svc.sync_scopes())
+    try:
+        await asyncio.wait_for(held.wait(), 30)
+        polled.push()
+        await asyncio.wait_for(svc.sync_scopes(only_poll_updates=True), 30)
+
+        assert spy.calls == [], "a repack started beside the running pass"
+        assert set(git_fetcher._repacks_due) == {polled.source_id}
+        assert not full.done()
+    finally:
+        go_on.set()
+    await asyncio.wait_for(full, 30)
+
+    assert spy.calls == [str(polled.clone_path)]
+    assert git_fetcher._repacks_due == {}
 
 
 def test_keep_due_never_revives_the_mark_of_a_purged_source() -> None:
@@ -5793,3 +5863,733 @@ async def test_a_pack_refs_killed_without_a_preload_costs_no_fetch(
     assert _repack_clone(clone, timeout=60) is True
     assert _loose_refs(clone) == []
     _git(clone, "fsck", "--no-progress")
+
+
+# --- geometric repacks ----------------------------------------------------------
+#
+# With SCOPES_GIT_REPACK_MODE=geometric git merges the small packs and keeps the
+# large ones. The clones below hold one large pack, a full repack's of
+# _OLD_COMMITS commits and more; each fetch adds a pack of one commit, as
+# everywhere in this file. The lowest limit geometric repacks run with
+# (git_cli.GEOMETRIC_MIN_PACK_LIMIT) is lowered too: a test makes few fetches.
+
+_GEOMETRIC = git_cli.RepackMode.geometric
+_FULL = git_cli.RepackMode.full
+_OLD_COMMITS = 40
+
+
+def _geometric_at(monkeypatch: pytest.MonkeyPatch, limit: int) -> None:
+    """Repack geometrically, at ``limit`` packs."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_MODE", "geometric")
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", limit)
+    monkeypatch.setattr(git_cli, "GEOMETRIC_MIN_PACK_LIMIT", limit)
+
+
+def _packs(clone_path: Path) -> frozenset[str]:
+    """The names of the clone's packs."""
+    return git_fetcher._indexed_packs(frozenset(_names(_pack_dir(clone_path))))
+
+
+def _clone_with_a_large_pack(tmp_path: Path, fetches: int) -> tuple[Path, str]:
+    """A git clone holding one large pack and one per fetch, and the large one's name."""
+    remote = _init_remote(tmp_path / "remote.git")
+    tip = _commit(remote, "package policy\n")
+    for i in range(_OLD_COMMITS):
+        tip = _commit(remote, f"package policy\n# old {i}\n", tip)
+    clone_path = tmp_path / "clone"
+    git_clone(str(tmp_path / "remote.git"), clone_path)
+    assert _repack_clone(clone_path, timeout=60) is True
+    [large] = _packs(clone_path)
+    for i in range(fetches):
+        tip = _commit(remote, f"package policy\n# rev {i}\n", tip)
+        _fetch_into_a_pack(clone_path)
+    remote.free()
+    assert len(_packs(clone_path)) == 1 + fetches
+    return clone_path, large
+
+
+async def _scope_with_a_large_pack(tmp_path: Path) -> tuple[_ScopeRepo, str]:
+    """A synced scope whose clone is one large pack, and that pack's name."""
+    scope = _ScopeRepo(tmp_path, "s1")
+    for _ in range(_OLD_COMMITS):
+        scope.push()
+    await scope.sync()
+    GitPolicyFetcher.forget_repo(str(scope.clone_path))
+    assert _repack_clone(scope.clone_path, timeout=60) is True
+    [large] = _packs(scope.clone_path)
+    return scope, large
+
+
+def _objects(clone_path: Path) -> set[str]:
+    """Every object the clone's refs reach; git fails when one of them is missing."""
+    return set(_git(clone_path, "rev-list", "--objects", "--all").stdout.splitlines())
+
+
+def _shim_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, body: str) -> str:
+    """Put a ``git`` first on PATH that runs ``body`` for the arguments ``case`` matches.
+
+    ``case`` is a shell pattern for all the arguments, a space on either side.
+    Any other command is the real git's, which ``body`` has as ``$real``.
+    """
+    real = _git_on_path()
+    bin_dir = tmp_path / "shim-bin"
+    bin_dir.mkdir()
+    shim = bin_dir / "git"
+    shim.write_text(
+        f'#!/bin/sh\nreal="{real}"\n'
+        f'case " $* " in\n{case}) ;;\n*) exec "$real" "$@" ;;\nesac\n'
+        f"{body}"
+    )
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return str(shim)
+
+
+def _shim_git_repack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    """Run ``body`` in place of ``git repack``, and the real git for the rest."""
+    _shim_git(tmp_path, monkeypatch, '*" repack "*', body)
+
+
+def _shim_git_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str) -> str:
+    """The real git, but it says it is ``version``. Returns its path."""
+    return _shim_git(tmp_path, monkeypatch, '" --version "', f"echo 'git version {version}'\n")
+
+
+def _needs_a_git_that_repacks_geometrically() -> None:
+    """Skip a test that expects a geometric repack where git is older than 2.42.
+
+    OPAL repacks in full there (git_cli.GEOMETRIC_GIT_VERSION). With
+    TESTS_REQUIRE_GEOMETRIC_REPACK=1 in the environment, as in CI, the test
+    fails instead: a skip would let it pass without running.
+    """
+    version = git_cli._git_version(_git_on_path())
+    if version is not None and version >= git_cli.GEOMETRIC_GIT_VERSION:
+        return
+    needed = ".".join(map(str, git_cli.GEOMETRIC_GIT_VERSION))
+    found = ".".join(map(str, version)) if version is not None else "of an unknown version"
+    reason = f"needs git {needed} or later, and this is git {found}"
+    if os.environ.get("TESTS_REQUIRE_GEOMETRIC_REPACK") == "1":
+        pytest.fail(f"TESTS_REQUIRE_GEOMETRIC_REPACK=1 and the test {reason}")
+    pytest.skip(reason)
+
+
+def _repack_tags(calls: _Emitted) -> list[_Tags]:
+    return [
+        tags for metric, tags in calls["increment"] if metric == "opal_server.scopes.git_repack"
+    ]
+
+
+def _an_hour_later(clone_path: Path) -> None:
+    """Age the clone's last failed repack past its cooldown, in memory and on disk."""
+    git_fetcher._repack_failed_at.clear()
+    marker = git_fetcher._repack_failed_marker(clone_path)
+    a_day_ago = time.time() - 86400
+    os.utime(marker, (a_day_ago, a_day_ago))
+    assert not git_fetcher._repack_failed_recently(clone_path)
+
+
+_NEEDS_2_42 = "needs git 2.42 or later, and this is git"
+_REQUIRED = "TESTS_REQUIRE_GEOMETRIC_REPACK=1 and the test"
+
+
+@pytest.mark.parametrize(
+    ("version", "required", "ending"),
+    [
+        ("2.41.3", None, (pytest.skip.Exception, f"{_NEEDS_2_42} 2.41.3")),
+        ("2.41.3", "0", (pytest.skip.Exception, f"{_NEEDS_2_42} 2.41.3")),
+        ("2.41.3", "1", (pytest.fail.Exception, f"{_REQUIRED} {_NEEDS_2_42} 2.41.3")),
+        (
+            "unknown",
+            "1",
+            (pytest.fail.Exception, f"{_REQUIRED} {_NEEDS_2_42} of an unknown version"),
+        ),
+        ("2.42.0", None, None),
+        ("2.42.0", "1", None),
+    ],
+)
+def test_the_tests_of_geometric_repacks_skip_with_an_old_git_but_not_in_ci(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
+    required: str | None,
+    ending: tuple[type[BaseException], str] | None,
+) -> None:
+    """The skip names the version; where CI requires the repacks, there is no skip.
+
+    Mutation: skipping whatever TESTS_REQUIRE_GEOMETRIC_REPACK says; skipping
+    with git 2.42 too.
+    """
+    _shim_git_version(tmp_path, monkeypatch, version)
+    if required is None:
+        monkeypatch.delenv("TESTS_REQUIRE_GEOMETRIC_REPACK", raising=False)
+    else:
+        monkeypatch.setenv("TESTS_REQUIRE_GEOMETRIC_REPACK", required)
+
+    ended = None
+    try:
+        _needs_a_git_that_repacks_geometrically()
+    except (pytest.skip.Exception, pytest.fail.Exception) as exc:
+        ended = (type(exc), str(exc))
+
+    assert ended == ending
+
+
+def test_a_repack_is_a_full_one_unless_the_settings_say_geometric(tmp_path: Path) -> None:
+    """The default; test_repack_runs_git_with_expected_args_and_minimal_env has its command."""
+    assert opal_server_config.SCOPES_GIT_REPACK_MODE == "full"
+    assert git_fetcher._next_repack_mode(tmp_path) is _FULL
+
+
+def test_a_geometric_repack_runs_git_with_its_own_arguments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone_path = _fake_clone(tmp_path)
+    args = tmp_path / "args"
+    _install_git_shim(tmp_path, monkeypatch, f'printf \'%s\\n\' "$@" > "{args}"\n')
+
+    assert _repack_clone(clone_path, timeout=60, mode=_GEOMETRIC) is True
+
+    assert args.read_text().splitlines() == [
+        "-C",
+        str(clone_path),
+        "-c",
+        "pack.threads=1",
+        "-c",
+        "pack.packSizeLimit=0",
+        "-c",
+        "repack.writeBitmaps=false",
+        "repack",
+        "--geometric=2",
+        "-d",
+        "-n",
+        "-q",
+    ]
+
+
+def test_a_geometric_repack_merges_the_small_packs_and_keeps_the_large_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The small packs and the loose objects become one pack; the large pack is not rewritten.
+
+    A loose object no ref reaches goes into the new pack as well: one left
+    behind would count toward _LOOSE_OBJECTS_REPACK_LIMIT, lowered here so
+    that this one alone reaches it, for good.
+
+    Mutation: a full repack leaves one pack, and not the large one; git
+    repack -d without --geometric leaves all five.
+    """
+    monkeypatch.setattr(git_fetcher, "_LOOSE_OBJECTS_REPACK_LIMIT", 256)
+    clone_path, large = _clone_with_a_large_pack(tmp_path, fetches=4)
+    [content] = _blobs_under_17(1)
+    repo = pygit2.Repository(str(clone_path))
+    unreachable = str(repo.create_blob(content))
+    repo.free()
+    assert _loose_objects(clone_path) == [f"17/{unreachable[2:]}"]
+    reached = _objects(clone_path)
+    inode = (_pack_dir(clone_path) / large).stat().st_ino
+
+    assert _repack_clone(clone_path, timeout=60, mode=_GEOMETRIC) is True
+
+    assert len(_packs(clone_path)) == 2
+    assert large in _packs(clone_path)
+    assert (_pack_dir(clone_path) / large).stat().st_ino == inode
+    assert _git_temp_names(clone_path) == []
+    assert _loose_objects(clone_path) == []
+    assert _git(clone_path, "cat-file", "-t", unreachable).stdout.strip() == "blob"
+    assert _objects(clone_path) == reached
+    assert not git_fetcher._repack_failed_marker(clone_path).exists()
+    _git(clone_path, "fsck", "--no-progress")
+
+
+@pytest.mark.asyncio
+async def test_the_fetch_after_a_geometric_repack_starts_no_other(
+    *,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: _Emitted,
+    records: list[Record],
+    spans: _RecordingTracer,
+) -> None:
+    """A geometric repack leaves two packs here, so the next one is due three fetches later.
+
+    Its metrics, its span and its line say that it was a geometric one.
+
+    Mutation: a success check that wants one pack left counts the repack as
+    failed; dropping the mode from the metrics fails the tags.
+    """
+    _needs_a_git_that_repacks_geometrically()
+    _geometric_at(monkeypatch, 5)
+    scope, large = await _scope_with_a_large_pack(tmp_path)
+    for _ in range(3):
+        await scope.push_and_sync()
+    assert _repack_tags(emitted) == []
+
+    tip = await scope.push_and_sync()  # the fifth pack
+
+    ok = {"outcome": "ok", "mode": "geometric"}
+    assert _repack_tags(emitted) == [ok]
+    [(_, tags)] = _repack_seconds(emitted)
+    assert tags == ok
+    [span] = spans.repack_spans()
+    assert span.get_tag("mode") == "geometric"
+    [done] = [r for r in records if r["message"].startswith("Repacked scope clone")]
+    assert re.search(
+        r"\) in \d+\.\ds: geometric, 5 packs \(\d+ bytes\) -> 2 \(\d+ bytes\)", done["message"]
+    )
+    assert large in _packs(scope.clone_path)
+    assert scope.fetcher.make_bundle().hash == tip
+
+    for packs in (3, 4):
+        await scope.push_and_sync()
+        assert _count_pack_files(scope.clone_path) == packs
+    assert _repack_tags(emitted) == [ok]
+    assert _skips(emitted) == []
+
+    tip = await scope.push_and_sync()  # the fifth pack again
+    assert _repack_tags(emitted) == [ok, ok]
+    assert _count_pack_files(scope.clone_path) == 2
+    assert large in _packs(scope.clone_path)
+    assert scope.fetcher.make_bundle().hash == tip
+
+
+@pytest.mark.asyncio
+async def test_a_geometric_repack_that_did_nothing_is_a_failure_with_its_cooldown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted, records: list[Record]
+) -> None:
+    """Exit 0 with every pack still there is a failed repack, and waits out the hour.
+
+    Mutation: without the success check it counts as ok, and git runs again
+    after the next fetch.
+    """
+    _needs_a_git_that_repacks_geometrically()
+    _geometric_at(monkeypatch, 5)
+    scope, _ = await _scope_with_a_large_pack(tmp_path)
+    runs = tmp_path / "runs"
+    _shim_git_repack(tmp_path, monkeypatch, f'echo run >> "{runs}"\nexit 0\n')
+
+    for _ in range(4):
+        await scope.push_and_sync()
+
+    assert _repack_tags(emitted) == [{"outcome": "error", "mode": "geometric"}]
+    [warning] = [r for r in records if r["message"].startswith("Geometric repack of scope clone")]
+    assert warning["level"].name == "WARNING"
+    assert "git repack exited 0 but 5 packs remain" in warning["message"]
+
+    tip = await scope.push_and_sync()
+    assert scope.notified[-1][1] == tip
+    assert runs.read_text().split() == ["run"]
+    assert len(_repack_tags(emitted)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_geometric_repack_that_leaves_the_loose_objects_is_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted, records: list[Record]
+) -> None:
+    """A clone due for its loose objects alone, far below the pack limit: they are checked too.
+
+    Git does nothing and exits 0. That is a failed repack, and the fetch
+    after it starts no other.
+
+    Mutation: checking the packs alone, two of 50 here, counts the run as ok,
+    and git runs again after the next fetch.
+    """
+    _needs_a_git_that_repacks_geometrically()
+    _geometric_at(monkeypatch, 50)
+    scope, _ = await _scope_with_a_large_pack(tmp_path)
+    monkeypatch.setattr(git_fetcher, "_LOOSE_OBJECTS_REPACK_LIMIT", 256)
+    [content] = _blobs_under_17(1)
+    repo = pygit2.Repository(str(scope.clone_path))
+    blob = str(repo.create_blob(content))
+    repo.free()
+    assert _loose_objects(scope.clone_path) == [f"17/{blob[2:]}"]
+    runs = tmp_path / "runs"
+    _shim_git_repack(tmp_path, monkeypatch, f'echo run >> "{runs}"\nexit 0\n')
+
+    await scope.push_and_sync()
+
+    assert _count_pack_files(scope.clone_path) == 2
+    assert _repack_tags(emitted) == [{"outcome": "error", "mode": "geometric"}]
+    [warning] = [r for r in records if r["message"].startswith("Geometric repack of scope clone")]
+    assert (
+        "git repack exited 0 but 2 packs and about 256 loose objects remain" in warning["message"]
+    )
+
+    tip = await scope.push_and_sync()
+    assert scope.notified[-1][1] == tip
+    assert runs.read_text().split() == ["run"]
+    assert len(_repack_tags(emitted)) == 1
+
+
+def test_what_lands_during_a_geometric_repack_is_no_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Packs and loose objects another process adds meanwhile say nothing about the run.
+
+    As many packs as the limit (3 here) land while git repack runs, and as
+    many loose objects as mark a clone.
+
+    Mutation: counting every pack, or every loose object, that is there after
+    the run fails a good one.
+    """
+    monkeypatch.setattr(git_fetcher, "_LOOSE_OBJECTS_REPACK_LIMIT", 256)
+    clone_path, large = _clone_with_a_large_pack(tmp_path, fetches=2)
+    landing = "".join(
+        f': > "$objects/pack/pack-{name}.pack"\n: > "$objects/pack/pack-{name}.idx"\n'
+        for name in ("aaaa", "bbbb", "cccc")
+    )
+    loose = "a" * 38
+    _shim_git_repack(
+        tmp_path,
+        monkeypatch,
+        '"$real" "$@" || exit 1\nobjects="$2/.git/objects"\n'
+        f'{landing}mkdir -p "$objects/17"\n: > "$objects/17/{loose}"\n',
+    )
+
+    assert _repack_clone(clone_path, timeout=60, mode=_GEOMETRIC) is True
+
+    assert large in _packs(clone_path)
+    assert _count_pack_files(clone_path) == 2 + 3
+    assert _loose_objects(clone_path) == [f"17/{loose}"]
+    assert not git_fetcher._repack_failed_marker(clone_path).exists()
+
+
+def test_a_listing_that_fails_after_a_geometric_repack_is_no_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records: list[Record]
+) -> None:
+    """Loose objects that cannot be listed after the run are logged, and the run stands."""
+    clone_path, _ = _clone_with_a_large_pack(tmp_path, fetches=2)
+    sample = git_fetcher._loose_objects_sample
+    listed: list[str] = []
+
+    def _fails_the_second_time(repo_path: str | os.PathLike[str]) -> frozenset[str]:
+        listed.append(os.fspath(repo_path))
+        if len(listed) == 2:
+            raise OSError(errno.EIO, "Input/output error", os.fspath(repo_path))
+        return sample(repo_path)
+
+    monkeypatch.setattr(git_fetcher, "_loose_objects_sample", _fails_the_second_time)
+
+    assert _repack_clone(clone_path, timeout=60, mode=_GEOMETRIC) is True
+
+    assert len(listed) == 2
+    assert [r for r in records if r["message"].startswith("Could not list the loose objects")]
+    assert not git_fetcher._repack_failed_marker(clone_path).exists()
+
+
+@pytest.mark.asyncio
+async def test_the_repack_after_a_failed_geometric_one_is_a_full_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
+    """What geometric repacks fail on, a full one may get past, and the other way round.
+
+    Mutation: not recording the mode with the failure repeats the geometric
+    repack; never going back leaves a clone whose full repacks fail with those
+    alone.
+    """
+    _needs_a_git_that_repacks_geometrically()
+    _geometric_at(monkeypatch, 5)
+    scope, large = await _scope_with_a_large_pack(tmp_path)
+    spy = _RepackSpy(raises=GitRepackError(128, "fatal: it does not work"))
+    monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
+    for _ in range(4):
+        await scope.push_and_sync()
+    for _ in range(2):
+        _an_hour_later(scope.clone_path)
+        await scope.push_and_sync()
+    _an_hour_later(scope.clone_path)
+    spy.raises = None
+
+    tip = await scope.push_and_sync()
+
+    assert _repack_tags(emitted) == [
+        {"outcome": "error", "mode": "geometric"},
+        {"outcome": "error", "mode": "full"},
+        {"outcome": "error", "mode": "geometric"},
+        {"outcome": "ok", "mode": "full"},
+    ]
+    assert _count_pack_files(scope.clone_path) == 1
+    assert large not in _packs(scope.clone_path)
+    assert scope.fetcher.make_bundle().hash == tip
+    assert git_fetcher._next_repack_mode(scope.clone_path) is _GEOMETRIC
+
+
+def test_a_geometric_repack_that_never_finished_is_followed_by_a_full_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The clone's failure marker names the mode while git runs, for a process that dies then."""
+    _needs_a_git_that_repacks_geometrically()
+    _geometric_at(monkeypatch, 3)
+    clone_path, _ = _clone_with_a_large_pack(tmp_path, fetches=2)
+    marker = git_fetcher._repack_failed_marker(clone_path)
+    seen = tmp_path / "seen"
+    _shim_git_repack(tmp_path, monkeypatch, f'cp "{marker}" "{seen}"\nexec "$real" "$@"\n')
+    assert git_fetcher._next_repack_mode(clone_path) is _GEOMETRIC
+
+    assert _repack_clone(clone_path, timeout=60, mode=_GEOMETRIC) is True
+
+    assert not marker.exists()
+    shutil.copyfile(seen, marker)  # as a process that died there would have left it
+    assert git_fetcher._repack_failed_recently(clone_path)
+    assert git_fetcher._next_repack_mode(clone_path) is _FULL
+
+
+def test_a_failure_recorded_again_on_a_full_disk_keeps_its_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second record of a failure (the first is made before git starts) writes nothing.
+
+    A write on a full disk would empty the marker first, and then fail.
+    """
+    _geometric_at(monkeypatch, 3)
+    clone_path = _fake_clone(tmp_path)
+    git_fetcher._record_repack_failure(clone_path, _GEOMETRIC)
+    _an_hour_later(clone_path)
+
+    def _full_disk(self: Path, _data: bytes) -> Never:
+        os.truncate(self, 0)
+        raise OSError(errno.ENOSPC, "No space left on device", str(self))
+
+    monkeypatch.setattr(Path, "write_bytes", _full_disk)
+    git_fetcher._record_repack_failure(clone_path, _GEOMETRIC)
+
+    assert git_fetcher._repack_failed_recently(clone_path)
+    assert git_fetcher._next_repack_mode(clone_path) is _FULL
+
+
+@pytest.mark.parametrize(
+    ("version", "lowest_limit"), [("2.41.3", 5), ("2.42.0", 6)], ids=["old-git", "low-limit"]
+)
+@pytest.mark.asyncio
+async def test_where_no_geometric_repack_can_run_a_full_one_does(
+    *,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: _Emitted,
+    version: str,
+    lowest_limit: int,
+) -> None:
+    _geometric_at(monkeypatch, 5)
+    monkeypatch.setattr(git_cli, "GEOMETRIC_MIN_PACK_LIMIT", lowest_limit)
+    scope, large = await _scope_with_a_large_pack(tmp_path)
+    _shim_git_version(tmp_path, monkeypatch, version)
+
+    for _ in range(4):
+        await scope.push_and_sync()
+
+    assert _repack_tags(emitted) == [{"outcome": "ok", "mode": "full"}]
+    assert _count_pack_files(scope.clone_path) == 1
+    assert large not in _packs(scope.clone_path)
+
+
+@pytest.mark.parametrize(
+    ("version", "limit", "problem"),
+    [
+        ("2.41.3", 50, "it needs git 2.42 or later, and {git} is git 2.41.3"),
+        ("2.42.0", 31, "it needs SCOPES_GIT_REPACK_PACK_LIMIT at 32 or more, and it is 31"),
+        ("2.42.0", 32, None),
+        ("2.41.3", 0, None),  # nothing is repacked at all
+    ],
+)
+@pytest.mark.parametrize("mode", ["full", "geometric"])
+def test_the_start_says_once_why_no_geometric_repack_can_run(
+    *,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    version: str,
+    limit: int,
+    problem: str | None,
+) -> None:
+    git_path = _shim_git_version(tmp_path, monkeypatch, version)
+    monkeypatch.setattr(opal_server_config, "SCOPES", True)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_MODE", mode)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", limit)
+
+    with capture_records() as logs:
+        git_cli.validate_git_cli_settings()
+        git_cli.validate_git_cli_settings()
+
+    said = [r for r in logs.emitted if "SCOPES_GIT_REPACK_MODE" in r["message"]]
+    if problem is None or mode == "full":
+        assert said == []
+        return
+    [line] = said
+    assert line["level"].name == "WARNING"
+    assert line["message"] == (
+        f"SCOPES_GIT_REPACK_MODE=geometric has no effect: {problem.format(git=git_path)}. "
+        "Every repack of a scope clone is a full one"
+    )
+
+
+def test_a_git_that_does_not_say_its_version_repacks_in_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _geometric_at(monkeypatch, 5)
+    git_path = _shim_git_version(tmp_path, monkeypatch, "unknown")
+    assert git_cli.geometric_repack_problem() == (
+        f"it needs git 2.42 or later, and {git_path} is git of an unknown version"
+    )
+    assert git_fetcher._next_repack_mode(tmp_path) is _FULL
+
+
+def test_an_operators_global_bitmap_setting_fails_no_geometric_repack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git refuses a geometric repack that is to write bitmaps.
+
+    The repack reads the global git config of the server's user.
+    """
+    clone_path, large = _clone_with_a_large_pack(tmp_path, fetches=2)
+    _git(clone_path, "config", "repack.writeBitmaps", "true")
+    refused = _git(clone_path, "repack", "--geometric=2", "-d", "-q", check=False)
+    assert refused.returncode != 0  # the premise
+    assert "bitmap" in refused.stderr
+    assert len(_packs(clone_path)) == 3
+    _git(clone_path, "config", "--unset", "repack.writeBitmaps")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[repack]\n\twriteBitmaps = true\n")
+    monkeypatch.setenv("HOME", str(home))
+
+    assert _repack_clone(clone_path, timeout=60, mode=_GEOMETRIC) is True
+
+    assert large in _packs(clone_path)
+    assert len(_packs(clone_path)) == 2
+
+
+def _pack_dir_of_a_killed_repack(clone_path: Path, work_dir: Path, point: str) -> Path:
+    """What a geometric repack of the clone killed at ``point`` leaves as its pack dir.
+
+    Made from a whole one of a copy of the clone. Git writes the new pack
+    under temporary names, renames its files into place, the .idx last, and
+    then removes the packs it merged one by one, the .idx first.
+    """
+    copy = work_dir / "clones" / "copy"
+    shutil.copytree(clone_path, copy)
+    assert _repack_clone(copy, timeout=60, mode=_GEOMETRIC) is True
+    before, after = set(_names(_pack_dir(clone_path))), set(_names(_pack_dir(copy)))
+    killed = work_dir / "killed"
+    shutil.copytree(_pack_dir(clone_path), killed)
+    for name in after - before:
+        in_place = point.startswith("removing") or (
+            point == "renaming" and not name.endswith(".idx")
+        )
+        shutil.copyfile(_pack_dir(copy) / name, killed / (name if in_place else f".tmp-1-{name}"))
+    if point == "removing-some":
+        first, second, *_ = sorted(name for name in before - after if name.endswith(".pack"))
+        for path in killed.glob(f"{Path(first).stem}.*"):
+            path.unlink()
+        (killed / f"{Path(second).stem}.idx").unlink()
+    return killed
+
+
+@pytest.mark.parametrize("point", ["writing", "renaming", "removing-none", "removing-some"])
+@pytest.mark.parametrize("server_died", [False, True], ids=["git-killed", "server-killed"])
+@pytest.mark.asyncio
+async def test_a_geometric_repack_killed_at_any_point_loses_nothing(
+    *,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: _Emitted,
+    point: str,
+    server_died: bool,
+) -> None:
+    """Every ref stays readable and bundles go on building; the next repack tidies up.
+
+    Killed alone, git leaves the server to remove its files at once; killed
+    with the server (a container out of memory), the next repack does.
+    """
+    if not server_died:  # OPAL starts the repack; else the test does, whatever git it is
+        _needs_a_git_that_repacks_geometrically()
+    _geometric_at(monkeypatch, 5)
+    scope, _ = await _scope_with_a_large_pack(tmp_path)
+    for _ in range(3):
+        await scope.push_and_sync()
+    scope.push()
+    await scope.sync()  # the fifth pack: due, and not repacked yet
+    clone_path = scope.clone_path
+    reached, bundle = _objects(clone_path), scope.fetcher.make_bundle()
+    killed = _pack_dir_of_a_killed_repack(clone_path, tmp_path / "work", point)
+
+    if server_died:
+        GitPolicyFetcher.reset_caches()
+        git_fetcher._repacks_due.clear()
+        shutil.rmtree(_pack_dir(clone_path))
+        shutil.copytree(killed, _pack_dir(clone_path))
+        git_fetcher._record_repack_failure(clone_path, _GEOMETRIC)
+        _record_a_dead_op(clone_path)
+    else:
+        once = tmp_path / "once"
+        _shim_git_repack(
+            tmp_path,
+            monkeypatch,
+            f'[ -e "{once}" ] && exec "$real" "$@"\n: > "{once}"\n'
+            'pack="$2/.git/objects/pack"\n'
+            f'rm -rf "$pack"\ncp -R "{killed}" "$pack"\nkill -KILL $$\n',
+        )
+        await GitPolicyFetcher.run_due_repacks({scope.source_id})
+        assert _repack_tags(emitted) == [{"outcome": "error", "mode": "geometric"}]
+        assert _git_temp_names(clone_path) == []
+
+    assert _objects(clone_path) == reached
+    assert scope.fetcher.make_bundle() == bundle
+
+    _an_hour_later(clone_path)
+    GitPolicyFetcher.forget_repo(str(clone_path))
+    mode = git_fetcher._next_repack_mode(clone_path)
+    assert mode is _FULL
+    assert _repack_clone(clone_path, timeout=60, mode=mode) is True
+    [pack] = _packs(clone_path)
+    left = _names(_pack_dir(clone_path))
+    assert {Path(name).stem for name in left} == {Path(pack).stem}, "the dead run's files stayed"
+    assert _objects(clone_path) == reached
+    assert scope.fetcher.make_bundle() == bundle
+    _git(clone_path, "fsck", "--no-progress")
+
+
+@pytest.mark.asyncio
+async def test_bundles_build_while_a_geometric_repack_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: _Emitted
+) -> None:
+    """Before git has merged the packs, and once it has, with the repack still running."""
+    _needs_a_git_that_repacks_geometrically()
+    _geometric_at(monkeypatch, 5)
+    scope, large = await _scope_with_a_large_pack(tmp_path)
+    first = str(scope.tip)
+    for _ in range(3):
+        await scope.push_and_sync()
+    scope.push()
+    await scope.sync()  # the fifth pack: due, and not repacked yet
+    full, diff = scope.fetcher.make_bundle(), scope.fetcher.make_bundle(first)
+    assert (diff.old_hash, diff.hash) == (first, str(scope.tip))  # the premise: a real diff
+    state = tmp_path / "state"
+    state.mkdir()
+
+    def _gate(name: str) -> str:
+        return (
+            f': > "{state}/{name}"\n'
+            f'while [ ! -e "{state}/past-{name}" ]; do /bin/sleep 0.05; done\n'
+        )
+
+    _shim_git_repack(
+        tmp_path,
+        monkeypatch,
+        f'{_gate("started")}"$real" "$@"\ncode=$?\n{_gate("merged")}exit $code\n',
+    )
+    repack = asyncio.ensure_future(GitPolicyFetcher.run_due_repacks({scope.source_id}))
+    try:
+        for name, packs in (("started", 5), ("merged", 2)):
+            assert await _wait_for_async((state / name).exists), f"git repack never {name}"
+            assert _count_pack_files(scope.clone_path) == packs
+            assert await run_sync(scope.fetcher.make_bundle) == full
+            assert await run_sync(scope.fetcher.make_bundle, first) == diff
+            assert not repack.done()
+            (state / f"past-{name}").touch()
+    finally:
+        for name in ("started", "merged"):
+            (state / f"past-{name}").touch()
+        await repack
+
+    assert _repack_tags(emitted) == [{"outcome": "ok", "mode": "geometric"}]
+    assert large in _packs(scope.clone_path)
+    assert scope.fetcher.make_bundle() == full

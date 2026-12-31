@@ -388,6 +388,32 @@ async def test_an_update_of_a_repo_without_policy_files_publishes_nothing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("is_diff", [False, True], ids=["every directory", "the changed ones"])
+async def test_an_update_is_sent_whatever_the_name_of_a_directory(
+    tmp_path: Path, backbone: PgLikeBackbone, *, is_diff: bool
+) -> None:
+    """A name that is not UTF-8 is sent as text, the same by both kinds of update.
+
+    Mutation: the name as the commit's tree has it is no JSON, and nobody is told of any
+    directory.
+    """
+    with git.Repo.init(tmp_path / "repo") as repo:
+        old = _commit(repo, ["base.rego"])
+        entry = f"100644,{old.tree['base.rego'].hexsha},name-\udce9/rules.rego"
+        repo.git.update_index("--add", "--cacheinfo", entry)
+        tree = repo.git.write_tree()
+        made = git.Commit.create_from_tree(repo, tree, "add", author=AUTHOR, committer=AUTHOR)
+        new = repo.commit(made.hexsha)
+
+    await _publish(_worker(backbone), old if is_diff else new, new)
+
+    topics = sorted(topic for note in backbone.published for topic in note["topics"])
+    assert topics == ["policy:.", "policy:name-\ufffd"]
+    for note in backbone.published:
+        assert sorted(note["data"]["changed_directories"]) == [".", "name-\ufffd"]
+
+
+@pytest.mark.asyncio
 async def test_an_update_that_fits_is_not_split_and_logs_nothing(
     tmp_path: Path, backbone: PgLikeBackbone
 ) -> None:

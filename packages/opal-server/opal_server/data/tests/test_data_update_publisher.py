@@ -181,7 +181,9 @@ async def test_a_client_gets_one_delivery_and_one_report_per_topic_it_is_on(
     published on, and sends a report for each delivery. Each delivery holds
     only the entries on its topic, so the client fetches, and reports, each
     entry once: a client on both entries' topics used to get both entries
-    in each delivery, and fetched and reported each twice.
+    in each delivery, and fetched and reported each twice. Each entry has a
+    path of its own: of two documents for one path the client may fetch only
+    the last.
     """
     endpoint = PubSubEndpoint()
     client = _Client(client_topics)
@@ -189,8 +191,8 @@ async def test_a_client_gets_one_delivery_and_one_report_per_topic_it_is_on(
     update = DataUpdate(
         reason="users and groups",
         entries=[
-            DataSourceEntry(url=USERS_URL, topics=["policy_data/users"]),
-            DataSourceEntry(url=GROUPS_URL, topics=["policy_data/groups"]),
+            DataSourceEntry(url=USERS_URL, topics=["policy_data/users"], dst_path="/users"),
+            DataSourceEntry(url=GROUPS_URL, topics=["policy_data/groups"], dst_path="/groups"),
         ],
     )
 

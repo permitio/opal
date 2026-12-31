@@ -30,6 +30,7 @@ from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
 from opal_client.engine.options import OpaServerOptions
 from opal_client.policy_store.opa_client import OpaClient
+from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.keyless_start import free_port
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import wait_none
@@ -74,8 +75,9 @@ class Handler(BaseHTTPRequestHandler):
         content = self.body()
         name = self.path.removeprefix("/v1/policies/")
         if name != self.path:
-            with open(HOLD, "a") as hold:
-                fcntl.flock(hold, fcntl.LOCK_SH)  # waits while the test holds the policy writes
+            for held in [HOLD] if name == {health_policy!r} else [HOLD, HOLD + ".backup"]:
+                with open(held, "a") as hold:
+                    fcntl.flock(hold, fcntl.LOCK_SH)  # waits while the test holds these writes
             if name in os.environ.get("REFUSED_POLICY", "").split():
                 self.answer(500)
                 return
@@ -128,6 +130,13 @@ class _Engine:
     def policy_writes_held(self) -> Generator[None]:
         """Each policy write that the engine gets waits until the block ends."""
         with self.hold.open("a") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)
+            yield
+
+    @contextlib.contextmanager
+    def backup_policies_held(self) -> Generator[None]:
+        """As policy_writes_held, except that the engine takes the health check policy."""
+        with self.hold.with_name(f"{self.hold.name}.backup").open("a") as hold:
             fcntl.flock(hold, fcntl.LOCK_EX)
             yield
 
@@ -226,7 +235,9 @@ def backup(tmp_path: Path) -> Path:
 def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Engine:
     script = tmp_path / "opa"
     hold = tmp_path / "hold"
-    script.write_text(FAKE_OPA.format(python=sys.executable, hold=str(hold)))
+    script.write_text(
+        FAKE_OPA.format(python=sys.executable, hold=str(hold), health_policy=HEALTH_POLICY)
+    )
     script.chmod(0o700)
     url = f"http://127.0.0.1:{free_port()}"
     monkeypatch.setattr(opal_client_config, "INLINE_OPA_EXEC_PATH", str(script))
@@ -236,7 +247,11 @@ def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Engine:
 
 def _offline_client(engine: _Engine, backup: Path) -> OpalClient:
     return OpalClient(
-        policy_store=OpaClient(cache_policy_data=True),
+        policy_store=OpaClient(
+            cache_policy_data=True,
+            policy_updater_enabled=opal_client_config.POLICY_UPDATER_ENABLED,
+            data_updater_enabled=opal_client_config.DATA_UPDATER_ENABLED,
+        ),
         inline_opa_enabled=True,
         inline_opa_options=OpaServerOptions(addr=engine.url.removeprefix("http://")),
         offline_mode_enabled=True,
@@ -456,6 +471,87 @@ async def test_with_the_backup_in_the_engine_its_ready_rule_agrees_with_ready(
             break
         before_it_was_ready[name] = raw
     assert OLD["policies"].items() <= before_it_was_ready.items()
+
+
+@pytest_asyncio.fixture
+async def client_without_updates(
+    health_policy: None,  # noqa: ARG001  # a setting the client reads
+    engine: _Engine,
+    backup: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> OpalClient:
+    """A client in offline mode, not started, that serves the backup and nothing else."""
+    monkeypatch.setattr(opal_client_config, "POLICY_UPDATER_ENABLED", False)
+    monkeypatch.setattr(opal_client_config, "DATA_UPDATER_ENABLED", False)
+    return _offline_client(engine, backup)
+
+
+async def _says_ready(client: OpalClient, engine: _Engine) -> tuple[bool, bool]:
+    """Whether /ready answers 200, and what the engine's own rule says."""
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=client.app), base_url="http://opal-client"
+    ) as api:
+        return (await api.get("/ready")).status_code == 200, await engine.says_ready()
+
+
+@pytest.mark.asyncio
+async def test_with_all_updates_off_the_client_is_ready_once_the_backup_is_loaded(
+    client_without_updates: OpalClient, engine: _Engine
+) -> None:
+    """After the client's start and after a restart of the engine."""
+    client = client_without_updates
+
+    with engine.backup_policies_held():
+        async with contextlib.AsyncExitStack() as stack:
+            await stack.enter_async_context(client.app.router.lifespan_context(client.app))
+            await _until(engine.got_a_backup)  # its data is in, and its policies wait
+            assert await _says_ready(client, engine) == (False, False)
+            running = stack.pop_all()
+    async with running:
+        await _until(engine.says_ready)
+        assert await _says_ready(client, engine) == (True, True)
+
+        with engine.backup_policies_held():
+            await engine.crash()
+            await _until(engine.got_a_backup)
+            assert await _says_ready(client, engine) == (False, False)
+        await _until(engine.says_ready)
+        assert await _says_ready(client, engine) == (True, True)
+        assert OLD["policies"].items() <= (await engine.policies()).items()
+
+
+@pytest.mark.asyncio
+async def test_with_all_updates_off_and_no_backup_the_client_is_ready(
+    client_without_updates: OpalClient, engine: _Engine, tmp_path: Path
+) -> None:
+    """Nothing is to come then: the engine may have its policies from elsewhere."""
+    client = client_without_updates
+    client.store_backup_path = str(tmp_path / "none" / "opa.json")
+
+    async with client.app.router.lifespan_context(client.app):
+        await _until(engine.says_ready)
+        assert await _says_ready(client, engine) == (True, True)
+
+
+@pytest.mark.parametrize("data_updates", [False, True], ids=["data off", "data on"])
+@pytest.mark.asyncio
+async def test_without_policy_updates_a_backup_that_cannot_be_loaded_leaves_the_data_to_wait_for(
+    engine: _Engine, backup: Path, monkeypatch: pytest.MonkeyPatch, *, data_updates: bool
+) -> None:
+    """With data updates off too, nothing fills the engine, so the client is never ready."""
+    monkeypatch.setattr(opal_client_config, "POLICY_UPDATER_ENABLED", False)
+    monkeypatch.setattr(opal_client_config, "DATA_UPDATER_ENABLED", data_updates)
+    backup.write_text("{")  # noqa: ASYNC240  # a small local file
+    client = _offline_client(engine, backup)
+
+    assert not await client.load_store_from_backup()
+    assert not await client._answers_ready()
+
+    saved = StoreTransaction(
+        id="1", actions=["set"], transaction_type=TransactionType.data, success=True
+    )
+    await client.policy_store.log_transaction(saved)
+    assert await client._answers_ready() is data_updates
 
 
 @pytest.mark.usefixtures("health_policy", "client")

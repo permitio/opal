@@ -40,13 +40,16 @@ AsyncCallback = Callable[[], Awaitable[object]]
 
 # A started engine is checked until it is healthy or ends: the waits between the checks
 # double up to the longest one, and one ERROR says so when it is late.
-_FIRST_HEALTH_CHECK_WAIT_SECONDS = 0.5
-_LONGEST_HEALTH_CHECK_WAIT_SECONDS = 2
-_HEALTH_CHECKS_BEFORE_ERROR = 30
+_FIRST_HEALTH_CHECK_WAIT_SECONDS = 0.05
+_LONGEST_HEALTH_CHECK_WAIT_SECONDS = 0.25
+_LATE_ENGINE_SECONDS = 60
 
-# An engine that ends by itself is started again after a wait, which doubles up to the
-# longest one. An engine that ran for longer than that is started again at once.
+# An engine that ends with an error code is started again after a wait, which doubles up to
+# the longest one. An engine that ran for longer than that is started again at once.
 _LONGEST_RESTART_WAIT_SECONDS = 10
+# So is one that a signal ended, or that ended with code 0. When it ends so again and again
+# before it is healthy, each start after the second one waits this long.
+_RESTART_WAIT_AFTER_SIGNALS_SECONDS = 0.5
 
 # An engine that is stopped has this long to end before it is killed. OPA gives the requests it is
 # answering up to 10 seconds, but a client that is stopped has to end within gunicorn's graceful
@@ -264,6 +267,10 @@ class EngineStartRefusedError(Exception):
 class _EngineExitError(Exception):
     """The engine ended by itself, with this return code. The exit is logged already."""
 
+    def __init__(self, return_code: int) -> None:
+        super().__init__(return_code)
+        self.return_code = return_code
+
 
 def _is_log_line_below_error(line: str) -> bool:
     if line.startswith("{"):
@@ -306,6 +313,17 @@ class _EngineErrors:
     @override
     def __str__(self) -> str:
         return redact_sensitive_text(" | ".join(self._lines))
+
+
+_wait_after_error = wait_exponential(multiplier=0.5, max=_LONGEST_RESTART_WAIT_SECONDS)
+
+
+def _wait_before_restart(retry_state: RetryCallState) -> float:
+    """The seconds until an engine that could not be run, or soon ended, is started again."""
+    error = retry_state.outcome.exception() if retry_state.outcome is not None else None
+    if not isinstance(error, _EngineExitError) or error.return_code > 0:
+        return _wait_after_error(retry_state)
+    return 0 if retry_state.attempt_number == 1 else _RESTART_WAIT_AFTER_SIGNALS_SECONDS
 
 
 def _log_failed_run(retry_state: RetryCallState) -> None:
@@ -360,6 +378,8 @@ class PolicyEngineRunner(ABC):
         # proceed once the underlying policy engine is ready to accept
         # requests.
         self._engine_ready: asyncio.Event = asyncio.Event()
+        # The last engine that was healthy
+        self._healthy_process: asyncio.subprocess.Process | None = None
         # Set when the runner is stopped, also before its engine was ready.
         self._engine_stopped: asyncio.Event = asyncio.Event()
         self._engine_errors = _EngineErrors()
@@ -547,15 +567,13 @@ class PolicyEngineRunner(ABC):
         """
         raise NotImplementedError
 
-    @retry(
-        wait=wait_exponential(multiplier=0.5, max=_LONGEST_RESTART_WAIT_SECONDS),
-        before_sleep=_log_failed_run,
-    )
+    @retry(wait=_wait_before_restart, before_sleep=_log_failed_run)
     async def _run_process_until_terminated(self) -> None:
         """This function runs the policy engine as a subprocess.
 
         it returns only when the process terminates, and runs it again after a
-        wait when it could not be started or soon ended by itself.
+        wait when it could not be started, or soon ended with an error or before
+        it was healthy.
         """
         executable_path = self.get_executable_path()
         arguments = self.get_arguments()
@@ -566,14 +584,7 @@ class PolicyEngineRunner(ABC):
         logger.info("Running policy engine inline: {} {}", executable_path, logged_arguments)
         self._no_engine.clear()
         try:
-            process = await asyncio.create_subprocess_exec(
-                executable_path,
-                *arguments,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
-                env=environment,
-            )
+            process = await self._start_process(executable_path, arguments, environment)
             self._process = process
             self._engine_errors = _EngineErrors()
             started_at = time.monotonic()
@@ -599,8 +610,23 @@ class PolicyEngineRunner(ABC):
             errors=f". Its errors: {errors}" if errors else "",
         )
         self._tell_that_the_engine_is_gone()  # now, as it may start again only after a wait
-        if time.monotonic() - started_at < _LONGEST_RESTART_WAIT_SECONDS:
+        if time.monotonic() - started_at >= _LONGEST_RESTART_WAIT_SECONDS:
+            return
+        if return_code > 0 or self._healthy_process is not process:
             raise _EngineExitError(return_code)
+
+    async def _start_process(
+        self, executable_path: str, arguments: list[str], environment: dict[str, str]
+    ) -> asyncio.subprocess.Process:
+        """Starts the engine as the leader of a process group, with its output piped."""
+        return await asyncio.create_subprocess_exec(
+            executable_path,
+            *arguments,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+            env=environment,
+        )
 
     async def _wait_for_engine_end(self, process: asyncio.subprocess.Process) -> None:
         """Reads the engine's output until the engine ends, and ends it once the runner is stopped.
@@ -653,6 +679,7 @@ class PolicyEngineRunner(ABC):
                     "Engine failed health check: {err}", err=e
                 )
             else:
+                self._healthy_process = process
                 self._engine_ready.set()
                 # Now that the engine is confirmed healthy, run the
                 # lifecycle callbacks (initial start or rehydration).
@@ -695,10 +722,7 @@ class PolicyEngineRunner(ABC):
                 callback()
 
     async def _run_start_callbacks(self) -> None:
-        """Runs callbacks after OPA process starts."""
-        # The policy store does not expose the /health api of OPA yet
-        await asyncio.sleep(1)
-
+        """Runs callbacks once a started engine is healthy."""
         if self._process_was_never_up_before:
             # no need to rehydrate the first time
             self._process_was_never_up_before = False
@@ -727,15 +751,16 @@ class PolicyEngineRunner(ABC):
             EngineStartRefusedError: if the engine is not safe to use.
         """
         wait = _FIRST_HEALTH_CHECK_WAIT_SECONDS
-        failed_checks = 0
+        late_at = time.monotonic() + _LATE_ENGINE_SECONDS
+        is_late = False
         logger.debug("Checking policy engine health...")
         while not await self._is_healthy_and_safe():
-            failed_checks += 1
-            if failed_checks == _HEALTH_CHECKS_BEFORE_ERROR:
+            if not is_late and time.monotonic() >= late_at:
+                is_late = True
                 logger.error(
-                    "The policy engine is not healthy after {checks} checks, and gets no policy "
-                    "or data until it is. Checking on, for as long as it runs.{failure}",
-                    checks=failed_checks,
+                    "The policy engine is not healthy after {seconds} seconds, and gets no "
+                    "policy or data until it is. Checking on, for as long as it runs.{failure}",
+                    seconds=_LATE_ENGINE_SECONDS,
                     failure=f" The last check: {self._last_check_failure}"
                     if self._last_check_failure
                     else "",

@@ -75,7 +75,16 @@ else does):
 
 The orphan sweep (``scopes/orphans.py``) removes all three once no stored
 scope uses them. The memory purge is unaffected by them: it is authorized by
-the leader's confirmation and is self-healing in both directions.
+the leader's confirmation.
+
+A CHECK THAT FAILED CONFIRMS NOTHING. "No scope uses this source" is known only
+once every stored record was read. A read that raised or took too long, or a
+record that could not be read, leaves it unknown, and then nothing is purged,
+after a delete as after a repoint. Dropping the caches of a source that other
+scopes use costs every one of them: each worker forgets which branch each scope
+follows and when it last fetched the source. Keeping them for a source nobody
+uses costs a few small entries per worker, and an open repository handle on the
+workers that had one, until something names the source again or the process ends.
 """
 
 import asyncio
@@ -87,10 +96,11 @@ from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.policy_source import GitPolicyScopeSource
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import SOURCE_ID_RE, GitPolicyFetcher, git_op_in_flight
+from opal_server.scopes.scope_repository import ScopeNotFoundError
 from pydantic import BaseModel, ValidationError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Iterable, Mapping
+    from collections.abc import Callable, Coroutine, Mapping
 
     from fastapi_websocket_pubsub import PubSubEndpoint
     from opal_common.schemas.scopes import Scope
@@ -136,12 +146,9 @@ class ScopePurgeCommand(BaseModel):
     # (never trusts this path); kept for readable logs and forward-compat.
     clone_path: str
     scope_id: str  # logging / tracing only
-    # Load-bearing, NOT just logging: the leader's sibling-check fail-open
-    # branches on reason. A repoint's old source still has a LIVE record (it
-    # just moved), so an unreadable or unanswered scan can't be told apart from
-    # "still shared" and the clone is kept; a delete's record is already gone,
-    # so the same scan failure purges defensively — under-purging there is a
-    # permanent leak. See LeaderScopePurger.purge_source_if_unshared.
+    # Load-bearing, NOT just logging: the leader forgets the scope of a
+    # "delete" (LeaderScopePurger.handle), and a repoint's is still stored. The
+    # sibling-check is the same for both.
     reason: str  # "delete" | "repoint"
     confirmed: bool = False  # set by the leader after the sibling-check;
     # memory handlers act only on confirmed commands
@@ -241,40 +248,31 @@ async def subscribe_worker_purge_handler(endpoint: PubSubEndpoint) -> None:
     await endpoint.subscribe([opal_server_config.SCOPES_PURGE_CHANNEL], handle_purge_message)
 
 
-def _scope_sharing_source(scopes_snapshot: Iterable[Scope], source_id: str) -> str | None:
-    """First live scope in a pre-fetched list mapping to ``source_id``, else None.
-
-    Pure (no I/O): RAISES if a scope's ``source_id()`` derivation raises —
-    the caller owns the fail-open/fail-closed policy for that.
-    """
-    return next(
-        (
-            s.scope_id
-            for s in scopes_snapshot
-            if isinstance(s.policy, GitPolicyScopeSource)  # ty: ignore[redundant-condition-strict]  # guards other source types
-            and GitPolicyFetcher.source_id(s.policy) == source_id
-        ),
-        None,
-    )
-
-
 async def find_scope_sharing_source(scopes: ScopeRepository, source_id: str) -> str | None:
     """Return the id of a live scope mapping to ``source_id``, or None.
 
-    RAISES on a store/scan error (was: swallowed and returned None). The
-    caller decides the fail-open policy by ``reason``: a repoint's old
-    source still has a live record (just moved elsewhere), so a raising
-    scan must NOT read as "unshared"; a delete's record is already gone,
-    so under-purging there is a permanent leak.
+    Reads the store only as far as the first such scope
+    (``ScopeRepository.first``). None means that every stored record was read
+    and none uses the source. RAISES when that is not known: the store failed,
+    or a record could not be read and no other scope uses the source. The
+    caller must not take that for "nobody uses it".
 
     Args:
         scopes: The scope store.
         source_id: The source to look for.
 
     Returns:
-        The id of the first stored scope on ``source_id``, or None.
+        The id of a stored scope on ``source_id``, or None.
     """
-    return _scope_sharing_source(await scopes.all(), source_id)
+
+    def _uses_source(scope: Scope) -> bool:
+        return (
+            isinstance(scope.policy, GitPolicyScopeSource)  # guards other source types
+            and GitPolicyFetcher.source_id(scope.policy) == source_id
+        )
+
+    sharer = await scopes.first(_uses_source)
+    return None if sharer is None else sharer.scope_id
 
 
 class LeaderScopePurger:
@@ -284,7 +282,7 @@ class LeaderScopePurger:
     watcher task's start). It performs the sibling check no other worker can
     do, and authorizes the fleet's memory purge; it does not touch the clone
     tree (see the module docstring on who does). It also hands the id of
-    each deleted scope to ``forget_scope``.
+    each deleted scope to ``forget_scope``, unless the scope is stored again.
     """
 
     def __init__(
@@ -298,7 +296,7 @@ class LeaderScopePurger:
         self._scopes = scopes
         self._pubsub_endpoint = pubsub_endpoint
         # Called with the id of each scope whose delete reaches the leader
-        # (ScopesService.forget_scope).
+        # and that is not stored (ScopesService.forget_scope).
         self._forget_scope = forget_scope
         # Strong refs to in-flight background purges (create_task results are
         # otherwise GC-able); discarded on completion.
@@ -306,7 +304,31 @@ class LeaderScopePurger:
         # Set by signal_stop(): no new purge is queued once shutdown started.
         self._stopping = False
 
+    async def _forget_if_gone(self, scope_id: str) -> None:
+        """Forget a deleted scope, unless it is stored again by now.
+
+        The leader may have synced the new record before it hears of the delete. What it forgot
+        then would stay forgotten until the scope's next sync, and the scope's clients would not
+        be told of the commits that other scopes' fetches bring. A scope that can't be read is
+        kept: the leader forgets one that is gone when it reads it next.
+        """
+        if self._forget_scope is None:
+            return
+        try:
+            await self._scopes.get(scope_id)
+        except ScopeNotFoundError:
+            self._forget_scope(scope_id)
+        except Exception as e:  # noqa: BLE001  # any failure leaves it unknown (logged)
+            logger.warning(
+                "Could not read whether the deleted scope {scope_id} is stored again; the "
+                "leader keeps what it knows of it until it reads it next: {err}",
+                scope_id=scope_id,
+                err=describe_error(e),
+            )
+
     async def _purge_and_log(self, cmd: ScopePurgeCommand) -> None:
+        if cmd.reason == "delete":
+            await self._forget_if_gone(cmd.scope_id)
         try:
             await self.purge_source_if_unshared(cmd)
         except Exception:
@@ -335,8 +357,6 @@ class LeaderScopePurger:
             return None
         if cmd.confirmed:
             return None  # our own confirmation broadcast, addressed to workers
-        if cmd.reason == "delete" and self._forget_scope is not None:
-            self._forget_scope(cmd.scope_id)
         if self._stopping:
             # Shutdown started: the watcher has already unsubscribed us and is
             # about to drain what is in flight. Queuing more work here would
@@ -375,11 +395,11 @@ class LeaderScopePurger:
         This CAN block for a long time and the caller must bound it: a purge's
         first act is to take ``lock_source``, held by a sync across a whole
         clone/fetch (unbounded when ``SCOPES_GIT_FETCH_TIMEOUT`` is 0), and it
-        then does a ``scopes.all()``, which only SCOPES_STORE_READ_TIMEOUT
-        bounds as a whole (the Redis client's own timeouts bound each connect
-        and each reply), and a confirmation ``publish()``. The watcher calls this
-        after cancelling its tasks (so the lock holders are gone) and under an
-        ``asyncio.wait_for``.
+        then reads up to every stored scope, which only
+        SCOPES_STORE_READ_TIMEOUT bounds as a whole (the Redis client's own
+        timeouts bound each connect and each reply), and does a confirmation
+        ``publish()``. The watcher calls this after cancelling its tasks (so
+        the lock holders are gone) and under an ``asyncio.wait_for``.
         """
         self.signal_stop()
         if self._pending_purges:
@@ -408,11 +428,11 @@ class LeaderScopePurger:
         happens on the DELETE-serving worker at master's semantics
         (``ScopesService._purge_local_clone_best_effort``); distributed disk
         reclaim, a dir a lingering git op pinned included, is the leader's
-        orphan sweep (``scopes/orphans.py``), on its own timer. Under-purging
-        disk leaks
-        forever and over-purging forces a re-clone, so it has no self-healing
-        direction; a memory purge self-heals both ways (a wrongly-dropped
-        handle just re-opens on next use), which is why the two split here.
+        orphan sweep (``scopes/orphans.py``), on its own timer.
+
+        A sibling check that fails or takes longer than
+        SCOPES_STORE_READ_TIMEOUT authorizes nothing, whatever the reason of
+        the request: see the module docstring.
         """
         if confined_clone_path(self._base_dir, cmd.source_id) is None:
             logger.warning("Ignoring leader purge with malformed source_id: {}", cmd.source_id)
@@ -420,12 +440,12 @@ class LeaderScopePurger:
         confirm = False
         async with GitPolicyFetcher.lock_source(cmd.source_id):
             # I4 is "no stray repo_locks key for a source NOBODY holds", so the
-            # drain below covers the exits where we abandon the source — the two
-            # fail-open returns, and the confirmed purge — but NOT the path where
-            # a live sibling still shares it. Popping there is safe (lock_source
-            # re-mints) but wrong: it churns a lock the sibling is using, and the
-            # bed asserts the entry survives a sibling delete
-            # (test_shared_repo_survives_sibling_scope_delete).
+            # drain below covers the exits where the source may have no scope
+            # left — a check without an answer, and the confirmed purge — but
+            # NOT the path where a live sibling still shares it. Popping there
+            # is safe (lock_source re-mints) but wrong: it churns a lock the
+            # sibling is using, and the bed asserts the entry survives a sibling
+            # delete (test_shared_repo_survives_sibling_scope_delete).
             minted = GitPolicyFetcher.repo_locks.get(cmd.source_id)
             try:
                 timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
@@ -440,47 +460,25 @@ class LeaderScopePurger:
                     # only each connect and each reply, of which a read of
                     # every scope makes many: a slow store would otherwise
                     # hold this source's lock for as long as the read goes on.
-                    #
-                    # Direction follows master's rule: over-purging self-heals,
-                    # under-purging is a permanent leak. A repoint's old source
-                    # may still be referenced, so an unanswered read must not be
-                    # read as "unshared"; a delete's record is already gone.
-                    if cmd.reason == "repoint":
-                        logger.warning(
-                            "Sibling check for {sid} timed out after {t}s on a "
-                            "repoint; not confirming — the fleet keeps its cache "
-                            "entries for this source until something names it "
-                            "again",
-                            sid=cmd.source_id,
-                            t=timeout,
-                        )
-                        return
                     logger.warning(
-                        "Sibling check for {sid} timed out after {t}s on {reason}; "
-                        "confirming defensively — its record is already gone, so "
-                        "withholding the purge would leak the fleet's cache "
-                        "entries permanently (a surviving sibling re-opens its "
-                        "handle on the next sync)",
+                        "Sibling check for {sid} timed out after {t}s on a {reason}; "
+                        "not confirming: every worker keeps its cache entries for "
+                        "this source until something names it again",
                         sid=cmd.source_id,
                         t=timeout,
                         reason=cmd.reason,
                     )
-                    sharer = None
-                except Exception as e:  # noqa: BLE001  # any failure takes the fail-open path by reason
-                    if cmd.reason == "repoint":
-                        logger.warning(
-                            "Sibling check for {} failed on repoint; not confirming: {}",
-                            cmd.source_id,
-                            describe_error(e),
-                        )
-                        return
+                    return
+                except Exception as e:  # noqa: BLE001  # any failure leaves it unknown (logged)
                     logger.warning(
-                        "Sibling check for {} failed on {}; confirming defensively: {}",
-                        cmd.source_id,
-                        cmd.reason,
-                        describe_error(e),
+                        "Sibling check for {sid} failed on a {reason}; not "
+                        "confirming: every worker keeps its cache entries for this "
+                        "source until something names it again: {err}",
+                        sid=cmd.source_id,
+                        reason=cmd.reason,
+                        err=describe_error(e),
                     )
-                    sharer = None
+                    return
                 if sharer is not None:
                     logger.info(
                         "Scope {} still shares source {}, keeping the fleet's cache entries",

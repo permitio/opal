@@ -50,6 +50,7 @@ from opal_server.tests.git_clone import (
     empty_scope_clone,
     land_git_op,
 )
+from opal_server.tests.scope_fakes import FirstOnAll, NothingOwed
 from opal_server.tests.scope_fakes import YieldingScopeStore as _FakeScopeRepository
 from opal_server.tests.scope_policy_clone_wait_test import until
 
@@ -717,7 +718,7 @@ async def test_the_delete_floor_forgets_the_backoff(tmp_path: Path) -> None:
     scope = Scope(scope_id="gone", policy=_source("https://git/gone.git"), data={})
     source_id = GitPolicyFetcher.source_id(scope.policy)
 
-    class _EmptyRepo:
+    class _EmptyRepo(FirstOnAll):
         async def all(self) -> list[Scope]:
             return []
 
@@ -1023,6 +1024,7 @@ async def test_without_a_periodic_pass_the_boot_sync_drops_inherited_entries_but
         t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
         t._pubsub_endpoint = cast(PubSubEndpoint, _Endpoint())
         t._purger = cast(LeaderScopePurger, type("P", (), {"handle": None})())
+        t._service = cast(ScopesService, NothingOwed())
         t._tasks = []
         t._should_stop = None
         t._orphans = cast(OrphanCloneSweeper, _NoSweep())

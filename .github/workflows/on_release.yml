@@ -18,30 +18,17 @@
 #
 # On a pull request that changes what the release builds, the same workflow runs as a dry run:
 # it builds, gates and tests everything under the version 0.0.0-dev<run number> and publishes
-# nothing.
+# nothing. On any other pull request it builds nothing. The check "Release dry run" reports on
+# both.
 name: Release
 
 on:
   release:
     # job will automatically run after a new "release" is create on github.
     types: [published]
+  # Every pull request, with no paths filter: a filter would leave the check of a pull request that
+  # it skips pending for good. .github/scripts/release-paths-changed.sh holds the paths instead.
   pull_request:
-    paths:
-      - docker/**
-      - scripts/**
-      - packages/*/pyproject.toml
-      - packages/*/hatch_readme.py
-      - pyproject.toml
-      - uv.lock
-      - .python-version
-      - semver2pypi.py
-      - .github/workflows/on_release.yml
-      # Every workflow script, the ones the release runs and the ones they run among them. Their
-      # tests under .github/scripts/tests run in tests.yml.
-      - .github/scripts/*
-      - .github/image-waivers.toml
-      - .github/binaries.lock
-      - .dockerignore
 
 # Each job grants itself only what it uses.
 permissions: {}
@@ -66,12 +53,18 @@ jobs:
   # The version everything is built as. On a release: the tag, which must agree with the
   # prerelease flag (a pre-release tag has a semver prerelease identifier such as -rc1, and a GA
   # tag has none), and its PyPI form from semver2pypi.py. On a pull request: 0.0.0-dev<run number>.
+  #
+  # Its output build says whether this run builds, 'true' or 'false', and the three jobs that need
+  # only this one start on 'true': always on a release, which does not ask the script, and on a
+  # pull request when release-paths-changed.sh says that it changes what the release builds or
+  # runs. The jobs that test the builds are skipped with them.
   version:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
     outputs:
+      build: ${{ github.event_name != 'pull_request' || steps.release_paths.outputs.changed == 'true' }}
       tag: ${{ steps.version.outputs.tag }}
       pypi: ${{ steps.version.outputs.pypi }}
       prerelease: ${{ steps.version.outputs.prerelease }}
@@ -79,9 +72,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          # The full history, so that the default branch is there to check the tag against.
+          # The full history, so that the default branch is there to check the tag against, and a
+          # pull request's base and head to compare.
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Check whether the pull request changes what the release builds
+        id: release_paths
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: .github/scripts/release-paths-changed.sh "$BASE" "$HEAD" >>"$GITHUB_OUTPUT"
 
       # A release must be cut from a commit of the default branch: a tag on any other commit
       # stops the release before anything is built or published.
@@ -158,6 +160,7 @@ jobs:
   # high or critical advisory stops the release before anything is pushed.
   dependency-audit:
     needs: version
+    if: needs.version.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -184,6 +187,7 @@ jobs:
   # that ID: one that is gone fails the download, as does a digest other than the upload's.
   build-images:
     needs: version
+    if: needs.version.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -407,6 +411,7 @@ jobs:
   # them by that ID.
   build-packages:
     needs: version
+    if: needs.version.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -1029,7 +1034,7 @@ jobs:
       - name: Post to Slack
         id: post
         if: ${{ always() }}
-        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d  # v1.0.0
+        uses: permitio/actions/slack-notify@b38f402c198e473bcacc5c4ab2ed2844cf31f090  # v1.1.0
         with:
           webhook-url: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
           message: release
@@ -1074,3 +1079,50 @@ jobs:
             curl --fail --silent --show-error --proto '=https' --max-time 10 --retry 2 \
               --header 'Content-Type: application/json' --data-binary @- \
               --config <(printf 'url = "%s"\n' "$WEBHOOK") >/dev/null
+
+  # On a pull request only: the one check of the dry run, for the branch ruleset to require. It
+  # passes when the pull request changes what the release builds and every job of the dry run
+  # succeeded, or when it does not and nothing was built. Everything else fails it. always(): GitHub
+  # counts a skipped required check as passing, so this job must run, and fail, when a job it needs
+  # fails or is cancelled. On a release it is skipped, and no job waits for it.
+  release-dry-run:
+    name: Release dry run
+    needs:
+      - version
+      - dependency-audit
+      - build-images
+      - test-images
+      - build-packages
+      - test-packages
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the results of the dry run's jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          BUILD: ${{ needs.version.outputs.build }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          # What each job but version must have ended in; version must have succeeded either way.
+          case $BUILD in
+            true) expected=success ;;
+            false) expected=skipped ;;
+            *)
+              echo "::error title=Release dry run::the version job did not say whether to build"
+              exit 1
+              ;;
+          esac
+          wrong=$(jq -r --arg expected "$expected" '
+            to_entries
+            | map(select(.value.result != (if .key == "version" then "success" else $expected end)))
+            | map("\(.key) \(.value.result)")
+            | join(", ")' <<<"$NEEDS")
+          if [ -n "$wrong" ]; then
+            echo "::error title=Release dry run::version must succeed and every other job end in $expected, but: $wrong"
+            exit 1
+          fi
+          if [ "$BUILD" = false ]; then
+            echo "::notice title=Release dry run::the pull request changes nothing that the release builds, so nothing was built"
+          fi

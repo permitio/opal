@@ -8,10 +8,10 @@ to the items of a ``List[Scope]`` response model.
 A scope's policy URL and data entry URLs can embed credentials
 (``user:token@`` or ``?token=``), and an entry's fetcher config can carry
 them anywhere: headers such as ``Authorization``, a database connection
-string, a nested token. The two routes mask the URLs' credentials and every
-string in each entry's config; the stored scope keeps them, and
-GET /scopes/{id}/data, which scoped clients fetch their data sources from,
-still serves them in full.
+string, a nested token. So can the data an entry holds inline. The two routes
+mask the URLs' credentials and every string in each entry's config and inline
+data; the stored scope keeps them, and GET /scopes/{id}/data, which scoped
+clients fetch their data sources from, still serves them in full.
 
 PUT /scopes refuses a policy URL with a credential in its query string, which
 no sync can use; the scope here is stored as an earlier release stored it.
@@ -37,7 +37,7 @@ from opal_common.schemas.policy_source import (
 from opal_common.schemas.scopes import Scope
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
-from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE
+from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE, PutNewOnPut
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import NullPubSub as NullPubSubEndpoint
 
@@ -134,7 +134,7 @@ MASKED_DB_CONFIG = {
 }
 
 
-class InMemoryScopeRepository:
+class InMemoryScopeRepository(PutNewOnPut):
     def __init__(self) -> None:
         self._scopes: dict[str, Scope] = {}
 
@@ -284,6 +284,64 @@ def test_entry_configs_of_any_shape_are_masked(
 
     assert response.status_code == 200
     assert response.json()["data"]["entries"][0]["config"] == masked
+
+
+FAKE_INLINE = "FAKE-INLINE-135"
+
+
+@pytest.mark.parametrize(
+    ("save_method", "data", "masked"),
+    [
+        pytest.param(
+            "PUT",
+            {"api_key": FAKE_INLINE, "plan": {"seats": 5, "owners": [FAKE_INLINE]}, "on": True},
+            {"api_key": "***", "plan": {"seats": 5, "owners": ["***"]}, "on": True},
+            id="dict",
+        ),
+        pytest.param(
+            "PUT",
+            [FAKE_INLINE, {"token": FAKE_INLINE}, 7, None],
+            ["***", {"token": "***"}, 7, None],
+            id="list",
+        ),
+        pytest.param(
+            "PATCH",
+            [
+                {"op": "add", "path": "/users/1", "value": {"key": FAKE_INLINE}, "from": None},
+                {"op": "replace", "path": "/key", "value": FAKE_INLINE, "from": None},
+                {"op": "move", "path": "/new", "value": None, "from": "/old"},
+            ],
+            [
+                {"op": "add", "path": "/users/1", "value": {"key": "***"}, "from": None},
+                {"op": "replace", "path": "/key", "value": "***", "from": None},
+                {"op": "move", "path": "/new", "value": None, "from": "/old"},
+            ],
+            id="json-patch",
+        ),
+        pytest.param("PUT", {}, {}, id="empty"),
+        pytest.param("PUT", None, None, id="none"),
+    ],
+)
+def test_an_entry_s_inline_data_is_masked_but_for_its_clients(
+    scopes: InMemoryScopeRepository, save_method: str, data: object, masked: object
+) -> None:
+    """Unmasked, both routes return the data as it is stored."""
+    entry = {**PLAIN_ENTRY, "save_method": save_method, "data": data}
+    body = {**SCOPE, "data": {"entries": [entry]}}
+    _store(scopes, body)
+
+    with TestClient(_app(scopes)) as client:
+        one = client.get(f"/scopes/{SCOPE_ID}")
+        every = client.get("/scopes")
+        served = client.get(f"/scopes/{SCOPE_ID}/data")
+
+    assert [r.status_code for r in (one, every, served)] == [200, 200, 200]
+    for scope_json in (one.json(), *every.json()):
+        assert [e["data"] for e in scope_json["data"]["entries"]] == [masked]
+    for response in (one, every):
+        assert FAKE_INLINE not in response.text
+    assert [e["data"] for e in served.json()["entries"]] == [data]
+    assert asyncio.run(scopes.get(SCOPE_ID)) == Scope.model_validate(body)
 
 
 # --- policy.auth: dropped for every kind of git auth --------------------------

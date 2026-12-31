@@ -8,10 +8,13 @@ stores each record as one envelope, the JSON object
 
 where ``ct`` is the record's JSON sealed with AES-256-GCM under the key
 ``kid`` names, with 12 random bytes of nonce of its own, and with
-``_AAD_PREFIX`` followed by the scope id as associated data: a record
+``SCOPE_RECORD.prefix`` followed by the scope id as associated data: a record
 copied under another scope's Redis key does not open. A value that is not
 an envelope is a plain record, stored by an earlier release or by a server
 without a key, and is read as it is.
+
+The same keys seal other values, each kind of them with a prefix of its own
+(SealedKind). Those are never stored plain: open_sealed refuses one that is.
 
 A key is written ``<key id>:<base64 of 32 bytes>``. The server seals with
 OPAL_SCOPES_SECRETS_KEY and opens with it and with
@@ -22,7 +25,7 @@ import base64
 import json
 import os
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -44,9 +47,6 @@ _KEY_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _KEY_ID_RULE = (
     "1 to 64 letters, digits, dots, underscores and dashes, starting with a letter or digit"
 )
-# Ties a sealed value to this use: a value sealed with the same key for
-# anything else does not open as a scope record.
-_AAD_PREFIX = b"opal/scope-record/v1\x00"
 # A plain record is a Scope's JSON, whose first member is scope_id; an
 # envelope's is "v". Only the first bytes are looked at, so telling them apart
 # costs nothing next to parsing the record.
@@ -55,15 +55,44 @@ _ENVELOPE_START = re.compile(rb'\A\s*\{\s*"v"\s*:')
 StoredValue = bytes | str
 
 
-class ScopeRecordError(Exception):
-    """A stored scope record this server cannot open.
+class SealedKind(NamedTuple):
+    """What a value is sealed as: one sealed as another kind does not open as this one.
 
-    Its message names the scope and the key id, never what the record
-    holds.
+    Attributes:
+        prefix: Goes before the id of the value's owner in the data the value is bound to.
+        value: What an error calls the value.
+        owner: What an error calls the one the value belongs to.
     """
 
-    def __init__(self, scope_id: str, key_id: str | None, reason: str) -> None:
-        super().__init__(f"The stored record of scope {scope_id!r} {reason}")
+    prefix: bytes
+    value: str
+    owner: str
+
+    def bound_data(self, owner_id: str) -> bytes:
+        """What a value of this kind that belongs to ``owner_id`` is bound to."""
+        return self.prefix + owner_id.encode("utf-8")
+
+
+SCOPE_RECORD = SealedKind(b"opal/scope-record/v1\x00", "record", "scope")
+
+
+class ScopeRecordError(Exception):
+    """A stored scope record this server cannot open, or that is not a scope.
+
+    Also a value of another kind (SealedKind) that it cannot open; ``scope_id``
+    is then the id of that value's owner. Its message names the owner and the
+    key id, never what the value holds.
+    """
+
+    def __init__(
+        self,
+        scope_id: str,
+        key_id: str | None,
+        reason: str,
+        *,
+        kind: SealedKind = SCOPE_RECORD,
+    ) -> None:
+        super().__init__(f"The stored {kind.value} of {kind.owner} {scope_id!r} {reason}")
         self.scope_id = scope_id
         self.key_id = key_id
 
@@ -108,26 +137,26 @@ def _parse_key(spec: str, setting: str, where: str) -> tuple[str, bytes]:
     return key_id, key
 
 
-def _aad(scope_id: str) -> bytes:
-    return _AAD_PREFIX + scope_id.encode("utf-8")
-
-
 def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
 
-def _envelope_bytes(scope_id: str, envelope: dict[str, Any], field: str) -> bytes:
+def _envelope_bytes(owner_id: str, envelope: dict[str, Any], field: str, kind: SealedKind) -> bytes:
     value = envelope[field]
     if isinstance(value, str):
         try:
             return base64.b64decode(value, validate=True)
         except ValueError:
             pass
-    raise ScopeRecordError(scope_id, envelope["kid"], f"has a {field} that is not base64")
+    raise ScopeRecordError(
+        owner_id, envelope["kid"], f"has a {field} that is not base64", kind=kind
+    )
 
 
-def _envelope(scope_id: str, stored: StoredValue) -> dict[str, Any] | None:
-    """The envelope ``stored`` is, None when it is a plain record.
+def _envelope(
+    owner_id: str, stored: StoredValue, kind: SealedKind = SCOPE_RECORD
+) -> dict[str, Any] | None:
+    """The envelope ``stored`` is, None when it is a plain value.
 
     Raises:
         ScopeRecordError: ``stored`` starts as an envelope does but is not
@@ -142,21 +171,25 @@ def _envelope(scope_id: str, stored: StoredValue) -> dict[str, Any] | None:
         envelope = None
     if not isinstance(envelope, dict) or set(envelope) != _ENVELOPE_FIELDS:
         raise ScopeRecordError(
-            scope_id,
+            owner_id,
             None,
-            "is not a sealed record: it is not a JSON object of exactly "
+            f"is not a sealed {kind.value}: it is not a JSON object of exactly "
             f"{', '.join(sorted(_ENVELOPE_FIELDS))}",
+            kind=kind,
         )
     key_id = envelope["kid"]
     if not isinstance(key_id, str) or not _KEY_ID_RE.fullmatch(key_id):
-        raise ScopeRecordError(scope_id, None, f"has a key id that is not {_KEY_ID_RULE}")
+        raise ScopeRecordError(
+            owner_id, None, f"has a key id that is not {_KEY_ID_RULE}", kind=kind
+        )
     version = envelope["v"]
     if type(version) is not int or version != ENVELOPE_VERSION:
         raise ScopeRecordError(
-            scope_id,
+            owner_id,
             key_id,
             f"is sealed in envelope version {version!r}, which this release does "
             f"not read (it reads {ENVELOPE_VERSION})",
+            kind=kind,
         )
     return envelope
 
@@ -218,10 +251,11 @@ class RecordKeys:
         """The id of the key records are sealed with; None when they are stored plain."""
         return self._sealing_key_id
 
-    def seal(self, scope_id: str, record: bytes) -> str:
+    def seal(self, scope_id: str, record: bytes, *, kind: SealedKind = SCOPE_RECORD) -> str:
         """The envelope that stores ``record`` sealed with the key of ``sealing_key_id``.
 
-        ``record`` is the JSON of scope ``scope_id``.
+        ``record`` is the JSON of scope ``scope_id``, or a value of another
+        ``kind`` and ``scope_id`` the id of its owner.
 
         Raises:
             RuntimeError: there is no key to seal with.
@@ -229,11 +263,12 @@ class RecordKeys:
         key_id = self._sealing_key_id
         if key_id is None:
             msg = (
-                f"a scope record is sealed only with {KEY_SETTING} set; check sealing_key_id first"
+                f"a {kind.value} of a {kind.owner} is sealed only with {KEY_SETTING} set; "
+                "check sealing_key_id first"
             )
             raise RuntimeError(msg)
         nonce = os.urandom(_NONCE_BYTES)
-        sealed = self._ciphers[key_id].encrypt(nonce, record, _aad(scope_id))
+        sealed = self._ciphers[key_id].encrypt(nonce, record, kind.bound_data(scope_id))
         envelope = {
             "v": ENVELOPE_VERSION,
             "kid": key_id,
@@ -258,32 +293,54 @@ class RecordKeys:
         envelope = _envelope(scope_id, stored)
         if envelope is None:
             return stored
+        return self._decrypt(scope_id, envelope, SCOPE_RECORD)
+
+    def open_sealed(self, owner_id: str, stored: StoredValue, *, kind: SealedKind) -> bytes:
+        """What ``stored``, a value of ``kind`` that belongs to ``owner_id``, holds.
+
+        For a kind that is never stored plain: anybody who can write to Redis
+        can write a plain value, and only a server with the key a sealed one.
+
+        Raises:
+            UnknownRecordKeyError: as ``open`` does.
+            ScopeRecordError: as ``open`` does, and for a plain value.
+        """
+        envelope = _envelope(owner_id, stored, kind)
+        if envelope is None:
+            raise ScopeRecordError(owner_id, None, "is not sealed", kind=kind)
+        return self._decrypt(owner_id, envelope, kind)
+
+    def _decrypt(self, owner_id: str, envelope: dict[str, Any], kind: SealedKind) -> bytes:
+        """What an envelope that belongs to ``owner_id`` holds; raises as ``open`` does."""
         key_id = envelope["kid"]
         cipher = self._ciphers.get(key_id)
         if cipher is None:
             raise UnknownRecordKeyError(
-                scope_id,
+                owner_id,
                 key_id,
                 f"is sealed with key {key_id!r}, which neither {KEY_SETTING} nor "
                 f"{OLD_KEYS_SETTING} gives: give that key in one of them",
+                kind=kind,
             )
-        nonce = _envelope_bytes(scope_id, envelope, "nonce")
-        sealed = _envelope_bytes(scope_id, envelope, "ct")
+        nonce = _envelope_bytes(owner_id, envelope, "nonce", kind)
+        sealed = _envelope_bytes(owner_id, envelope, "ct", kind)
         if len(nonce) != _NONCE_BYTES or len(sealed) < _TAG_BYTES:
             raise ScopeRecordError(
-                scope_id,
+                owner_id,
                 key_id,
                 f"has a nonce that is not {_NONCE_BYTES} bytes, or a ct shorter than {_TAG_BYTES}",
+                kind=kind,
             )
         try:
-            return cipher.decrypt(nonce, sealed, _aad(scope_id))
+            return cipher.decrypt(nonce, sealed, kind.bound_data(owner_id))
         except InvalidTag:
             raise ScopeRecordError(
-                scope_id,
+                owner_id,
                 key_id,
-                f"does not open with key {key_id!r}: it does not belong to scope "
-                f"{scope_id!r} (a record copied from another scope's key), it was "
+                f"does not open with key {key_id!r}: it does not belong to {kind.owner} "
+                f"{owner_id!r} (a {kind.value} copied from another {kind.owner}'s key), it was "
                 "altered, or it was sealed with other key bytes under that key id",
+                kind=kind,
             ) from None
 
     def rewrite(self, scope_id: str, stored: StoredValue) -> StoredValue | None:

@@ -9,6 +9,7 @@ restart.
 """
 
 import asyncio
+import datetime as dt
 import json
 import os
 import time
@@ -186,15 +187,43 @@ def test_a_beat_that_cannot_write_warns_once_then_recovers(
     assert [m for level, m in logs if level == "warning"] == warnings
 
 
+def _no_space(_src: str | os.PathLike[str], _dst: str | os.PathLike[str]) -> Never:
+    raise OSError(28, "No space left on device")
+
+
 def test_a_failed_write_leaves_no_temporary_file(
     base: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def _fail(_src: str | os.PathLike[str], _dst: str | os.PathLike[str]) -> Never:
-        raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(health.os, "replace", _fail)
+    monkeypatch.setattr(health.os, "replace", _no_space)
     LeaderHeartbeat().beat(1)
     assert list(base.iterdir()) == []
+
+
+def test_a_beat_that_cannot_write_sets_the_time_of_the_heartbeat_that_is_there(
+    base: Path,
+    wall: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    logs: list[tuple[str, str]],
+) -> None:
+    """One WARNING says so, and another one when that fails as well."""
+    heartbeat = LeaderHeartbeat()
+    heartbeat.beat(1)
+    written = _read(base)
+    monkeypatch.setattr(health.os, "replace", _no_space)
+    for _ in range(2):
+        wall.now += 100
+        heartbeat.beat(1)
+
+    path = base / HEARTBEAT_FILE_NAME
+    assert _read(base) == written
+    assert path.stat().st_mtime == pytest.approx(wall.now, rel=0, abs=0.001)
+    assert [p.name for p in base.iterdir()] == [HEARTBEAT_FILE_NAME]
+    assert len([m for level, m in logs if level == "warning"]) == 1, logs
+
+    path.unlink()
+    for _ in range(2):
+        heartbeat.beat(1)
+    assert len([m for level, m in logs if level == "warning"]) == 2, logs
 
 
 def test_each_beat_sends_the_leader_gauge_and_every_third_the_fetch_metrics(
@@ -219,6 +248,65 @@ def test_the_fetch_metrics_failing_does_not_stop_the_heartbeat(
     monkeypatch.setattr(health, "emit_repo_fetch_metrics", _broken)
     LeaderHeartbeat().beat(0)
     assert _read(base)["pid"] == os.getpid()
+
+
+_SINCE = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
+
+
+def test_a_beat_says_that_policy_updates_are_degraded_for_as_long_as_they_are(
+    base: Path, logs: list[tuple[str, str]]
+) -> None:
+    """One line is logged as that begins, and one as it ends."""
+    failing: dict[str, dt.datetime] = {}
+    heartbeat = LeaderHeartbeat()
+    heartbeat.follow_updates(lambda: failing)
+    heartbeat.beat(1)
+    assert "policy_updates" not in _read(base)
+
+    for number, source_id in ((2, "a-0"), (4, "b-0")):
+        failing[source_id] = _SINCE
+        heartbeat.beat(number)
+        assert _read(base)["policy_updates"] == "degraded"
+    failing.clear()
+    heartbeat.beat(5)
+    assert "policy_updates" not in _read(base)
+
+    assert [level for level, message in logs if "degraded" in message] == ["warning", "info"]
+
+
+def test_every_third_beat_sends_whether_policy_updates_are_degraded(sink: _Sent) -> None:
+    """Not where no repository is required: a 0 would say that somebody looks."""
+    failing: dict[str, dt.datetime] = {}
+    following = LeaderHeartbeat()
+    following.follow_updates(lambda: failing)
+    for number in range(7):
+        if number == 2:
+            failing["a-0"] = _SINCE
+        following.beat(number)
+        LeaderHeartbeat().beat(number)
+
+    name = "opal_server.scopes.policy_updates_degraded"
+    assert _gauges(sink, name) == [(0, None), (1, None), (1, None)]
+
+
+def test_a_beat_is_written_when_the_policy_updates_cannot_be_looked_at(base: Path) -> None:
+    """Without it liveness restarts the pod. What the last beat found stands."""
+    failing: dict[str, dt.datetime] | None = {"a-0": _SINCE}
+
+    def _look() -> dict[str, dt.datetime]:
+        if failing is None:
+            msg = "a bug in the look"
+            raise RuntimeError(msg)
+        return failing
+
+    heartbeat = LeaderHeartbeat()
+    heartbeat.follow_updates(_look)
+    heartbeat.beat(1)
+    (base / HEARTBEAT_FILE_NAME).unlink()
+    failing = None
+    heartbeat.beat(2)
+
+    assert _read(base)["policy_updates"] == "degraded"
 
 
 @pytest.mark.asyncio

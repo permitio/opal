@@ -246,11 +246,14 @@ async def test_a_certificate_for_another_host_fails_the_fetch_at_once_by_its_rea
     monkeypatch.setattr(opal_common_config, "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE", str(tls.ca_file))
     url = f"https://localhost:{server.port}/data"
 
+    attempts = 3
     with pytest.raises(FetchCertificateError) as failure:
-        await fetch_once(url, attempts=3)
+        await fetch_once(url, attempts=attempts)
 
     assert "certificate is not valid for 'localhost'" in str(failure.value)
-    assert handshakes == ["localhost"]
+    assert set(handshakes) == {"localhost"}
+    # Not always one: aiohttp tries each address of the name, and a container's localhost has two.
+    assert len(handshakes) < attempts, "it was tried again"
 
 
 @pytest.mark.asyncio

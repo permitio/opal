@@ -1,12 +1,13 @@
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
-from typing import Any, Never, cast
+from typing import Any, Never, Self, cast
 
 import pytest
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
-from opal_server.git_cli import write_clone_id_marker
+from opal_server.config import opal_server_config
+from opal_server.git_cli import GitCliError, write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import cleared_fetcher_caches, land_git_op
@@ -39,16 +40,20 @@ def _reset_class_state() -> Iterator[None]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("deleted_first", [True, False], ids=["deleted first", "replaced"])
 async def test_an_invalid_clone_gone_before_its_delete_is_cloned_again(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, git_origin: GitOrigin
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, git_origin: GitOrigin, *, deleted_first: bool
 ) -> None:
-    """A clone gone before its invalid-clone delete runs is cloned again.
+    """A clone gone before it is deleted, or before the new one takes its place, is cloned again.
 
     The sync found the clone, which is gone by the time its delete runs
-    (deleted meanwhile): the delete's FileNotFoundError is the end it was
-    after, not a failed delete, and the sync clones the source again.
+    (deleted meanwhile): the FileNotFoundError is the end it was after, not
+    a failed delete, and the sync clones the source again. Without
+    SCOPES_GIT_CLONE_PER_CREDENTIALS a clone that is not there says nothing
+    about whose it was, and is one to replace.
     """
     git_origin.branch("main")
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", deleted_first)
     fetcher = _make_fetcher(tmp_path, "s", git_origin.url)
     monkeypatch.setattr(fetcher, "_discover_repository", lambda _p: True)
     assert not fetcher._repo_path.exists()
@@ -100,6 +105,9 @@ class _RemoteStub:
 
 class _Ref:
     target = "deadbeef" * 5
+
+    def resolve(self) -> Self:
+        return self
 
 
 class _WarmHandle:
@@ -164,13 +172,13 @@ async def test_gutted_object_store_triggers_recovery(
 
     monkeypatch.setattr("opal_server.git_fetcher.Repository", fake_repository)
     monkeypatch.setattr(fetcher, "_discover_repository", lambda _p: True)
-    monkeypatch.setattr("opal_server.git_fetcher.shutil.rmtree", lambda _p, **_k: None)
     clone_calls: list[bool] = []
 
-    async def fake_clone() -> None:
-        clone_calls.append(True)
+    async def fake_clone(*, replace: bool = False) -> Never:
+        clone_calls.append(replace)
+        raise GitCliError(128, "fatal: unable to access the remote")
 
-    monkeypatch.setattr(fetcher, "_clone", fake_clone)
+    monkeypatch.setattr(fetcher, "_clone_measured", fake_clone)
 
     await fetcher.fetch_and_notify_on_changes()
 

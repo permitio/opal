@@ -101,7 +101,9 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
   A listener token is only for the client's API: opal-server refuses it on `/ws` (the
   handshake is answered 403), where the client connects with its `client` token, on
   `GET /data/config` (answered 403), which serves the data sources config with its
-  fetcher headers, and on `GET /policy` (answered 403), which serves the policy bundle.
+  fetcher headers, on `GET /policy` (answered 403), which serves the policy bundle, and on
+  `GET /scopes/<scope_id>/data` and `GET /scopes/<scope_id>/policy` (answered 403), which serve
+  those of a scope.
   To revoke a listener token, list its `jti` (or `sub`) in `OPAL_AUTH_REVOKED_TOKEN_IDS`
   on the clients and restart them. The clients refuse tokens that never expire unless
   `OPAL_AUTH_REQUIRE_EXP` is `false`.

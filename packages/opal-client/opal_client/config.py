@@ -426,12 +426,13 @@ class OpalClientConfig(Confi):
     )
     RECONNECT_RELOAD_JITTER_SECONDS = confi.float(
         "RECONNECT_RELOAD_JITTER_SECONDS",
-        5,
-        description="When a connection to the server comes back, the client waits a "
-        "random time of up to this many seconds before its full reload of policy and "
-        "data, so that clients reconnecting together (after a server restart) do not "
-        "all reload at once. The first connection after start reloads at once. 0 for "
-        "no wait.",
+        0,
+        description="When a connection to the server comes back, the client reloads its "
+        "policy and data in full: at once with 0, the default. Above 0, it first waits a "
+        "random time of up to this many seconds, so that many clients that reconnect "
+        "together (after a server restart) do not all reload at once. They then decide "
+        "with the policy and data they had for that much longer. The first connection "
+        "after start always reloads at once.",
     )
     PUBSUB_MAX_MESSAGE_BYTES = confi.int(
         "PUBSUB_MAX_MESSAGE_BYTES",

@@ -10,11 +10,13 @@ WARNING names it. A periodic entry whose first run failed counts once a
 later run saves it. Entries that share a url each count. An entry for a
 topic the client does not subscribe to is not waited for. A reload before
 the client is ready waits for the entries of the configuration it loaded,
-not for those of the load before. Once ready, the client stays ready
+not for those of the load before; what that one saved of them, or saves yet,
+counts. Once ready, the client stays ready
 through the reloads of a reconnect. An empty configuration is ready with
 the policy, with OPA and with Cedar, and Cedar waits for every entry as
 OPA does. A loaded backup answers 200, and without a data updater /ready
-answers as it does with the setting off. An inline engine that restarts is
+answers as it does with the setting off. With policy updates off, no policy
+comes, and /ready waits for the data only. An inline engine that restarts is
 empty: with either value, /ready then waits for the policy and the data
 again, and /healthy, which a liveness probe asks, answers as before.
 """
@@ -39,6 +41,7 @@ from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
 from opal_client.policy_store.cedar_client import CedarClient
 from opal_client.policy_store.opa_client import OpaClient
+from opal_client.policy_store.schemas import PolicyStoreTypes
 from opal_common.config import opal_common_config
 from opal_common.fetcher.conditional import CacheValidators
 from opal_common.fetcher.events import FetcherConfig
@@ -497,14 +500,10 @@ async def test_a_reconnect_reload_after_ready_keeps_the_client_ready(
 
 
 @pytest.mark.asyncio
-async def test_a_reconnect_reload_before_ready_waits_for_the_entries_it_loaded(
+async def test_a_reconnect_reload_before_ready_counts_what_the_load_before_saves_yet(
     make_client: Callable[..., Client], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A reload before the client is ready waits for the entries it loaded.
-
-    The first load's entry that is fetched after the reload loaded its configuration is not
-    saved and does not count: the reload's own entry for that url does.
-    """
+    """With a connection that is lost faster than a load takes, no other load would count."""
     _waits_for_all(monkeypatch, value=True)
     monkeypatch.setattr(opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", 0, raising=False)
     sources = DataSources()
@@ -518,8 +517,8 @@ async def test_a_reconnect_reload_before_ready_waits_for_the_entries_it_loaded(
     client.serve([_entry(B)])
     await client.updater.on_connect(MagicMock(), MagicMock())
     first_load_b.set()
-    assert _reports(await client.update_done()) == {A: (True, True), B: (True, False)}
-    assert await client.ready() == 503
+    assert _reports(await client.update_done()) == {A: (True, True), B: (True, True)}
+    assert await client.ready() == 200
 
     reload_b.set()
     assert _reports(await client.update_done()) == {B: (True, True)}
@@ -622,13 +621,13 @@ async def test_with_cedar_ready_waits_until_the_second_entry_is_saved(
     release_b = sources.hold(B)
     client = make_client(
         sources,
-        [_entry(A, dst_path=""), _entry(B, dst_path="")],
+        [_entry(A, dst_path="", data=sources.document(A)), _entry(B, dst_path="")],
         CedarClient(cedar_server_url=engine.url()),
     )
     await client.load_policy()
 
     await client.updater.get_base_policy_data()
-    # The update saves its entries in turn: A is saved once B is asked for.
+    # A brings its data, so it has its turn before B, and is saved once B is asked for.
     await sources.asked[B].wait()
     assert await client.ready() == 503
 
@@ -669,6 +668,77 @@ async def test_after_an_engine_restart_ready_waits_for_policy_and_data_again(
     await client.updater.get_base_policy_data()
     await client.update_done()
     assert (await client.ready(), await client.healthy()) == (200, 200)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waits_for_all", [False, True], ids=["off", "on"])
+@pytest.mark.parametrize(
+    ("make_store", "make_sources"),
+    [(OpaClient, DataSources), (CedarClient, CedarDataSources)],
+    ids=["opa", "cedar"],
+)
+async def test_with_policy_updates_off_ready_waits_for_the_data_only(
+    make_client: Callable[..., Client],
+    monkeypatch: pytest.MonkeyPatch,
+    engine: EngineStandIn,
+    make_store: Callable[..., BasePolicyStoreClient],
+    make_sources: Callable[[], DataSources],
+    *,
+    waits_for_all: bool,
+) -> None:
+    """No policy is ever saved here: a /ready that waited for one would answer 503 for good."""
+    _waits_for_all(monkeypatch, value=waits_for_all)
+    sources = make_sources()
+    release_b = sources.hold(B)
+    client = make_client(
+        sources,
+        [_entry(A, dst_path="", data=sources.document(A)), _entry(B, dst_path="")],
+        make_store(engine.url(), policy_updater_enabled=False),
+    )
+    assert await client.ready() == 503
+
+    await client.updater.get_base_policy_data()
+    # A brings its data, so it has its turn before B, and is saved once B is asked for.
+    await sources.asked[B].wait()
+    assert await client.ready() == (503 if waits_for_all else 200)
+
+    release_b.set()
+    await client.update_done()
+    assert (await client.ready(), await client.healthy()) == (200, 200)
+
+    client.opal_client._on_engine_restart()
+    assert await client.ready() == 503
+
+    await client.updater.get_base_policy_data()
+    await client.update_done()
+    assert await client.ready() == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waits_for_all", [False, True], ids=["off", "on"])
+@pytest.mark.parametrize("make_store", [OpaClient, CedarClient], ids=["opa", "cedar"])
+async def test_with_both_updaters_off_ready_waits_for_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    make_store: Callable[..., BasePolicyStoreClient],
+    *,
+    waits_for_all: bool,
+) -> None:
+    _waits_for_all(monkeypatch, value=waits_for_all)
+    monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", None)
+    monkeypatch.setattr(opal_client_config, "DATA_UPDATER_ENABLED", False)
+    monkeypatch.setattr(opal_client_config, "POLICY_UPDATER_ENABLED", False)
+    opal_client = OpalClient(
+        policy_store=make_store(
+            "http://127.0.0.1:1", data_updater_enabled=False, policy_updater_enabled=False
+        ),
+        inline_opa_enabled=False,
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=opal_client.app),
+        base_url="http://opal-client",
+    ) as api:
+        assert (await api.get("/ready")).status_code == 200
 
 
 @pytest.mark.asyncio
@@ -748,3 +818,25 @@ async def test_without_a_data_updater_ready_answers_as_with_the_setting_off(
         assert (await api.get("/ready")).status_code == 503
         await _load_policy(store)
         assert (await api.get("/ready")).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store_type", [PolicyStoreTypes.OPA, PolicyStoreTypes.CEDAR])
+@pytest.mark.parametrize("updates_on", [TransactionType.policy, TransactionType.data])
+async def test_the_store_the_client_makes_does_not_wait_for_an_updater_turned_off_in_code(
+    monkeypatch: pytest.MonkeyPatch, store_type: PolicyStoreTypes, updates_on: TransactionType
+) -> None:
+    monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", None)
+    client = OpalClient(
+        policy_store_type=store_type,
+        policy_updater=None if updates_on == TransactionType.policy else False,
+        data_updater=None if updates_on == TransactionType.data else False,
+    )
+    assert not await client._answers_ready()
+
+    await client.policy_store.log_transaction(
+        StoreTransaction(id="1", actions=["set"], transaction_type=updates_on, success=True)
+    )
+
+    assert await client._answers_ready()
+    assert await client.policy_store.is_healthy()

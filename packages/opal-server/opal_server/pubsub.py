@@ -3,7 +3,7 @@ import hashlib
 import random
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from functools import partial
 from itertools import batched
@@ -85,9 +85,16 @@ NOTIFY_CHANNEL_CLOSED_METRIC = "opal_server.pubsub.notify_channel_closed"
 
 # The close code of a resync after a backbone gap: "service restart", connect again.
 _CLOSE_SERVICE_RESTART = 1012
-# The longest wait between two of the closes of a resync, so that clients do not all
-# reconnect at once.
+# The longest wait between two of the closes of a resync, or of close_refused_peers, so that
+# clients do not all reconnect at once.
 _RESYNC_CLOSE_INTERVAL_SECONDS = 0.2
+
+# How long a refused /ws handshake waits for its answer. opal-client 0.9 connects again as
+# soon as it is refused, hundreds of times a second. It gives a handshake up after 10 s.
+_REFUSAL_HOLD_SECONDS = 5.0
+# How many of them wait in one worker: half of the 1024 open files that a process may have
+# where nothing raises that limit.
+_MAX_HELD_REFUSALS = 512
 
 # Reasons that more than one check gives (see _RefusedError).
 _SERVER_TOPIC_REFUSED = "the token may not use opal-server's own topics"
@@ -439,8 +446,8 @@ def _refuse_scope_topics_to_unscoped_tokens(
 def _server_topics() -> list[str]:
     """The topics opal-server publishes on for its own workers, by their configured names.
 
-    They are the git webhook trigger and scope refreshes, the broadcaster
-    keepalive, and the statistics channels.
+    They are the git webhook trigger, which scope refreshes and announced
+    commits use too, the broadcaster keepalive, and the statistics channels.
     """
     return [
         opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
@@ -463,8 +470,8 @@ def _refuse_server_topic_subscribes(topics: object, claims: JWTClaims) -> None:
     for its own workers and names other clients' scopes and topics. An
     opal-client publishes its statistics on ``OPAL_STATISTICS_ADD_CLIENT_CHANNEL``
     but never subscribes to it. A subscribe that names any of these topics is
-    refused whole. The scope purge channel is refused to every peer
-    (``PubSub._reject_external_purge_channel``).
+    refused whole. The scope purge channel and the topic of refused scopes are
+    refused to every peer (``PubSub._reject_external_purge_channel``).
 
     Args:
         topics: the topics of the subscribe, as the peer sent them.
@@ -1042,6 +1049,20 @@ async def _close_when_expired(websocket: WebSocket, expires_at: float) -> None:
     await _close_unless_gone(websocket, code=1008, reason="token expired")
 
 
+async def _close_refused(websocket: WebSocket, after: float = 0) -> None:
+    """Close a ``/ws`` connection with code 1008 ``after`` that many seconds.
+
+    Its token was accepted when the peer connected, and is refused since for when it was issued.
+    """
+    await asyncio.sleep(after)
+    if await _close_unless_gone(websocket, code=1008, reason="token cutoff"):
+        logger.info(
+            "Closed a /ws connection from {address}: its token was issued before the token "
+            "cutoff of its scope",
+            address=_address(websocket),
+        )
+
+
 def _expiry_of(claims: JWTClaims) -> int | None:
     """The token's ``exp`` as the verifier reads it, ``int(exp)``.
 
@@ -1152,6 +1173,13 @@ class PubSub:
         # See PeerRefusals.of_peers: this worker's connections share it.
         self._refusals_of_peers: dict[tuple[str, str], float] = {}
         limit_library_refusal_lines()
+        # How many refused handshakes wait for their answer (_hold_refused).
+        self._held_refusals = 0
+        self._signer = signer
+        # The claims of this worker's peers, for close_refused_peers.
+        self._peers: dict[WebSocket, JWTClaims] = {}
+        # Held, so that none is collected while it runs.
+        self._closes_of_refused: set[asyncio.Task[None]] = set()
         # Pub/Sub Internals
         authenticator = WebsocketPeerAuthenticator(signer)
         self.notifier = _PeerNotifier(
@@ -1197,9 +1225,10 @@ class PubSub:
             ignore_broadcaster_disconnected=False,
             freeze_on_disconnect=self._freeze_on_disconnect(),
             # Never frozen: the git-webhook trigger (it targets the server-side policy
-            # watcher, and a dropped trigger is never replayed), and the coordination of the
-            # servers, which no resync rebuilds: statistics, the broadcaster keepalive and
-            # the scopes' cache purge. By their configured names, as each can be renamed.
+            # watcher, and a dropped trigger, scope refresh or announced commit is never
+            # replayed), and the coordination of the servers, which no resync rebuilds:
+            # statistics, the broadcaster keepalive and the scopes' cache purge. By their
+            # configured names, as each can be renamed.
             freeze_exempt_topics=[
                 opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
                 opal_server_config.BROADCAST_KEEPALIVE_TOPIC,
@@ -1306,6 +1335,25 @@ class PubSub:
             closed += await _close_unless_gone(websocket, code=_CLOSE_SERVICE_RESTART)
         logger.info("Resynced this worker's clients: closed {closed} connection(s)", closed=closed)
 
+    def close_refused_peers(self) -> None:
+        """Close the connections of this worker's peers whose token was issued before a cutoff.
+
+        For when the cutoffs changed: a peer's token is checked only when it connects. Each is
+        closed with 1008, in the background and in a task of its own, so that a peer that does
+        not read holds up no other. The closes start one after the other, as in
+        ``_resync_clients``.
+        """
+        after = 0.0
+        for websocket, claims in list(self._peers.items()):
+            if not self._signer.is_before_cutoff(claims):
+                continue
+            # Closed once, also when the cutoffs change again meanwhile.
+            del self._peers[websocket]
+            closing = asyncio.create_task(_close_refused(websocket, after))
+            self._closes_of_refused.add(closing)
+            closing.add_done_callback(self._closes_of_refused.discard)
+            after += random.uniform(0, _RESYNC_CLOSE_INTERVAL_SECONDS)  # noqa: S311  # a jitter, no secret
+
     def _add_routes(self, signer: JWTSigner, authenticator: WebsocketPeerAuthenticator) -> None:
         """Add ``/pubsub_client_info`` to ``api_router`` and ``/ws`` to ``pubsub_router``."""
         http_authenticator = JWTAuthenticator(signer)
@@ -1347,11 +1395,14 @@ class PubSub:
     async def _serve_peer(self, websocket: WebSocket, claims: JWTClaims | HTTPException) -> None:
         """Serve a ``/ws`` peer's connection until it ends; refused peers are not accepted.
 
+        A refused peer has its answer after a while (``_hold_refused``).
+
         Args:
             websocket: The peer's websocket.
             claims: The claims of the peer's token, or why it is not valid.
         """
         if not self._origin_allowed(websocket):
+            await self._hold_refused(websocket)
             return
         if isinstance(claims, HTTPException):
             log_refusal(
@@ -1364,6 +1415,7 @@ class PubSub:
                 error=claims.detail,
                 address=_address(websocket),
             )
+            await self._hold_refused(websocket)
             return
         if claims.get("peer_type") == PeerType.listener:
             log_refusal(
@@ -1372,11 +1424,53 @@ class PubSub:
                 "opal-client's own API; connect with a client or datasource token",
                 address=_address(websocket),
             )
+            await self._hold_refused(websocket)
             return
         expires_at = _expiry_of(claims)
         if not await _accept_unless_gone(websocket):
             return
+        # Checked again: a cutoff that came since the handshake did not find this peer in _peers.
+        # One that comes later does, as nothing is awaited from here until the peer is in it.
+        if self._signer.is_before_cutoff(claims):
+            await _close_refused(websocket)
+            return
+        self._peers[websocket] = claims
+        try:
+            await self._serve_accepted_peer(websocket, claims, expires_at)
+        finally:
+            self._peers.pop(websocket, None)
 
+    async def _hold_refused(self, websocket: WebSocket) -> None:
+        """Keep a refused ``/ws`` peer waiting for its answer, for ``_REFUSAL_HOLD_SECONDS``.
+
+        A client that connects again as soon as it is refused then asks once in that time. The
+        wait ends early when the peer leaves or the server stops. With ``_MAX_HELD_REFUSALS``
+        waiting already, the peer has its answer at once.
+        """
+        if self._held_refusals >= _MAX_HELD_REFUSALS:
+            of_worker = PeerRefusals("", self._refusals_of_peers)
+            if of_worker.is_new("refused handshakes past the limit"):
+                logger.warning(
+                    "{count} refused /ws connections wait for their answer, the most that a "
+                    "worker keeps waiting: further ones are refused at once, and their clients may "
+                    "connect again at once. The lines of the refused connections say what to "
+                    "change. This line comes once a minute at most.",
+                    count=self._held_refusals,
+                )
+            return
+        self._held_refusals += 1
+        try:
+            with suppress(TimeoutError):
+                async with asyncio.timeout(_REFUSAL_HOLD_SECONDS):
+                    while (await websocket.receive())["type"] != "websocket.disconnect":
+                        pass
+        finally:
+            self._held_refusals -= 1
+
+    async def _serve_accepted_peer(
+        self, websocket: WebSocket, claims: JWTClaims, expires_at: int | None
+    ) -> None:
+        """Serve a ``/ws`` peer's connection until it ends, at ``expires_at`` at the latest."""
         source_host = None
         source_port = None
         if websocket.client is not None:
@@ -1450,7 +1544,7 @@ class PubSub:
 
     @staticmethod
     async def _reject_external_purge_channel(topics: TopicList | str, _channel: object) -> None:
-        """Forbid external RPC peers from touching the scope-purge channel.
+        """Forbid external RPC peers from touching the server's own scope topics.
 
         ``SCOPES_PURGE_CHANNEL`` is a server-internal control channel: a purge
         command evicts every worker's ``GitPolicyFetcher`` caches fleet-wide.
@@ -1470,6 +1564,10 @@ class PubSub:
         blocks the forgery without affecting any real client (publish or
         subscribe); no client change/redeploy is required.
 
+        ``SCOPES_REFUSED_TOPIC`` is refused for the same reasons: a message on
+        it has the leader tell the clients of the scopes it names to fetch
+        their whole policy.
+
         ``ALL_TOPICS`` is rejected too. It is exempt for *publish* (a publish
         never fans out to a specific-topic subscriber through it), but the same
         callback also guards *subscribe*, and ``EventNotifier.notify`` fans
@@ -1482,9 +1580,13 @@ class PubSub:
         """
         # Normalize: the notifier may hand us a single topic (str), a list, or
         # the ALL_TOPICS sentinel (also a str). An external peer may name
-        # neither the purge channel nor ALL_TOPICS.
+        # neither of the server's own topics nor ALL_TOPICS.
         topic_list = [topics] if isinstance(topics, str) else list(topics)
-        server_topics = (ALL_TOPICS, opal_server_config.SCOPES_PURGE_CHANNEL)
+        server_topics = (
+            ALL_TOPICS,
+            opal_server_config.SCOPES_PURGE_CHANNEL,
+            opal_server_config.SCOPES_REFUSED_TOPIC,
+        )
         refused_topics = [topic for topic in topic_list if topic in server_topics]
         if refused_topics:
             log_refusal(

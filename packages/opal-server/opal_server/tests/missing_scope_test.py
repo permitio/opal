@@ -18,10 +18,12 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.config import opal_common_config
 from opal_common.monitoring import metrics
 from opal_common.schemas.data import ServerDataSourceConfig
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.log_capture import capture_records
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
@@ -33,6 +35,7 @@ from opal_server.server import OpalServer
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT, UNUSED_SCOPES_SERVICE
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+from opal_server.tests.scoped_topic_subscriptions_test import AUDIENCE, ISSUER, PRIVATE_KEY
 
 # The default scope's bundle comes from a real clone, made by either backend.
 _METRIC = "opal_server.scopes.missing_scope"
@@ -280,6 +283,92 @@ async def test_a_stored_scope_counts_nothing(
         assert (await client.get("/scopes/default/data")).status_code == 200
 
     assert _missing(counted) == []
+
+
+# --- the redirect with the caller's token, at start ------------------------------
+
+
+@pytest.fixture
+def redirecting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The settings of a scopes server that redirects a missing scope's clients with their token."""
+    monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
+    monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY)
+    monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", PRIVATE_KEY.public_key())
+    monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", False)
+    monkeypatch.setattr(opal_common_config, "AUTH_JWT_AUDIENCE", AUDIENCE)
+    monkeypatch.setattr(opal_common_config, "AUTH_JWT_ISSUER", ISSUER)
+    monkeypatch.setattr(opal_server_config, "SCOPES", True)
+    monkeypatch.setattr(opal_server_config, "REDIS_URL", "redis://localhost:1")
+    monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", "default")
+    monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_DATA_NOT_FOUND", False)
+    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", False)
+    monkeypatch.setattr(
+        opal_server_config,
+        "DATA_CONFIG_SOURCES",
+        ServerDataSourceConfig(external_source_url="https://reader:hunter2@backend.example.test"),
+    )
+
+
+def _redirect_warnings() -> list[str]:
+    """The WARNING lines naming external_source_url of a server built from its settings."""
+    with capture_records() as logs:
+        OpalServer(
+            init_policy_watcher=False,
+            init_publisher=False,
+            broadcaster_uri=None,
+            enable_jwks_endpoint=False,
+        )
+    return [
+        r["message"]
+        for r in logs.deployed
+        if r["level"].name == "WARNING" and "external_source_url" in r["message"]
+    ]
+
+
+@pytest.mark.usefixtures("redirecting")
+def test_a_server_that_redirects_a_missing_scope_s_clients_warns_at_start() -> None:
+    """Without the WARNING nothing tells the operator until a scope is missing."""
+    [message] = _redirect_warnings()
+
+    assert "with its token in the URL" in message
+    for way_out in (
+        "OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND=true",
+        "OPAL_SCOPES_MISSING_SCOPE=not_found",
+        "OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=true",
+    ):
+        assert way_out in message
+    assert "hunter2" not in message
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("SCOPES_MISSING_SCOPE_DATA_NOT_FOUND", True),
+        ("SCOPES_MISSING_SCOPE", "not_found"),
+        ("DATA_CONFIG_EXTERNAL_SOURCE_FETCH", True),
+        ("DATA_CONFIG_SOURCES", ServerDataSourceConfig(config={"entries": []})),
+        ("SCOPES", False),
+    ],
+    ids=["data-404", "not-found", "server-fetches", "no-external-source", "no-scopes"],
+)
+@pytest.mark.usefixtures("redirecting")
+def test_a_server_that_does_not_redirect_them_does_not_warn(
+    monkeypatch: pytest.MonkeyPatch, setting: str, value: object
+) -> None:
+    monkeypatch.setattr(opal_server_config, setting, value)
+
+    assert _redirect_warnings() == []
+
+
+@pytest.mark.usefixtures("redirecting")
+def test_with_authentication_off_there_is_no_token_to_warn_of(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", None)
+    monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", None)
+    monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", True)
+
+    assert _redirect_warnings() == []
 
 
 # --- the settings, at start ----------------------------------------------------

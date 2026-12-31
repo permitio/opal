@@ -166,7 +166,7 @@ async def test_a_refused_source_is_one_warning_counted_as_source_refused(
     (refused,) = _refused_lines(logs.deployed)
     assert refused.startswith(f"Refused to {op} {redact_url(url)} for scope {_SCOPE}: ")
     assert refusal in refused
-    assert refused.endswith(_REFUSED_ENDING)
+    assert f"{_REFUSED_ENDING} (repo:" in refused
     assert "fatal:" not in refused
     assert "a problem on this server" not in refused
     assert fetcher.clone_source_id in GitPolicyFetcher.source_backoff

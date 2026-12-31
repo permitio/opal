@@ -160,6 +160,78 @@ def test_configure_apm_runs_on_installed_ddtrace() -> None:
     assert result.returncode == 0, result.stderr
 
 
+# Prints what configure_apm left behind: whether the tracer is on, whether FastAPI is patched, and
+# whether a request was traced.
+_REPORT = """
+from opal_common.monitoring.apm import configure_apm
+configure_apm(True, "opal-apm-test")
+import fastapi
+from ddtrace.trace import tracer
+from fastapi.testclient import TestClient
+app = fastapi.FastAPI()
+app.get("/healthcheck")(lambda: {"ok": True})
+assert TestClient(app).get("/healthcheck").status_code == 200
+print(tracer.enabled, bool(getattr(fastapi, "_datadog_patch", False)), bool(seen))
+"""
+
+
+@pytest.mark.parametrize("prelude", ["", "import ddtrace.auto\n"], ids=["patch", "ddtrace-run"])
+@pytest.mark.parametrize(
+    ("operator_env", "on"),
+    [
+        ({"DD_TRACE_ENABLED": "false"}, False),
+        ({"DD_TRACE_ENABLED": "0"}, False),
+        # OpenTelemetry's name for the same switch, which ddtrace reads too.
+        ({"OTEL_TRACES_EXPORTER": "none"}, False),
+        ({"DD_TRACE_ENABLED": "true"}, True),
+        ({}, True),
+    ],
+    ids=["false", "zero", "otel-none", "true", "unset"],
+)
+def test_ddtrace_s_own_switch_turns_tracing_off(
+    prelude: str, operator_env: dict[str, str], *, on: bool
+) -> None:
+    """With DD_TRACE_ENABLED=false, OPAL_ENABLE_DATADOG_APM makes no traces.
+
+    Mutation: without the check in configure_apm, tracer.configure turns the
+    tracer on again, FastAPI is patched, and the request is traced.
+    """
+    result = _run_child(prelude + _SPY + _REPORT, operator_env)
+
+    assert result.returncode == 0, result.stderr
+    enabled, patched, traced = result.stdout.strip().splitlines()[-1].split()
+    assert (enabled, traced) == (str(on), str(on))
+    if not prelude:  # ddtrace-run patches by itself, whatever OPAL does
+        assert patched == str(on)
+    assert ("Datadog APM is off" in result.stderr) != on
+
+
+def test_a_tracer_that_serves_only_a_security_product_is_still_set_up() -> None:
+    """DD_APM_TRACING_ENABLED=false with a security product on is not "off".
+
+    That tracer reads as not enabled too, but the product reads its spans, so
+    the integrations are needed.
+
+    Mutation: returning whenever the tracer is not enabled leaves FastAPI
+    unpatched.
+    """
+    result = _run_child(
+        textwrap.dedent(
+            """
+            from ddtrace.trace import tracer
+            from opal_common.monitoring.apm import configure_apm
+            assert not tracer.enabled, "not the case under test"
+            configure_apm(True, "opal-apm-test")
+            import fastapi
+            assert getattr(fastapi, "_datadog_patch", False)
+            """
+        ),
+        {"DD_APM_TRACING_ENABLED": "false", "DD_APPSEC_SCA_ENABLED": "true"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Datadog APM is off" not in result.stderr
+
+
 # One websocket app per integration config configure_apm sets: FastAPI reads config.fastapi,
 # Starlette config.starlette, a bare ASGI app wrapped in TraceMiddleware config.asgi.
 _WS_APPS = {
