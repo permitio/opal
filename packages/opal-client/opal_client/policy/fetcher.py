@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
@@ -15,7 +16,8 @@ from opal_common.http_utils import (
 )
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error, describe_validation_error
-from opal_common.schemas.policy import PolicyBundle
+from opal_common.paths import PathUtils
+from opal_common.schemas.policy import DeletedFiles, PolicyBundle
 from opal_common.security.sslcontext import get_custom_ssl_context
 from opal_common.utils import (
     get_authorization_header,
@@ -60,6 +62,31 @@ def force_valid_bundle(bundle: dict[str, Any], log_level: str = "WARNING") -> Po
         raise
 
 
+def _part_under(bundle: PolicyBundle, directories: list[str]) -> PolicyBundle:
+    """The files under the directories, of a bundle of the whole policy repo."""
+    roots = {Path(directory.removeprefix("/")) for directory in directories}
+
+    def is_under(file: str | Path) -> bool:
+        return PathUtils.is_child_of_directories(Path(file), roots)
+
+    def is_data_under(folder: str | Path) -> bool:
+        # a bundle names a data file by the folder that it is in
+        return is_under(Path(folder) / "data.json")
+
+    deleted = bundle.deleted_files or DeletedFiles()
+    return PolicyBundle(
+        manifest=[file for file in bundle.manifest if is_under(file)],
+        hash=bundle.hash,
+        old_hash=bundle.old_hash,
+        data_modules=[module for module in bundle.data_modules if is_data_under(module.path)],
+        policy_modules=[module for module in bundle.policy_modules if is_under(module.path)],
+        deleted_files=DeletedFiles(
+            data_modules=[folder for folder in deleted.data_modules if is_data_under(folder)],
+            policy_modules=[file for file in deleted.policy_modules if is_under(file)],
+        ),
+    )
+
+
 class PolicyFetcher:
     """Fetches policy from backend."""
 
@@ -83,6 +110,8 @@ class PolicyFetcher:
 
         scope_id = opal_client_config.SCOPE_ID
 
+        # The directories of a scope's policy are the scope's own, whatever the request names
+        self._server_reads_directories = scope_id == "default"
         if scope_id != "default":
             self._policy_endpoint_url = f"{self._backend_url}/scopes/{scope_id}/policy"
         else:
@@ -168,12 +197,51 @@ class PolicyFetcher:
 
         May throw, in which case we retry again.
 
+        The server answers 404 for all the directories when the policy repo lacks one of them. The
+        files of the others are then taken from a bundle of the whole repo. A diff of the whole
+        repo also names the deleted files of a directory that is gone.
+        """
+        self._has_news.clear()
+        try:
+            return await self._request_bundle(directories, base_hash, failure_level)
+        except HTTPException:
+            if not self._server_reads_directories or len(directories) == 1:
+                raise
+            logger.info("Taking the policy of the paths that are there from the whole policy repo")
+            whole = await self._request_bundle(["."], base_hash, failure_level)
+            bundle = _part_under(whole, directories)
+            if (
+                bundle.policy_modules
+                or bundle.data_modules
+                or await self._has_any(directories, whole.hash)
+            ):
+                return bundle
+            raise
+
+    async def _has_any(self, directories: list[str], commit_hash: str) -> bool:
+        """Whether the policy repo has one of the directories.
+
+        Asks for what changed in each since the newest commit: nothing, or a 404.
+        """
+        for directory in directories:
+            with contextlib.suppress(HTTPException):
+                await self._request_bundle([directory], commit_hash, "INFO")
+                return True
+        return False
+
+    async def _request_bundle(
+        self, directories: list[str], base_hash: str | None, failure_level: str
+    ) -> PolicyBundle:
+        """Makes one request for the bundle.
+
+        Raises:
+            HTTPException: the server answered 404.
+
         The session has no ``trust_env``, which would also read ``~/.netrc`` for the server's host
         and refuse the request when it has credentials there beside the Authorization header. Each
         URL requested takes the proxy that the environment gives it, as ``trust_env`` takes it
         (see ``get_through_env_proxy``).
         """
-        self._has_news.clear()
         params = {"path": directories}
         if base_hash is not None:
             params["base_hash"] = base_hash

@@ -2060,6 +2060,8 @@ Default: `["."]`
 
 The directories in a policy repository to subscribe to for policy code (rego) modules, colon-separated: `OPAL_POLICY_SUBSCRIPTION_DIRS=default:tenants/tenant1` subscribes to two. At each policy update the client fetches all of them, whichever of them the update names; a directory that did not change adds nothing to the bundle.
 
+The server answers 404 when the repository lacks one of them. The client logs a WARNING and takes the files of the others from the bundle of the whole repository, and the policies of a directory that was deleted leave the policy store. Each update costs a request or two more until you remove the directory from this setting, or add it to the repository. When the repository has none of the directories, the update fails, and the policy store keeps the policies it has.
+
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
 
 #### OPAL_POLICY_UPDATER_CONN_RETRY
@@ -2078,7 +2080,7 @@ Retry options when connecting to the policy source (e.g., the policy bundle serv
 
 These are the attempts of one fetch. A policy update that comes while the client waits between two of them ends the wait. When all of them fail, the client logs a WARNING and fetches the policy again after a wait that grows from about 15 seconds up to 2 minutes, with one request each time (two after a policy that was stored in part), until the policy is stored. A newer policy update is fetched at once, and covers the one that failed. An answer that another request would not change (a 4xx status other than 404, 408, 425 and 429, a response over `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`, or a certificate that does not verify) is not asked for again until the next update.
 
-A 404 says that the server does not store the client's scope, or that the policy repository lacks a directory of [`OPAL_POLICY_SUBSCRIPTION_DIRS`](#opal_policy_subscription_dirs). Since 0.10.2 the client asks again after it too, so it gets the policy when the scope or the directory is there. A client whose scope was deleted keeps asking, every one to two minutes: stop it, or store the scope again.
+A 404 says that the server does not store the client's scope, or that the policy repository has no directory of [`OPAL_POLICY_SUBSCRIPTION_DIRS`](#opal_policy_subscription_dirs). Since 0.10.2 the client asks again after it too, so it gets the policy when the scope or a directory is there. A client whose scope was deleted keeps asking, every one to two minutes: stop it, or store the scope again.
 
 The client also fetches the policy again, with the same waits, when the policy store could not take it: no connection, a timeout or a 5xx status, after the attempts of [`OPAL_POLICY_STORE_CONN_RETRY`](#opal_policy_store_conn_retry). A policy that the store refuses, such as Rego that does not compile, is not fetched again until the next update, and a WARNING names its commit. The store then keeps the files it refused as they were, next to those it took from that commit. The next update also brings back what that commit changed and the newest one does not.
 

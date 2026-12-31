@@ -451,10 +451,9 @@ class PolicyUpdater:
     def _policy_may_come(self, error: Exception, directories: list[str]) -> bool:
         """Whether to ask for the policy of ``directories`` again after ``error``.
 
-        A 404 says that the server does not store the scope, or that the policy repo lacks one
-        of the directories. Both can change. But each later update asks for the directories of
-        the one that failed too, and one that never comes would fail them all: only what the
-        client subscribes to is asked for again.
+        A 404 says that the server does not store the scope, or that the policy repo has none of
+        the directories. Both can change, but another directory than those that the client
+        subscribes to may never come, and is not asked for again.
         """
         if isinstance(error, HTTPException) and error.status_code == HTTPStatus.NOT_FOUND:
             subscribed = {*self._subscription_directories, *default_subscribed_policy_directories()}

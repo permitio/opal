@@ -372,6 +372,14 @@ opal-client, tracing and statistics:
   and then asks again with waits that grow up to 2 minutes, as after other failures. When the server
   tells it of a policy meanwhile, it asks at once, also between two of those attempts and after
   other failures. A client whose scope was deleted for good keeps asking until you stop it.
+- **A directory that is gone from the policy repository no longer stops the updates of the others.**
+  This is for clients without a scope that list several directories in
+  [`OPAL_POLICY_SUBSCRIPTION_DIRS`](/getting-started/configuration#opal_policy_subscription_dirs).
+  The server answers 404 when one of them is not in the repository. In 0.10.0 and 0.10.1 the client
+  then got no update of the others either, and in all releases a client that started then got no
+  policy. Now it gets the files of the directories that are there, and a WARNING says which it asked
+  for. The policies of the directory that is gone leave the policy store. This works with a server
+  of any release.
 - **A data source that doesn't answer no longer holds back later updates of the same data.**
   opal-client fetched and saved the updates of one path, and of the paths above and under it, one
   after the other. One fetch that hung held back all the later ones until it timed out, after 10
