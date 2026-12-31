@@ -181,6 +181,14 @@ can stay. Know this first:
   the official images have, and an `OPAL_SCOPES_GIT_REPACK_PACK_LIMIT` of 32 or more. The metrics
   `opal_server.scopes.git_repack` and `git_repack_seconds` have a new tag, `mode`.
 
+- **A second request beside one that stays silent.** With
+  [`OPAL_HTTP_FETCHER_SECOND_REQUEST_AFTER`](/getting-started/configuration#opal_http_fetcher_second_request_after)
+  above 0, opal-client sends a request to a data source again when nothing has come for that long,
+  before the answer or in the middle of it, and uses the first answer that arrives whole. The first
+  request goes on, so a slow source is loaded no later than before, but it gets more requests.
+  Without the setting, a request or an answer that stays silent takes all of
+  `OPAL_HTTP_FETCHER_TIMEOUT`. Off by default.
+
 #### Fixed in 0.10.2
 
 Clients that were not told of a policy change:
@@ -422,6 +430,9 @@ opal-client, tracing and statistics:
 - **A commit that changes no data file no longer writes the data files to OPA again.** Each commit that
   changed only policy files sent every `data.json` of the repository to OPA, which takes long for
   large ones.
+- **With `OPAL_HTTP_FETCHER_PROVIDER_CLIENT=httpx`, a fetch that ends during the TLS handshake closes
+  its connection.** The connection to a source that was silent there stayed open after
+  `OPAL_FETCHING_CALLBACK_TIMEOUT` had ended the fetch.
 - **In offline mode, a stop no longer logs `failed to backup policy store`.** The regular backup could
   come due after the inline policy engine was stopped. It now ends first, and the backup that the
   stop makes no longer waits for one that is being written.

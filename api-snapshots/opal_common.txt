@@ -152,7 +152,7 @@ opal_common.confi.confi:Confi.delay function (value)
 opal_common.confi.confi:Confi.entries attribute
 opal_common.confi.confi:Confi.enum function (key, enum_type, default=..., description=..., **kwargs)
 opal_common.confi.confi:Confi.export_options function ()
-opal_common.confi.confi:Confi.float function (key, default=..., description=..., *, finite=..., above=..., **kwargs)
+opal_common.confi.confi:Confi.float function (key, default=..., description=..., *, finite=..., above=..., at_least=..., **kwargs)
 opal_common.confi.confi:Confi.get_cli_object function (config_objects=..., typer_app=..., help=..., on_start=...)
 opal_common.confi.confi:Confi.int function (key, default=..., description=..., **kwargs)
 opal_common.confi.confi:Confi.list function (key, default=..., sub_cast=..., delimiter=..., strip=..., *, description=..., **kwargs)
@@ -170,9 +170,10 @@ opal_common.confi.confi:FloatOption.name attribute
 opal_common.confi.confi:FloatOption.numbers attribute
 opal_common.confi.confi:FloatRange class ()
 opal_common.confi.confi:FloatRange.__contains__ function (number)
-opal_common.confi.confi:FloatRange.__init__ function (*, finite, above)
+opal_common.confi.confi:FloatRange.__init__ function (*, finite, above, at_least=...)
 opal_common.confi.confi:FloatRange.__str__ function ()
 opal_common.confi.confi:FloatRange.above attribute
+opal_common.confi.confi:FloatRange.at_least attribute
 opal_common.confi.confi:FloatRange.finite attribute
 opal_common.confi.confi:HiddenValueError class (opal_common.confi.confi.UnreadableValueError)
 opal_common.confi.confi:HiddenValueError.__init__ function (problem, remedy)
@@ -329,6 +330,7 @@ opal_common.config:OpalCommonConfig.GIT_SSH_KEY_FILE attribute
 opal_common.config:OpalCommonConfig.GIT_SSH_KNOWN_HOSTS attribute
 opal_common.config:OpalCommonConfig.HTTP_FETCHER_MAX_RESPONSE_BYTES attribute
 opal_common.config:OpalCommonConfig.HTTP_FETCHER_PROVIDER_CLIENT attribute
+opal_common.config:OpalCommonConfig.HTTP_FETCHER_SECOND_REQUEST_AFTER attribute
 opal_common.config:OpalCommonConfig.HTTP_FETCHER_TIMEOUT attribute
 opal_common.config:OpalCommonConfig.HTTP_FETCHER_WARN_RESPONSE_BYTES attribute
 opal_common.config:OpalCommonConfig.LOG_COLORIZE attribute
@@ -719,7 +721,7 @@ opal_common.http_utils:env_proxy_options async function (url, headers)
 opal_common.http_utils:get_through_env_proxy async function (session, url, headers, *, params=..., ssl=...)
 opal_common.http_utils:is_http_error_response function (response)
 opal_common.http_utils:is_sensitive_name function (name)
-opal_common.http_utils:read_limited_body async function (response, url, limit)
+opal_common.http_utils:read_limited_body async function (response, url, limit, *, on_chunk=...)
 opal_common.http_utils:read_limited_json async function (response, url, limit)
 opal_common.http_utils:redact_sensitive_text function (text, url=...)
 opal_common.http_utils:redact_url function (url)

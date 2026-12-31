@@ -182,6 +182,8 @@ def test_an_eagerly_read_setting_follows_the_same_rules(
 class _RangedConfig(Confi):
     TIMEOUT = confi.float("TIMEOUT", 5.0, finite=True, above=0)
     SETTLE = confi.float("SETTLE", 2.0, finite=True)
+    LIMIT = confi.float("LIMIT", 0.0, finite=True, at_least=0)
+    SHARE = confi.float("SHARE", 1.0, at_least=0.5)
 
 
 def _load_ranged(monkeypatch: pytest.MonkeyPatch, **env: str) -> _RangedConfig:
@@ -198,6 +200,10 @@ def _load_ranged(monkeypatch: pytest.MonkeyPatch, **env: str) -> _RangedConfig:
         ("SETTLE", "0", 0.0),
         ("SETTLE", "-1", -1.0),
         ("SETTLE", "1e300", 1e300),
+        ("LIMIT", "0", 0.0),
+        ("LIMIT", "2.5", 2.5),
+        ("SHARE", "0.5", 0.5),
+        ("SHARE", "inf", float("inf")),
     ],
 )
 def test_a_float_setting_with_a_range_reads_a_number_in_it(
@@ -222,6 +228,11 @@ def test_a_float_setting_with_a_range_reads_a_number_in_it(
         ("SETTLE", "inf", "a finite number"),
         ("SETTLE", "-Infinity", "a finite number"),
         ("SETTLE", "NaN", "a finite number"),
+        ("LIMIT", "-0.1", "a finite number of 0 or more"),
+        ("LIMIT", "inf", "a finite number of 0 or more"),
+        ("LIMIT", "nan", "a finite number of 0 or more"),
+        ("SHARE", "0.4", "a number of 0.5 or more"),
+        ("SHARE", "nan", "a number of 0.5 or more"),
     ],
 )
 def test_a_float_setting_ends_the_process_on_a_number_outside_its_range(
@@ -263,6 +274,7 @@ def test_the_command_line_option_takes_a_number_in_the_range(
         (["--timeout", "0"], "'0' is not a finite number above 0."),
         (["--timeout", "nan"], "'nan' is not a finite number above 0."),
         (["--settle", "inf"], "'inf' is not a finite number."),
+        (["--limit", "-1"], "'-1' is not a finite number of 0 or more."),
         (["--timeout", "fast"], "'fast' is not a valid float."),
     ],
 )
@@ -325,6 +337,30 @@ def test_an_http_fetcher_timeout_not_above_0_ends_the_process_naming_it(
     assert str(stopped.value).startswith(
         f"Configuration error: OPAL_HTTP_FETCHER_TIMEOUT={raw!r} is not a finite number above 0. "
     )
+
+
+@pytest.mark.parametrize("raw", ["-1", "inf", "nan"])
+def test_a_second_request_after_less_than_0_seconds_ends_the_process_naming_it(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("OPAL_HTTP_FETCHER_SECOND_REQUEST_AFTER", raw)
+
+    with pytest.raises(SystemExit) as stopped:
+        OpalCommonConfig(prefix="OPAL_")
+
+    assert str(stopped.value).startswith(
+        f"Configuration error: OPAL_HTTP_FETCHER_SECOND_REQUEST_AFTER={raw!r} is not a finite "
+        "number of 0 or more. "
+    )
+
+
+@pytest.mark.parametrize("raw", ["", "0"])
+def test_the_second_request_is_off_unless_it_is_set(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("OPAL_HTTP_FETCHER_SECOND_REQUEST_AFTER", raw)
+
+    assert OpalCommonConfig(prefix="OPAL_").HTTP_FETCHER_SECOND_REQUEST_AFTER == 0
 
 
 @pytest.mark.parametrize("raw", ["inf", "nan", "1e309"])

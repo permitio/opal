@@ -187,7 +187,25 @@ _Added in OPAL v0.7.7_
 
 Default: `5`
 
-Timeout in seconds for the requests of the HTTP fetch provider, which fetches data sources over `http` and `https`. With `aiohttp` (see `OPAL_HTTP_FETCHER_PROVIDER_CLIENT`) it bounds the whole request; with `httpx` it bounds each of connecting, writing the request, reading the response and waiting for a pooled connection.
+Timeout in seconds for the requests of the HTTP fetch provider, which fetches data sources over `http` and `https`. With `aiohttp` (see `OPAL_HTTP_FETCHER_PROVIDER_CLIENT`) it bounds the whole request; with `httpx` it bounds each of connecting, writing the request, reading the response and waiting for a pooled connection. For a source that sometimes takes a request and never answers it, see [`OPAL_HTTP_FETCHER_SECOND_REQUEST_AFTER`](#opal_http_fetcher_second_request_after).
+
+#### OPAL_HTTP_FETCHER_SECOND_REQUEST_AFTER
+
+Default: `0` (off)
+
+After how many seconds without a byte from a data source OPAL client sends the same request again, beside the first. It ends nothing for being silent or slow: the first answer that arrives whole is used, and the other request is ended. So a request that is never answered, or an answer that stops half way, costs this time and a normal answer, and not all of `OPAL_HTTP_FETCHER_TIMEOUT`.
+
+- **There are never more than two at the same time.** While both are silent, a new request takes the place of the second after twice as long, four times as long and so on: with `5`, at 5, 10, 20 and 40 seconds.
+- **The first request goes on** until it is answered, fails, or reaches `OPAL_HTTP_FETCHER_TIMEOUT`. So a source that is slow to answer, or that pauses in the middle of its answers, is loaded no later than without this setting. An error to the first request ends the attempt, as without this setting.
+- **An error to a later request ends only that one.** This is so for an error status, a lost connection, and an answer that is not JSON or is too large. So a source that refuses a request because another one is still open is loaded too, by the first request. The next request keeps to its time, so when the first one is never answered, a refused second request costs that much more. For a source that refuses parallel requests, leave this setting off.
+- **An answer that keeps coming brings no second request**, however slow it is.
+- **When to set it:** when a source, or a proxy before it, sometimes takes requests and never answers them, or stops in the middle of an answer. Take more than a normal answer needs to begin. A source that needs longer gets more requests: with `5`, four in 30 seconds, and five at most in 60. When it is slow because it has too much to do, they add to that.
+- **Memory:** for a source that pauses, OPAL client may hold two answers at the same time until one of them is whole.
+- **Only for a `GET` without `data` in the entry's `config`**, with OPAL's own HTTP fetch provider. The reports to update callbacks, and the request for the list of data sources, are not sent again.
+
+One INFO line tells of each request sent again, with only the scheme, host and port of the source.
+
+`OPAL_HTTP_FETCHER_TIMEOUT` or more turns it off too. A negative number, `inf` or `nan` stops OPAL at start.
 
 #### OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES
 

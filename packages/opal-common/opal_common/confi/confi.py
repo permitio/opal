@@ -405,22 +405,30 @@ def cast_boolean(value: object) -> bool:
 class FloatRange:
     """The numbers a float entry takes.
 
-    Finite ones only, ones above a bound only, or both. nan is above no bound.
+    Finite ones only, ones above a bound only, ones of a bound or more only, or several of
+    these. nan is within no bound.
     """
 
-    def __init__(self, *, finite: bool, above: float | None) -> None:
+    def __init__(self, *, finite: bool, above: float | None, at_least: float | None = None) -> None:
         self.finite = finite
         self.above = above
+        self.at_least = at_least
 
     def __contains__(self, number: float) -> bool:
         if self.finite and not math.isfinite(number):
             return False
-        return self.above is None or number > self.above
+        if self.above is not None and not number > self.above:
+            return False
+        return self.at_least is None or number >= self.at_least
 
     @override
     def __str__(self) -> str:
         numbers = "a finite number" if self.finite else "a number"
-        return numbers if self.above is None else f"{numbers} above {self.above:g}"
+        if self.above is not None:
+            numbers += f" above {self.above:g}"
+        if self.at_least is not None:
+            numbers += f" of {self.at_least:g} or more"
+        return numbers
 
 
 class FloatOption(click.ParamType[float]):
@@ -1155,16 +1163,17 @@ class Confi:
         *,
         finite: builtins.bool = False,
         above: builtins.float | None = None,
+        at_least: builtins.float | None = None,
         **kwargs: Any,
     ) -> builtins.float:
         """A number setting.
 
         With ``finite``, nan, inf and -inf are refused; with ``above``, so is a
-        number not above it, nan included.
+        number not above it, nan included, and with ``at_least`` one below it.
         """
         numbers = None
-        if finite or above is not None:
-            numbers = FloatRange(finite=finite, above=above)
+        if finite or above is not None or at_least is not None:
+            numbers = FloatRange(finite=finite, above=above, at_least=at_least)
         return cast(
             "builtins.float",
             self._process(

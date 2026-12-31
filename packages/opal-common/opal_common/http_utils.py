@@ -3,7 +3,7 @@ import codecs
 import json
 import re
 import ssl
-from collections.abc import Mapping  # noqa: TC003  # module_annotations_test evaluates annotations
+from collections.abc import Callable, Mapping  # noqa: TC003  # module_annotations_test evaluates annotations
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
@@ -808,7 +808,11 @@ def _too_large(url: str, size: str, limit: int) -> FetchedResponseTooLargeError:
 
 
 async def read_limited_body(
-    response: aiohttp.ClientResponse | httpx.Response, url: str, limit: int
+    response: aiohttp.ClientResponse | httpx.Response,
+    url: str,
+    limit: int,
+    *,
+    on_chunk: Callable[[], None] | None = None,
 ) -> bytes:
     """Reads a response body, decompressed, up to ``limit`` bytes.
 
@@ -821,6 +825,7 @@ async def read_limited_body(
         response: the response, its body not yet read.
         url: the requested URL, named (masked) in the error.
         limit: the most bytes to read; 0 or less for no limit.
+        on_chunk: called with each part of the body that comes.
 
     Returns:
         The decompressed body.
@@ -840,6 +845,8 @@ async def read_limited_body(
         body = bytearray()
         async for chunk in chunks:
             body += chunk
+            if on_chunk is not None:
+                on_chunk()
             if limit > 0 and len(body) > limit:
                 raise _too_large(url, f"over {limit} bytes", limit)
         return bytes(body)
