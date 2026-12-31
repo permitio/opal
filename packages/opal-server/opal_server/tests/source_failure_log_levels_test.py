@@ -904,6 +904,44 @@ def test_a_url_that_holds_a_credential_is_not_named_by_its_hash(tmp_path: Path, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "asked_for",
+    [
+        pytest.param([True, False, False], id="after a refresh that failed"),
+        pytest.param([False, False], id="alone"),
+    ],
+)
+async def test_the_recovery_counts_the_tries_the_leader_made_by_itself(
+    tmp_path: Path, make_origin: Callable[[Path], GitOrigin], asked_for: list[bool]
+) -> None:
+    """The line gives the number of the last failure's line, also when nobody asked for a try.
+
+    Mutation: with the failures that count in the backoff alone, the first says 1 failure, and
+    the second logs no recovery at all.
+    """
+    origin_path = tmp_path / "origin.git"
+    url = f"file://{origin_path}"
+
+    def fetcher(*, asked_for: bool) -> GitPolicyFetcher:
+        return GitPolicyFetcher(
+            tmp_path / "base", "scope-1", _source(url), counts_in_backoff=asked_for
+        )
+
+    with capture_records() as failing:
+        for asked in asked_for:
+            await fetcher(asked_for=asked).fetch_and_notify_on_changes()
+    make_origin(origin_path)
+    with capture_records() as recovering:
+        await fetcher(asked_for=False).fetch_and_notify_on_changes()
+
+    last_failure = starting_with(failing.emitted, _CLONE_LINE)[-1]["message"]
+    assert last_failure.endswith(f"; failures in a row: {len(asked_for)})")
+    assert _recovered(recovering.emitted) == [
+        ("INFO", f"Source {url} recovered after {len(asked_for)} failures")
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_healthy_source_logs_no_recovery(tmp_path: Path, git_origin: GitOrigin) -> None:
     """A fetch of a source that never failed logs no "recovered" line."""
     fetcher = _fetcher(tmp_path / "base", _source(git_origin.url))

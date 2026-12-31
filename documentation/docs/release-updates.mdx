@@ -82,6 +82,8 @@ too, before you upgrade.
     needs a change. See
     [From a `repo` tag to its repository](/tutorials/monitoring_opal#repo-tag), with an example of an
     alert for one repository.
+  - `Source <url> recovered after <n> failures` (INFO) has the same number: it counts the tries that
+    the server makes by itself too, and also comes when only those failed.
 - **A service that reads a scope with `GET /scopes/<scope_id>` and sends it back with
   `PUT /scopes`.** It now stores `***` in the inline `data` of the scope's entries too, as it
   already did in their `config`. Send the original instead.

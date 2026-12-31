@@ -5368,22 +5368,28 @@ class GitPolicyFetcher(PolicyFetcher):
         reasons[reason] = now
         return "ERROR"
 
+    def _failures_in_a_row(self) -> int:
+        """Return how many of this source's clones and fetches failed since the last that worked.
+
+        The leader's own tries again are included, which repo_fetch_failures leaves out.
+        """
+        trouble = source_trouble.troubles.get(self._source_id)
+        return max(
+            GitPolicyFetcher.fetch_failures.get(self._source_id, 0),
+            trouble.failures if trouble is not None else 0,
+        )
+
     def failures_note(self) -> str:
         """Return the end of this source's failure line: which one it is, and its failures so far.
 
         That is the ``repo`` tag of its metrics (health.emit_repo_fetch_metrics)
-        and how many of its clones and fetches in a row failed, the leader's
-        own tries again included, which repo_fetch_failures leaves out; without
-        the number when the last one worked.
+        and how many of its clones and fetches in a row failed
+        (_failures_in_a_row); without the number when the last one worked.
 
         The tag is not shown for a URL that holds a credential, as it is made
         from the URL.
         """
-        trouble = source_trouble.troubles.get(self._source_id)
-        failures = max(
-            GitPolicyFetcher.fetch_failures.get(self._source_id, 0),
-            trouble.failures if trouble is not None else 0,
-        )
+        failures = self._failures_in_a_row()
         repo = (
             "repo: not shown, as the URL holds a credential"
             if _holds_a_secret(self._source.url)
@@ -5571,26 +5577,27 @@ class GitPolicyFetcher(PolicyFetcher):
         """A git op against this source succeeded — drop its failure history.
 
         A source that had failed logs one INFO line, with the backoff on or
-        off: after its first failure's ERROR, the line that says it works
-        again (_failure_log_level).
+        off, whoever asked for the tries that failed: after its first failure's
+        ERROR, the line that says it works again (_failure_log_level).
         """
         self.trouble = None
+        failures = self._failures_in_a_row()
         if source_trouble.kind_of(self._source_id) is not None:
             self.ended_trouble = True
         source_trouble.clear(self._source_id)
         sync_pass = _running_sync_pass()
         if sync_pass is not None:
             sync_pass.unreached.discard(self._source_id)
-        failures = GitPolicyFetcher.fetch_failures.pop(self._source_id, None)
+        GitPolicyFetcher.fetch_failures.pop(self._source_id, None)
         GitPolicyFetcher.private_sources.discard(self._source_id)
         GitPolicyFetcher.failures_logged.pop(self._source_id, None)
         previous = GitPolicyFetcher.source_backoff.pop(self._source_id, None)
-        if previous is None and failures is None:
+        if previous is None and not failures:
             return
         logger.info(
             "Source {url} recovered after {n} failures",
             url=redact_url(self._source.url),
-            n=max(failures or 0, previous.consecutive_failures if previous is not None else 0),
+            n=max(failures, previous.consecutive_failures if previous is not None else 0),
         )
         if previous is not None:
             _emit_sources_in_backoff()
