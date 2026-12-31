@@ -38,6 +38,7 @@ come one at a time.
 import asyncio
 import json
 from bisect import bisect_left, insort
+from collections import Counter
 from dataclasses import dataclass, field
 from itertools import count
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -335,6 +336,8 @@ class PendingEntry:
     write: Write
     # the load of the data sources configuration it came in, if it came in one
     config_load: int | None = None
+    # whether a newer load of the configuration came before its turn was over, and ended it
+    is_left_out: bool = False
     # for a patch, until when later ones wait for it, on the event loop's clock
     deadline: float | None = None
     # whether its last attempt failed at the store, and not at its source
@@ -821,15 +824,55 @@ class PendingEntries:
             if late.kept_bytes or late in with_newer or late in waited_for
         ]
 
-    def start_config_load(self) -> int:
+    def start_config_load(
+        self, entries: Sequence[DataSourceEntry], *, last_lost_load: int = 0
+    ) -> int:
         """Forgets the entries of the data sources configurations loaded before not saved yet.
+
+        One of an older load keeps its turn if the newer configuration has the same: the client
+        loads all anew on each reconnect, and with a connection that is lost faster than a load
+        takes, none would be saved. Of several older loads that have it, only the one that is
+        nearest to saving it does, so that they do not all ask its source.
+
+        Args:
+            entries: the entries of the newer configuration.
+            last_lost_load: the last load that began before the policy store lost its data. None
+                of the entries up to it keeps its turn.
 
         Returns:
             The number of the load that replaces them.
         """
         self.config_load += 1
-        self.drop(*(item for item in [*self._late, *self._queued] if item.config_load is not None))
+        of_older_loads = [item for item in self._queued if item.config_load is not None]
+        goes_on = self._nearest_of_each(
+            item
+            for item in of_older_loads
+            if (item.config_load or 0) > last_lost_load and item.entry in entries
+        )
+        left_out = [item for item in of_older_loads if item not in goes_on]
+        for item in left_out:
+            item.is_left_out = True
+        self.drop(*left_out, *(item for item in self._late if item.config_load is not None))
         return self.config_load
+
+    def _nearest_of_each(self, items: Iterable[PendingEntry]) -> list[PendingEntry]:
+        """Of the items with the same entry, the one that is likely to be saved first.
+
+        That is one whose fetch has begun, be it in its own turn or in that of an older one. If
+        there is none, it is the one whose update has the fewest others before it, as they are
+        fetched one after the other. Of two that are as near, it is the one that came first.
+        """
+        before = Counter[str | None]()
+        places: list[tuple[int, PendingEntry]] = []
+        for item in items:
+            before[item.update.id] += 1
+            place = 0 if self.is_fetched_to_save(item) else before[item.update.id]
+            places.append((place, item))
+        nearest: list[PendingEntry] = []
+        for _, item in sorted(places, key=lambda place: place[0]):
+            if all(item.entry != other.entry for other in nearest):
+                nearest.append(item)
+        return nearest
 
     def clear(self) -> None:
         """Forgets every late entry.

@@ -1056,6 +1056,236 @@ async def test_a_path_whose_source_hangs_leaves_two_of_few_slots_or_workers(
     assert len(client.sources.under_way()) == most
 
 
+async def _reload_before_each_answer(
+    client: _HeldClient, documents: dict[str, JsonableValue], *, times: int
+) -> None:
+    """Loads all sources, and anew before each of the next answers, as when a connection flaps."""
+    await client.updater.get_base_policy_data()
+    for _ in range(times):
+        await loop_turns()
+        fetches = client.sources.under_way()
+        await client.updater.get_base_policy_data()
+        for fetch in fetches:
+            fetch.answer(documents[fetch.url])
+    await loop_turns()
+
+
+@pytest.mark.asyncio
+async def test_loads_that_are_replaced_faster_than_they_end_are_saved_all_the_same(
+    client: _HeldClient,
+) -> None:
+    """The connection is lost again and again, and each reconnect loads all sources anew."""
+    client.serve(_config_entry(USERS, "/users"), _config_entry(LOG, "/log"))
+
+    await _reload_before_each_answer(client, {USERS: _users(alice=1), LOG: {"last": 1}}, times=2)
+
+    assert client.store.document == {"users": _users(alice=1), "log": {"last": 1}}
+    assert client.updater.data_sources_loaded
+    # the newest load still brings the data of its own time
+    assert client.sources.under_way()
+
+
+@pytest.mark.asyncio
+async def test_each_entry_is_saved_while_each_load_is_replaced_before_its_first_answer(
+    client: _HeldClient,
+) -> None:
+    entries = [_config_entry(url, f"/{url.rpartition('/')[2]}") for url in (USERS, BOB, LOG)]
+    client.serve(*entries)
+
+    await client.updater.get_base_policy_data()
+    for reload in range(1, 9):
+        await loop_turns()
+        # one source answers for each time that the connection lasts
+        oldest = client.sources.under_way()[0]
+        await client.updater.get_base_policy_data()
+        oldest.answer({"load": reload})
+        if client.updater.data_sources_loaded:
+            break
+
+    assert client.updater.data_sources_loaded
+    assert set(client.store.document) == {"users", "bob", "log"}
+
+
+@pytest.mark.asyncio
+async def test_an_older_load_that_hangs_holds_back_no_newer_one(
+    client: _HeldClient, clock: LoopClock
+) -> None:
+    """The source of its first entry never answers it, but answers the next load."""
+    client.serve(_config_entry(USERS, "/users"), _config_entry(LOG, "/log"))
+    await client.updater.get_base_policy_data()
+    hangs = await client.sources.begun(USERS)
+    clock.advance(1)
+    await client.updater.get_base_policy_data()
+    (await client.sources.begun(USERS)).answer(_users(alice=1))
+    log = await client.sources.begun(LOG)
+
+    await client.updater.get_base_policy_data()
+    log.answer({"last": 1})
+    await _until(lambda: client.updater.data_sources_loaded)
+
+    assert client.store.document == {"users": _users(alice=1), "log": {"last": 1}}
+    assert not hangs.answered.done()
+
+
+@pytest.mark.asyncio
+async def test_what_was_saved_before_the_store_lost_its_data_does_not_count(
+    client: _HeldClient,
+) -> None:
+    """Nor does what an entry of that time needs not write, as newer data replaced it."""
+    client.serve(_config_entry(USERS, "/users"), _config_entry(LOG, "/log"))
+    await client.updater.get_base_policy_data()
+    before = await client.sources.begun(USERS)
+    await client.update(_put("/log", {"last": 2}))
+
+    client.updater.forget_loaded_data()
+    client.store.document = {}
+    await client.updater.get_base_policy_data()
+    before.answer(_users(alice=1))
+    users = await client.sources.begun(USERS)
+    await loop_turns()
+
+    assert client.store.document == {}
+    assert not client.updater.data_sources_loaded
+    users.answer(_users(alice=2))
+    (await client.sources.begun(LOG)).answer({"last": 2})
+    await _until(lambda: client.updater.data_sources_loaded)
+    assert client.store.document == {"users": _users(alice=2), "log": {"last": 2}}
+
+
+@pytest.mark.asyncio
+async def test_an_entry_that_a_configuration_in_between_lacked_is_waited_for_again(
+    client: _HeldClient,
+) -> None:
+    """Another entry may have been written over it meanwhile."""
+    client.serve(_config_entry(USERS, "/users"), _config_entry(LOG, "/log"))
+    await client.updater.get_base_policy_data()
+    (await client.sources.begun(USERS)).answer(_users(alice=1))
+    await client.sources.begun(LOG)
+    client.serve(_config_entry(BOB, "/users"), _config_entry(LOG, "/log"))
+    await client.updater.get_base_policy_data()
+    (await client.sources.begun(BOB)).answer(_users(bob=1))
+    await _until(lambda: client.store.document == {"users": _users(bob=1)})
+
+    client.serve(_config_entry(USERS, "/users"))
+    await client.updater.get_base_policy_data()
+
+    assert not client.updater.data_sources_loaded
+    (await client.sources.begun(USERS)).answer(_users(alice=2))
+    await _until(lambda: client.updater.data_sources_loaded)
+    assert client.store.document == {"users": _users(alice=2)}
+
+
+@pytest.mark.asyncio
+async def test_an_entry_that_the_newer_configuration_changed_is_waited_for(
+    client: _HeldClient,
+) -> None:
+    client.serve(_config_entry(USERS, "/users"), _config_entry(LOG, "/log"))
+    await client.updater.get_base_policy_data()
+    (await client.sources.begun(USERS)).answer(_users(alice=1))
+    log = await client.sources.begun(LOG)
+
+    client.serve(_config_entry(BOB, "/users"), _config_entry(LOG, "/log"))
+    await client.updater.get_base_policy_data()
+    log.answer({"last": 1})
+    changed = await client.sources.begun(BOB)
+    await _until(lambda: client.store.document.get("log") == {"last": 1})
+
+    assert not client.updater.data_sources_loaded
+    changed.answer(_users(bob=1))
+    await _until(lambda: client.updater.data_sources_loaded)
+    assert client.store.document["users"] == _users(bob=1)
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_load_goes_on_past_an_entry_that_the_newer_one_lacks(
+    client: _HeldClient,
+) -> None:
+    users, log = _config_entry(USERS, "/users"), _config_entry(LOG, "/log")
+    client.serve(users, _config_entry(BOB, "/bob"), log)
+    await client.updater.get_base_policy_data()
+    client.serve(users, log)
+
+    await _reload_before_each_answer(client, {USERS: _users(alice=1), LOG: {"last": 1}}, times=2)
+
+    assert client.store.document == {"users": _users(alice=1), "log": {"last": 1}}
+    assert BOB not in [fetch.url for fetch in client.sources.fetches]
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_load_leaves_a_refused_entry_to_the_newer_one(
+    client: _HeldClient,
+) -> None:
+    client.serve(_config_entry(USERS, "/users"), _config_entry(LOG, "/../policies/x"))
+    with capture_logs() as logs:
+        await client.updater.get_base_policy_data()
+        older = await client.sources.begun(USERS)
+        await client.updater.get_base_policy_data()
+        client.sources.documents[USERS] = _users(alice=1)
+        older.answer(_users(alice=1))
+        await _until(lambda: len(client.reports) == 2)
+
+    assert len([line for line in logs.text if "Refused data entry" in line]) == 1
+
+
+@pytest.mark.asyncio
+async def test_loads_that_wait_for_each_other_are_fetched_once(client: _HeldClient) -> None:
+    """So a connection that flaps leaves no fetches behind for each of its reconnects."""
+    client.serve(_config_entry(USERS, "/users"), _config_entry(LOG, "/log"))
+    for _ in range(5):
+        await client.updater.get_base_policy_data()
+        await loop_turns()
+    client.sources.documents = {USERS: _users(alice=2), LOG: {"last": 2}}
+
+    (await client.sources.begun(USERS)).answer(_users(alice=1))
+    await _until(lambda: len(client.reports) == 5)
+
+    assert client.store.document == {"users": _users(alice=2), "log": {"last": 2}}
+    assert client.sources.asked == {USERS: 1, LOG: 1}
+    assert client.has_no_retry_left()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("patience")
+async def test_a_replaced_load_brings_no_older_value_back(
+    client: _HeldClient, clock: LoopClock
+) -> None:
+    """Its answer is from before an update that was saved since."""
+    client.serve(_config_entry(USERS, "/users"))
+    await client.updater.get_base_policy_data()
+    older = await client.sources.begun(USERS)
+    clock.advance(PATIENCE)
+    await client.update(_put("/users/alice", {"version": 2}))
+    await client.updater.get_base_policy_data()
+
+    newer = await client.sources.begun(USERS)
+    await _answer_long_before_newer(older, _users(alice=1, bob=1), clock)
+    await _until(lambda: len(client.reports) == 2)
+    client.sources.documents[USERS] = _users(alice=3, bob=1)
+    newer.answer(_users(alice=1, bob=1))
+    await _until(lambda: len(client.reports) == 3)
+
+    assert _versions(client.store.history) == [2, 2, 3]
+    assert client.store.document == {"users": _users(alice=3, bob=1)}
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_load_that_fails_leaves_its_entry_to_the_newer_one(
+    client: _HeldClient,
+) -> None:
+    client.serve(_config_entry(USERS, "/users"))
+    await client.updater.get_base_policy_data()
+    older = await client.sources.begun(USERS)
+    await client.updater.get_base_policy_data()
+
+    older.fail()
+    newer = await client.sources.begun(USERS)
+
+    assert client.has_no_retry_left()
+    newer.answer(_users(alice=1))
+    await _until(lambda: client.updater.data_sources_loaded)
+    assert client.store.document == {"users": _users(alice=1)}
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("patience")
 async def test_later_updates_pass_a_slow_fetch_once_few_others_are_under_way(

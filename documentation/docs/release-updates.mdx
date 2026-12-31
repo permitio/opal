@@ -388,6 +388,13 @@ opal-client, tracing and statistics:
   data: of entries that are fetched at the same time, the newest is saved first. A `PATCH` of data
   that OPA doesn't have yet waits for the fetch that brings it. See
   [`OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES`](/getting-started/configuration#opal_data_updater_max_concurrent_updates).
+- **A connection that is lost again and again no longer keeps the data sources' data away.** Each
+  reconnect loads all data sources again, and dropped what the load before had not saved yet. With a
+  connection that was lost faster than a load takes, nothing was saved. Now the older load goes on
+  with the entries that the newer one has too, and the newer one fetches them once more after it. Of
+  several older loads, one at most goes on with an entry. With
+  [`OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES`](/getting-started/configuration#opal_ready_waits_for_all_data_sources)
+  on, `/ready` counts what an older load saved of the newest configuration's entries.
 - **Of the updates that wait with a document for one path, opal-client fetches only the newest.**
   It fetched every one, so after a burst of updates of a few objects, with loads of all of them in
   between, a new object waited for all those fetches. Now the newest is fetched and saved in the

@@ -229,9 +229,9 @@ opal_client.data.pending_entries:PendingEntries.prepare function (item, data)
 opal_client.data.pending_entries:PendingEntries.queue function (item)
 opal_client.data.pending_entries:PendingEntries.queued_before function (item)
 opal_client.data.pending_entries:PendingEntries.saved function (item)
-opal_client.data.pending_entries:PendingEntries.start_config_load function ()
+opal_client.data.pending_entries:PendingEntries.start_config_load function (entries, *, last_lost_load=...)
 opal_client.data.pending_entries:PendingEntry class ()
-opal_client.data.pending_entries:PendingEntry.__init__ function (*, entry, update, write, config_load=..., deadline=..., failed_at_store=..., refused=..., awaits_policy=..., was_late_before_policy=..., fetch_began=..., fetch_ended=..., fetching_since=..., fetch_changed=..., outdated_by=..., asks_anew=..., is_due=..., reported=..., passed=..., older_gone=..., is_being_saved=..., announced=..., retries=..., task=..., gone=..., turn_over=..., early_report=...)
+opal_client.data.pending_entries:PendingEntry.__init__ function (*, entry, update, write, config_load=..., is_left_out=..., deadline=..., failed_at_store=..., refused=..., awaits_policy=..., was_late_before_policy=..., fetch_began=..., fetch_ended=..., fetching_since=..., fetch_changed=..., outdated_by=..., asks_anew=..., is_due=..., reported=..., passed=..., older_gone=..., is_being_saved=..., announced=..., retries=..., task=..., gone=..., turn_over=..., early_report=...)
 opal_client.data.pending_entries:PendingEntry.announced attribute
 opal_client.data.pending_entries:PendingEntry.asks_anew attribute
 opal_client.data.pending_entries:PendingEntry.awaits_policy attribute
@@ -249,6 +249,7 @@ opal_client.data.pending_entries:PendingEntry.gone attribute
 opal_client.data.pending_entries:PendingEntry.is_being_saved attribute
 opal_client.data.pending_entries:PendingEntry.is_due attribute
 opal_client.data.pending_entries:PendingEntry.is_fetched attribute
+opal_client.data.pending_entries:PendingEntry.is_left_out attribute
 opal_client.data.pending_entries:PendingEntry.is_outdated function (data_hash)
 opal_client.data.pending_entries:PendingEntry.is_same_fetch_as function (other)
 opal_client.data.pending_entries:PendingEntry.kept_bytes attribute

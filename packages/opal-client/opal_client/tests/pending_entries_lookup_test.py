@@ -116,6 +116,7 @@ class _History:
         self._monkeypatch = monkeypatch
         self._is_split = self._rng.random() < 0.5
         self._entries = PendingEntries()
+        self._entries.start_config_load([])
         self._scan = _Scan()
         self.replaced = 0
         self.kept = 0
@@ -148,7 +149,7 @@ class _History:
         is_of_config = self._rng.random() < 0.1
         return PendingEntry(
             entry=entry,
-            update=DataUpdate(entries=[entry]),
+            update=DataUpdate(id=str(write.order), entries=[entry]),
             write=write,
             config_load=self._entries.config_load if is_of_config else None,
         )
@@ -207,8 +208,18 @@ class _History:
             items = [item for item in asked if item in self._scan.queued]
             self._entries.end_turns(*asked)
         elif how == "config":
-            items = [item for item in self._scan.unsaved() if item.config_load is not None]
-            self._entries.start_config_load()
+            of_config = [item for item in self._scan.unsaved() if item.config_load is not None]
+            waiting = [item for item in of_config if item in self._scan.queued]
+            newer = [item.entry for item in waiting[::2]]
+            # of those with the same entry the one that came first goes on
+            goes_on = [
+                item
+                for place, item in enumerate(waiting)
+                if item.entry in newer
+                and all(item.entry != earlier.entry for earlier in waiting[:place])
+            ]
+            items = [item for item in of_config if item not in goes_on]
+            self._entries.start_config_load(newer)
         else:
             items = list(self._scan.late)
             self._entries.clear()

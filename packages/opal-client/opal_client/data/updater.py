@@ -337,6 +337,10 @@ class DataUpdater:
         # before one is loaded), and whether they all were: see data_sources_loaded
         self._unsaved_config_entries: list[DataSourceEntry] | None = None
         self._config_entries_saved = False
+        # Those that were saved, by this load of it or an older one, and the last load that began
+        # before the store lost its data
+        self._saved_config_entries: list[DataSourceEntry] = []
+        self._last_lost_load = 0
         # The entries that were not saved. Each has a task that tries again, and takes
         # a slot for it: whoever waits longest goes first.
         self._pending = PendingEntries()
@@ -551,7 +555,9 @@ class DataUpdater:
         # Fetch the base config with all data entries
         sources_config = await self.get_policy_data_config(url=config_url)
         # This load fetches every source anew, and again until its data is saved
-        config_load = self._pending.start_config_load()
+        config_load = self._pending.start_config_load(
+            sources_config.entries, last_lost_load=self._last_lost_load
+        )
         self._forget_lost(*self._lost)
         if not self._config_entries_saved:
             self._wait_for_config_entries(sources_config.entries)
@@ -594,7 +600,8 @@ class DataUpdater:
 
         Once True, it stays True, until forget_loaded_data: the reloads that
         follow (on a reconnect, say) do not count again. A reload before then
-        waits for the entries of the configuration it loaded instead.
+        waits for the entries of the configuration it loaded instead, but for
+        those that an older load saved, or saves yet.
         """
         return self._config_entries_saved
 
@@ -605,10 +612,17 @@ class DataUpdater:
         """
         self._config_entries_saved = False
         self._unsaved_config_entries = None
+        self._saved_config_entries = []
+        self._last_lost_load = self._pending.config_load
         self._conditional_fetches.clear()
 
     def _wait_for_config_entries(self, entries: Sequence[DataSourceEntry]) -> None:
-        self._unsaved_config_entries = [entry for entry in entries if self._subscribed_to(entry)]
+        # one that a configuration in between lacked may have been written over
+        saved = [entry for entry in self._saved_config_entries if entry in entries]
+        self._saved_config_entries = saved
+        self._unsaved_config_entries = [
+            entry for entry in entries if self._subscribed_to(entry) and entry not in saved
+        ]
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
 
@@ -618,8 +632,9 @@ class DataUpdater:
         An entry of another update is none of the configuration's: those have a type of
         their own, so that they differ also when they say the same.
         """
-        if self._unsaved_config_entries is None:
+        if self._unsaved_config_entries is None or entry not in self._unsaved_config_entries:
             return
+        self._saved_config_entries.append(entry)
         self._unsaved_config_entries = [
             unsaved for unsaved in self._unsaved_config_entries if unsaved != entry
         ]
@@ -927,8 +942,9 @@ class DataUpdater:
         for its source, for a newer entry that holds one too, and for that lock, and never for a
         fetch lock: so no two entries wait for each other.
 
-        An update of the data sources configuration ends early once a newer configuration was
-        loaded, which brings the data of its own time.
+        Once a newer data sources configuration was loaded, an update of an older one goes on with
+        entries that the newer one has too (see PendingEntries.start_config_load). The newer ones
+        come after them, and are fetched themselves.
 
         Args:
             update (DataUpdate): The data update instructions (entries, reason, etc.).
@@ -946,15 +962,16 @@ class DataUpdater:
             for entry, turn in turns:
                 if isinstance(turn, PendingEntry):
                     await self._wait_for_older_patches(turn)
+                if self._is_left_out(turn, config_load):
+                    continue
 
                 async with self._policy_store.transaction_context(
                     update.id,
                     transaction_type=TransactionType.data,
                 ) as store_transaction:
                     report = await self._take_turn(entry, turn, config_load, store_transaction)
-                if report is None:
-                    break
-                reports.append(report)
+                if report is not None:
+                    reports.append(report)
         finally:
             self._pending.end_turns(*(turn for _, turn in turns if isinstance(turn, PendingEntry)))
         # newer data kept for this update's entries while they waited may now be for late ones alone
@@ -1025,7 +1042,7 @@ class DataUpdater:
         paths.
 
         Returns:
-            The entry's report. None once a newer data sources configuration replaced its update.
+            The entry's report. None if a newer load of the data sources configuration ended it.
         """
         while True:
             async with AsyncExitStack() as fetch_lock:
@@ -1034,7 +1051,7 @@ class DataUpdater:
                     newest = None
                     if isinstance(turn, PendingEntry):
                         newest = await self._give_turn_to_newest(turn)
-                    if self._is_replaced(config_load):
+                    if self._is_left_out(turn, config_load):
                         return None
                     if isinstance(turn, str):
                         return self._refuse(entry, turn, store_transaction)
@@ -1128,6 +1145,15 @@ class DataUpdater:
             if older is None or not self._pending.is_queued(older):
                 return
             await older.turn_over.wait()
+
+    def _is_left_out(self, turn: PendingEntry | str, config_load: int | None) -> bool:
+        """Whether an entry needs no turn, as a newer data sources configuration was loaded.
+
+        One that is refused needs none then, as the newer load refuses its own.
+        """
+        if isinstance(turn, PendingEntry):
+            return turn.is_left_out
+        return self._is_replaced(config_load)
 
     def _is_replaced(self, config_load: int | None) -> bool:
         """Whether a newer data sources configuration was loaded after ``config_load``."""
@@ -1256,7 +1282,7 @@ class DataUpdater:
                     logger.exception(
                         "Failed to fetch data for entry url {url}", url=redact_url(entry.url)
                     )
-                if item.gone.is_set() and not self._is_replaced(item.config_load):
+                if item.gone.is_set() and not item.is_left_out:
                     # newer data that was saved meanwhile replaces it
                     return DataEntryReport(entry=entry, fetched=False, saved=True)
                 self._conditional_fetches.forget(entry)
@@ -1310,7 +1336,7 @@ class DataUpdater:
             since the fetch began, or the store no longer has what was not modified.
         """
         entry = item.entry
-        if self._is_replaced(item.config_load):
+        if item.is_left_out:
             return DataEntryReport(entry=entry, fetched=True, saved=False)
         if item.gone.is_set():
             return DataEntryReport(entry=entry, fetched=True, saved=True)
@@ -1643,7 +1669,7 @@ class DataUpdater:
                 "Data entry for {entry} was not saved, and newer data replaces it",
                 entry=self._name(older.entry),
             )
-            self._config_entry_saved(older.entry)
+            self._count_saved(older)
             # one that failed in an early turn has not reported that yet, and counts as saved now
             older.early_report = None
         if len(replaced) > 1:
@@ -1652,8 +1678,19 @@ class DataUpdater:
                 count=len(replaced),
                 entry=self._name(item.entry),
             )
-        self._config_entry_saved(item.entry)
+        self._count_saved(item)
         self._make_room()
+
+    def _count_saved(self, item: PendingEntry) -> None:
+        """Notes for /ready that an entry was saved, or newer data than its own.
+
+        An entry of a load that a newer one replaced counts too. With a connection that is lost
+        faster than a load takes, no other would. One of a load that began before the store lost
+        its data does not: it may have been saved before that.
+        """
+        is_lost = item.config_load is not None and item.config_load <= self._last_lost_load
+        if not is_lost and not item.is_left_out:
+            self._config_entry_saved(item.entry)
 
     def _after_failed_fetch(self, item: PendingEntry, error: Exception) -> None:
         """Has an entry fetched again, unless the fetch would be refused again.

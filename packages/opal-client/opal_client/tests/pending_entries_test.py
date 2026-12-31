@@ -446,18 +446,64 @@ def test_of_two_late_entries_that_make_one_fetch_the_newer_one_stays() -> None:
 
 def test_a_new_configuration_drops_the_entries_of_the_one_before_that_were_never_saved() -> None:
     entries = PendingEntries()
-    load = entries.start_config_load()
+    load = entries.start_config_load([])
     of_the_configuration, waiting = _came(entries, "/users"), _came(entries, "/roles")
     of_the_configuration.config_load = waiting.config_load = load
     entries.keep(of_the_configuration)
     entries.queue(waiting)
     update = _failed(entries, "/groups")
 
-    assert entries.start_config_load() == load + 1
+    assert entries.start_config_load([]) == load + 1
     assert of_the_configuration not in entries
     assert waiting not in entries
     assert waiting.turn_over.is_set()
     assert update in entries
+
+
+def test_what_a_new_configuration_has_too_keeps_its_turn_but_is_not_tried_again() -> None:
+    """The entry of the new one is fetched at once, and a late one of the old may wait long."""
+    entries = PendingEntries()
+    load = entries.start_config_load([])
+    late, waiting = _came(entries, "/users"), _came(entries, "/roles")
+    late.config_load = waiting.config_load = load
+    entries.keep(late)
+    entries.queue(waiting)
+
+    entries.start_config_load([late.entry.model_copy(), waiting.entry.model_copy()])
+
+    assert late not in entries
+    assert entries.is_queued(waiting)
+    assert not waiting.is_left_out
+
+
+@pytest.mark.asyncio
+async def test_of_several_older_loads_the_one_nearest_to_saving_an_entry_keeps_it() -> None:
+    entries = PendingEntries()
+
+    def load(name: str, *paths: str) -> list[PendingEntry]:
+        number = entries.start_config_load(configuration)
+        items = [_came(entries, path) for path in paths]
+        for item in items:
+            item.config_load = number
+            item.update = DataUpdate(id=name, entries=[])
+            entries.queue(item)
+        return items
+
+    configuration = [_came(entries, path).entry for path in ("/users", "/roles", "/log")]
+    first = load("first", "/users", "/roles", "/log")
+    entries.end_turns(first[0])
+    second = load("second", "/users", "/roles", "/log")
+    # in the turn of the first one's entry
+    entries.begin_fetch(second[2])
+
+    entries.start_config_load(configuration)
+
+    assert [item for item in first + second if entries.is_queued(item)] == [
+        first[1],
+        second[0],
+        second[2],
+    ]
+    assert [item.is_left_out for item in second] == [False, True, False]
 
 
 def test_newer_data_is_put_into_an_entry_that_waits_for_its_turn() -> None:

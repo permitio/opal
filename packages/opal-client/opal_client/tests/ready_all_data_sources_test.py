@@ -10,7 +10,8 @@ WARNING names it. A periodic entry whose first run failed counts once a
 later run saves it. Entries that share a url each count. An entry for a
 topic the client does not subscribe to is not waited for. A reload before
 the client is ready waits for the entries of the configuration it loaded,
-not for those of the load before. Once ready, the client stays ready
+not for those of the load before; what that one saved of them, or saves yet,
+counts. Once ready, the client stays ready
 through the reloads of a reconnect. An empty configuration is ready with
 the policy, with OPA and with Cedar, and Cedar waits for every entry as
 OPA does. A loaded backup answers 200, and without a data updater /ready
@@ -499,14 +500,10 @@ async def test_a_reconnect_reload_after_ready_keeps_the_client_ready(
 
 
 @pytest.mark.asyncio
-async def test_a_reconnect_reload_before_ready_waits_for_the_entries_it_loaded(
+async def test_a_reconnect_reload_before_ready_counts_what_the_load_before_saves_yet(
     make_client: Callable[..., Client], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A reload before the client is ready waits for the entries it loaded.
-
-    The first load's entry that is fetched after the reload loaded its configuration is not
-    saved and does not count: the reload's own entry for that url does.
-    """
+    """With a connection that is lost faster than a load takes, no other load would count."""
     _waits_for_all(monkeypatch, value=True)
     monkeypatch.setattr(opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", 0, raising=False)
     sources = DataSources()
@@ -520,8 +517,8 @@ async def test_a_reconnect_reload_before_ready_waits_for_the_entries_it_loaded(
     client.serve([_entry(B)])
     await client.updater.on_connect(MagicMock(), MagicMock())
     first_load_b.set()
-    assert _reports(await client.update_done()) == {A: (True, True), B: (True, False)}
-    assert await client.ready() == 503
+    assert _reports(await client.update_done()) == {A: (True, True), B: (True, True)}
+    assert await client.ready() == 200
 
     reload_b.set()
     assert _reports(await client.update_done()) == {B: (True, True)}
