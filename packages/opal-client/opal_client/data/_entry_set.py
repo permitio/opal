@@ -1,9 +1,14 @@
 """Sets of data source entries, for a data sources configuration with thousands of them."""
 
+from collections import Counter
 from collections.abc import Iterable, Iterator, MutableSet
+from contextlib import suppress
 from typing import override
 
+from opal_client.data.dst_path import normalize_data_path
+from opal_client.policy_store.data_files import DataPath, parse_data_path
 from opal_common.schemas.data import DataSourceEntry
+from opal_common.synchronization._path_index import path_prefixes
 
 
 class EntrySet(MutableSet[DataSourceEntry]):
@@ -54,6 +59,24 @@ class EntrySet(MutableSet[DataSourceEntry]):
             alike.remove(value)
             if not alike:
                 del self._alike[_key(value)]
+
+
+def with_data_of_their_own(entries: EntrySet) -> EntrySet:
+    """Those of the entries whose data no other one writes: at their path, above it or under it.
+
+    One whose path is refused is not among them, and writes nothing.
+    """
+    paths: list[tuple[DataSourceEntry, DataPath]] = []
+    for entry in entries:
+        with suppress(ValueError):
+            paths.append((entry, parse_data_path(normalize_data_path(entry.dst_path))))
+    at = Counter(path for _, path in paths)
+    above = {prefix for path in at for prefix in path_prefixes(path) if prefix != path}
+    return EntrySet(
+        entry
+        for entry, path in paths
+        if path not in above and sum(at[prefix] for prefix in path_prefixes(path)) == 1
+    )
 
 
 def _key(entry: DataSourceEntry) -> tuple[str, str, str]:

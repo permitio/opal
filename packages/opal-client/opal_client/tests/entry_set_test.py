@@ -3,7 +3,7 @@
 import random
 
 import pytest
-from opal_client.data._entry_set import EntrySet
+from opal_client.data._entry_set import EntrySet, with_data_of_their_own
 from opal_common.schemas.data import DataSourceEntry, DataSourceEntryWithPollingInterval
 
 
@@ -43,3 +43,34 @@ def test_it_has_nothing_else() -> None:
 
     assert "https://data.example/a" not in EntrySet([entry])
     assert list(EntrySet([entry, entry.model_copy()])) == [entry]
+
+
+@pytest.mark.parametrize(
+    ("paths", "own"),
+    [
+        (["/users", "/log", "/logs"], ["/users", "/log", "/logs"]),
+        (["/users", "/users/bob", "/log"], ["/log"]),
+        (["/users/bob", "/users", "/log"], ["/log"]),
+        (["/a/b/c", "/a", "/a/d"], []),
+        (["/", "/users"], []),
+        (["", "/users"], []),
+        (["/"], ["/"]),
+        (["/users", "users/", "/log"], ["/log"]),
+        (["/users", "/%75sers/bob", "/log"], ["/log"]),
+        (["/users", "/../policies/x"], ["/users"]),
+        ([], []),
+    ],
+)
+def test_which_entries_have_data_of_their_own(paths: list[str], own: list[str]) -> None:
+    entries = EntrySet(
+        DataSourceEntry(url=f"https://data.example/{number}", dst_path=path)
+        for number, path in enumerate(paths)
+    )
+
+    assert [entry.dst_path for entry in with_data_of_their_own(entries)] == own
+
+
+def test_an_entry_that_is_there_twice_has_data_of_its_own() -> None:
+    entry = DataSourceEntry(url="https://data.example/a", dst_path="/a")
+
+    assert list(with_data_of_their_own(EntrySet([entry, entry.model_copy()]))) == [entry]

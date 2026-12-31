@@ -1214,6 +1214,145 @@ async def test_a_part_saved_after_the_store_lost_the_rest_does_not_count(
 
 
 @pytest.mark.asyncio
+async def test_an_older_load_does_not_count_for_what_the_newer_one_writes_over(
+    client: _HeldClient, clock: LoopClock
+) -> None:
+    """The data of one source is a part of another's, which does not bring it."""
+    client.serve(
+        _config_entry(LOG, "/log"),
+        _config_entry(USERS, "/users"),
+        _config_entry(BOB, "/users/bob"),
+    )
+    await client.updater.get_base_policy_data()
+    (await client.sources.begun(LOG)).answer({"last": 1})
+    (await client.sources.begun(USERS)).answer(_users(alice=1))
+    hangs = await client.sources.begun(BOB)
+    clock.advance(1)
+
+    await client.updater.get_base_policy_data()
+    (await client.sources.begun(LOG)).answer({"last": 1})
+    (await client.sources.begun(USERS)).answer(_users(alice=2))
+    await _until(lambda: client.store.document.get("users") == _users(alice=2))
+    await loop_turns()
+
+    assert not client.updater.data_sources_loaded
+    assert not hangs.answered.done()
+    (await client.sources.begun(BOB)).answer({"version": 2})
+    await _until(lambda: client.updater.data_sources_loaded)
+    assert client.store.document["users"] == _users(alice=2, bob=2)
+
+
+@pytest.mark.asyncio
+async def test_what_an_older_load_saved_is_waited_for_again_when_it_is_written_over(
+    client: _HeldClient,
+) -> None:
+    client.serve(
+        _config_entry(USERS, "/users"),
+        _config_entry(BOB, "/users/bob"),
+        _config_entry(LOG, "/log"),
+    )
+    await client.updater.get_base_policy_data()
+    (await client.sources.begun(USERS)).answer(_users(alice=1))
+    (await client.sources.begun(BOB)).answer({"version": 1})
+    log = await client.sources.begun(LOG)
+    await _until(lambda: client.store.document == {"users": _users(alice=1, bob=1)})
+
+    await client.updater.get_base_policy_data()
+    (await client.sources.begun(USERS)).answer(_users(alice=2))
+    log.answer({"last": 1})
+    await _until(lambda: client.store.document == {"users": _users(alice=2), "log": {"last": 1}})
+    await loop_turns()
+
+    assert not client.updater.data_sources_loaded
+    (await client.sources.begun(BOB)).answer({"version": 2})
+    (await client.sources.begun(LOG)).answer({"last": 1})
+    await _until(lambda: client.updater.data_sources_loaded)
+    assert client.store.document["users"] == _users(alice=2, bob=2)
+
+
+@pytest.mark.asyncio
+async def test_what_an_older_load_saved_does_not_count_where_a_new_entry_writes_over_it(
+    client: _HeldClient,
+) -> None:
+    users, bob, log = (
+        _config_entry(USERS, "/users"),
+        _config_entry(BOB, "/users/bob"),
+        _config_entry(LOG, "/log"),
+    )
+    client.serve(bob, log)
+    await client.updater.get_base_policy_data()
+    (await client.sources.begun(BOB)).answer({"version": 1})
+    older_log = await client.sources.begun(LOG)
+    await _until(lambda: client.store.document == {"users": _users(bob=1)})
+
+    client.serve(users, bob, log)
+    await client.updater.get_base_policy_data()
+    (await client.sources.begun(USERS)).answer(_users(alice=2))
+    older_log.answer({"last": 1})
+    await _until(lambda: client.store.document == {"users": _users(alice=2), "log": {"last": 1}})
+    await loop_turns()
+
+    assert not client.updater.data_sources_loaded
+    (await client.sources.begun(BOB)).answer({"version": 2})
+    await _until(lambda: client.updater.data_sources_loaded)
+    assert client.store.document["users"] == _users(alice=2, bob=2)
+
+
+@pytest.mark.asyncio
+async def test_what_a_write_of_the_configuration_before_may_undo_does_not_count(
+    client: _HeldClient,
+) -> None:
+    """The newer configuration lacks the entry that is being written over the other."""
+    bob, log = _config_entry(BOB, "/users/bob"), _config_entry(LOG, "/log")
+    client.serve(bob, _config_entry(USERS, "/users"), log)
+    await client.updater.get_base_policy_data()
+    (await client.sources.begun(BOB)).answer({"version": 1})
+    client.store.held_path = "/users"
+    (await client.sources.begun(USERS)).answer(_users(alice=1))
+    await client.store.holding.wait()
+
+    client.serve(bob, log)
+    await client.updater.get_base_policy_data()
+    client.store.release.set()
+    (await client.sources.begun(LOG)).answer({"last": 1})
+    await _until(lambda: client.store.document == {"users": _users(alice=1), "log": {"last": 1}})
+    await loop_turns()
+
+    assert not client.updater.data_sources_loaded
+    (await client.sources.begun(BOB)).answer({"version": 2})
+    await _until(lambda: client.updater.data_sources_loaded)
+    assert client.store.document["users"] == _users(alice=1, bob=2)
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_the_newer_configuration_lacks_does_not_count_for_what_it_replaces(
+    client: _HeldClient, clock: LoopClock
+) -> None:
+    """It was under way as the newer configuration came, and undoes what that one waits for."""
+    bob = _config_entry(BOB, "/users/bob")
+    client.serve(_config_entry(USERS, "/users"), bob)
+    await client.updater.get_base_policy_data()
+    (await client.sources.begun(USERS)).answer(_users(alice=1))
+    await client.sources.begun(BOB)
+    clock.advance(1)
+    await client.updater.get_base_policy_data()
+    client.store.held_path = "/users"
+    (await client.sources.begun(USERS)).answer(_users(alice=2))
+    await client.store.holding.wait()
+
+    client.serve(bob)
+    await client.updater.get_base_policy_data()
+    client.store.release.set()
+    await _until(lambda: client.store.document == {"users": _users(alice=2)})
+    await loop_turns()
+
+    assert not client.updater.data_sources_loaded
+    (await client.sources.begun(BOB)).answer({"version": 3})
+    await _until(lambda: client.updater.data_sources_loaded)
+    assert client.store.document["users"] == _users(alice=2, bob=3)
+
+
+@pytest.mark.asyncio
 async def test_a_reload_begins_with_the_short_waits_while_an_older_load_goes_on(
     client: _HeldClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

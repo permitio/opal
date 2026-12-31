@@ -394,7 +394,8 @@ opal-client, tracing and statistics:
   with the entries that the newer one has too, and the newer one fetches them once more after it. Of
   several older loads, one at most goes on with an entry. With
   [`OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES`](/getting-started/configuration#opal_ready_waits_for_all_data_sources)
-  on, `/ready` counts what an older load saved of the newest configuration's entries.
+  on, `/ready` counts what an older load saved of the newest configuration's entries, but not where
+  one entry's `dst_path` is under another's.
   A load that began before the policy engine restarted fills the engine again too, but does not
   count for `/ready`.
 - **A server that stops answering no longer holds back the load after a reconnect.** When the server

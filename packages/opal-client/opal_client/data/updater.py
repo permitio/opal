@@ -27,7 +27,7 @@ from fastapi_websocket_pubsub import PubSubClient
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.callbacks.reporter import CallbacksReporter
 from opal_client.config import opal_client_config
-from opal_client.data._entry_set import EntrySet
+from opal_client.data._entry_set import EntrySet, with_data_of_their_own
 from opal_client.data.conditional_fetches import ConditionalFetches, KeptFetch
 from opal_client.data.dst_path import normalize_data_path
 from opal_client.data.fetch_providers import DEFAULT_FETCH_PROVIDER, refused_fetch_provider
@@ -342,9 +342,10 @@ class DataUpdater:
         # before one is loaded), and whether they all were: see data_sources_loaded
         self._unsaved_config_entries: EntrySet | None = None
         self._config_entries_saved = False
-        # Those that were saved, by this load of it or an older one, and the last load that began
-        # before the store lost its data
+        # Those that were saved, by this load of it or an older one, those that count when an
+        # older one saves them, and the last load that began before the store lost its data
         self._saved_config_entries = EntrySet()
+        self._separate_config_entries = EntrySet()
         self._last_lost_load = 0
         # The entries that were not saved. Each has a task that tries again, and takes
         # a slot for it: whoever waits longest goes first.
@@ -642,7 +643,9 @@ class DataUpdater:
         Once True, it stays True, until forget_loaded_data: the reloads that
         follow (on a reconnect, say) do not count again. A reload before then
         waits for the entries of the configuration it loaded instead, but for
-        those that an older load saved, or saves yet.
+        those that an older load saved, or saves yet. An older load does not
+        count for an entry whose path is under or above another one's: the
+        newer load may write over what it saved.
         """
         return self._config_entries_saved
 
@@ -658,13 +661,17 @@ class DataUpdater:
         self._conditional_fetches.clear()
 
     def _wait_for_config_entries(self, entries: Sequence[DataSourceEntry]) -> None:
-        # one that a configuration in between lacked may have been written over
-        configured = EntrySet(entries)
-        saved = EntrySet(entry for entry in self._saved_config_entries if entry in configured)
-        self._saved_config_entries = saved
-        self._unsaved_config_entries = EntrySet(
-            entry for entry in configured if self._subscribed_to(entry) and entry not in saved
+        configured = EntrySet(entry for entry in entries if self._subscribed_to(entry))
+        separate = with_data_of_their_own(configured)
+        # What another entry of this configuration or the one before writes too may be written
+        # over yet. So may one that a configuration in between lacked.
+        saved = EntrySet(
+            entry
+            for entry in self._saved_config_entries
+            if entry in separate and entry in self._separate_config_entries
         )
+        self._saved_config_entries, self._separate_config_entries = saved, separate
+        self._unsaved_config_entries = EntrySet(entry for entry in configured if entry not in saved)
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
 
@@ -1709,7 +1716,9 @@ class DataUpdater:
                 "Data entry for {entry} was not saved, and newer data replaces it",
                 entry=self._name(older.entry),
             )
-            self._count_saved(older)
+            # what the newest configuration lacks may still end its write, but stands for nothing
+            if not item.is_left_out:
+                self._count_saved(older)
             # one that failed in an early turn has not reported that yet, and counts as saved now
             older.early_report = None
         if len(replaced) > 1:
@@ -1725,12 +1734,21 @@ class DataUpdater:
         """Notes for /ready that an entry was saved, or newer data than its own.
 
         An entry of a load that a newer one replaced counts too. With a connection that is lost
-        faster than a load takes, no other would. One of a load that began before the store lost
-        its data does not: newer data that the store lost with it may have been left out of it.
+        faster than a load takes, no other would. It does not count when
+
+        - the load began before the store lost its data: newer data that the store lost with it
+          may have been left out of it.
+        - another entry of the configuration writes the same data, or a part of it: the newer load
+          may write that one over it, and bring its data only later, or not at all.
         """
-        is_lost = item.config_load is not None and item.config_load <= self._last_lost_load
-        if not is_lost:
-            self._config_entry_saved(item.entry)
+        load = item.config_load
+        if load is not None:
+            is_older = load < self._pending.config_load
+            if load <= self._last_lost_load or (
+                is_older and item.entry not in self._separate_config_entries
+            ):
+                return
+        self._config_entry_saved(item.entry)
 
     def _after_failed_fetch(self, item: PendingEntry, error: Exception) -> None:
         """Has an entry fetched again, unless the fetch would be refused again.
