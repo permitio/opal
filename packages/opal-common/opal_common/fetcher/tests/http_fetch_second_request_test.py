@@ -155,6 +155,13 @@ def _limits(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_TIMEOUT", REQUEST_LIMIT)
 
 
+def _own_lines(caplog: pytest.LogCaptureFixture) -> str:
+    """OPAL's records: another test can have switched on those of the HTTP libraries."""
+    records = [record for record in caplog.records if record.name.startswith("opal")]
+    assert records
+    return "\n".join(record.getMessage() for record in records)
+
+
 @pytest_asyncio.fixture
 async def source() -> AsyncIterator[Source]:
     async with Source().serving() as served:
@@ -268,8 +275,8 @@ async def test_a_silent_request_gets_a_second_one_beside_it(
     assert told is not None
     assert told[1] == f"http://127.0.0.1:{source.port}"
     assert float(told[2]) >= AFTER
-    assert "in-the-host" not in caplog.text
-    assert "in-the-query" not in caplog.text
+    assert "in-the-host" not in _own_lines(caplog)
+    assert "in-the-query" not in _own_lines(caplog)
 
 
 @pytest.mark.asyncio
@@ -503,7 +510,7 @@ async def test_after_an_error_to_the_second_request_the_next_one_brings_the_data
         [line] = [line for line in caplog.records if "brought no data" in line.getMessage()]
         status = None if error == LOST else 503
         assert line.getMessage().endswith(f", status {status}")
-        assert "in-a-header" not in caplog.text
+        assert "in-a-header" not in _own_lines(caplog)
         clock.advance(AFTER / 2)
         assert await source.asked_no_more()
         clock.advance(AFTER / 2)
