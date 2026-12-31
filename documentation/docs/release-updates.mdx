@@ -48,6 +48,14 @@ too, before you upgrade.
   is now `0`; it was `5`. After a server restart, each client loads its whole policy and data as
   soon as it is connected again, as opal-client 0.9 does. Set it to `5` on the clients if that is
   too much at once for the server or a data source.
+- **Policies with the whole `import future.keywords`, coming from opal-client 0.9.** From OPA 1.20.0
+  on, a `not` in such a file is also true when something inside it is missing. The images from
+  0.10.0 on have such an OPA; those of 0.9 have OPA 1.9.0. So
+  `allow { not data.blocked[input.user.id] }` refused a request without a user id, and now allows
+  it. Import only the keywords the file uses, such as `import future.keywords.in`, or take the value
+  out first: `allow { id := input.user.id; not data.blocked[id] }`. Both decide the same on the old
+  and the new OPA. `opa check` does not find such a file: see
+  [what to look for, and how](/tutorials/opa-version-migration#opa-bundled-in-the-client-image).
 - **A Redis user limited by an ACL.** In scopes mode the server uses new keys: the hashes
   `permit.io/ScopeFilterChanges`, `permit.io/ScopeMoves` and `permit.io/ScopeTokenCutoffs`. The
   user needs them, and the commands `HGET`, `HSCAN`, `HSET`, `HDEL` and `EVAL`. Change the ACL
