@@ -29,7 +29,7 @@ from fastapi import (
     status,
 )
 from fastapi.responses import JSONResponse
-from git import InvalidGitRepositoryError, NoSuchPathError
+from git import GitError, InvalidGitRepositoryError, NoSuchPathError
 from opal_common.async_utils import run_sync
 from opal_common.authentication.authz import (
     require_peer_type,
@@ -1327,17 +1327,15 @@ def _make_bundle(
     renamed into place once complete. Until then the path is not there, or
     a damaged clone is, which serves what can be read from it: for the
     rest the new one is waited for too.
+
+    A build that runs while the new clone takes the damaged one's place finds
+    its directory gone, which each reader says in its own way: GitPython with
+    a plain ValueError ("SHA is empty") or a failed git command. It is made
+    again from the new clone.
     """
     was_read = _clone_at(fetcher.clone_path)
     try:
         return fetcher.make_bundle(base_hash, head=head)
-    except (pygit2.GitError, InvalidGitRepositoryError) as exc:
-        if _cli_clone_running(fetcher.clone_path):
-            msg = f"The clone at {fetcher.clone_path} is damaged, and a new one is under way"
-            raise CloneNotPopulatedError(msg) from exc
-        # As below: the new clone can have taken its place since it was read.
-        if _clone_at(fetcher.clone_path) == was_read:
-            raise
     except NoSuchPathError as exc:
         # GitPython's NoSuchPathError holds the path it did not find.
         path = pathlib.Path(str(exc))
@@ -1348,6 +1346,16 @@ def _make_bundle(
         # above. It is atomic and made under the clone's lock, so by now the
         # clone is either in place or not coming.
         if not path.exists():
+            raise
+    except CloneNotPopulatedError, BranchHeadNotFoundError, PolicyFileNotUtf8Error:
+        # ValueErrors that say what is missing or wrong: the route answers each on its own.
+        raise
+    except (pygit2.GitError, GitError, ValueError, OSError) as exc:
+        if _cli_clone_running(fetcher.clone_path):
+            msg = f"The clone at {fetcher.clone_path} is damaged, and a new one is under way"
+            raise CloneNotPopulatedError(msg) from exc
+        # As above: the new clone can have taken its place since it was read.
+        if _clone_at(fetcher.clone_path) == was_read:
             raise
     return fetcher.make_bundle(base_hash, head=head)
 
@@ -3617,14 +3625,14 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 exc, refusals, ("file", scope_id), f"The policy of scope {scope_id}"
             ) from exc
         except (
-            InvalidGitRepositoryError,
             # A concurrent delete/recovery can rmtree the clone dir before
-            # Repo() opens it (NoSuchPathError), or mid-tree-walk (raw
+            # Repo() opens it (NoSuchPathError, a GitError), under a git
+            # command (GitCommandError, another) or mid-tree-walk (raw
             # OSError). The record exists, so this is transient: recovery or
             # the next sync re-creates the clone. Serving the default
             # scope's bundle here would hand a live tenant another tenant's
             # policy — tell the client to retry instead.
-            NoSuchPathError,
+            GitError,
             pygit2.GitError,
             ValueError,
             OSError,
@@ -3757,8 +3765,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 f"The default scope's policy, asked for as scope {scope_id},",
             ) from exc
         except (
-            InvalidGitRepositoryError,
-            NoSuchPathError,
+            GitError,
             pygit2.GitError,
             # The default scope's record was not read.
             RedisError,

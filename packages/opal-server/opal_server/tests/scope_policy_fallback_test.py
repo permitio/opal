@@ -17,7 +17,7 @@ import pygit2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from git import NoSuchPathError
+from git import GitCommandError, NoSuchPathError
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import (
@@ -93,8 +93,9 @@ def _default_bundle() -> PolicyBundle:
         NoSuchPathError("/base/clone-gone"),
         OSError(2, "No such file or directory"),
         pygit2.GitError("odb: object not found"),
+        GitCommandError(["git", "diff-tree"], 128),
     ],
-    ids=["clone-dir-gone", "oserror-mid-tree-walk", "object-store-giterror"],
+    ids=["clone-dir-gone", "oserror-mid-tree-walk", "object-store-giterror", "git-command-fails"],
 )
 def test_a_live_scope_whose_clone_fails_returns_retryable_503(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: Exception

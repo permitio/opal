@@ -17,12 +17,15 @@ from typing import Any
 
 import pygit2
 import pytest
+from git import GitCommandError, GitCommandNotFound
+from opal_common.git_utils.bundle_maker import PolicyFileNotUtf8Error
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliLocalError, cli_clone, take_clone_lock
 from opal_server.git_fetcher import (
+    BranchHeadNotFoundError,
     BranchHeadObjectMissingError,
     CloneNotPopulatedError,
     GitPolicyFetcher,
@@ -376,13 +379,27 @@ async def test_between_the_two_renames_a_request_is_held_and_a_failure_undoes_th
     pygit2.Repository(str(server.clone)).free()
 
 
+@pytest.mark.parametrize(
+    "gone",
+    [
+        pygit2.GitError("object not found"),
+        ValueError("SHA is empty, possible dubious ownership in the repository"),
+        GitCommandError(["git", "diff-tree"], 128),
+        GitCommandNotFound("git", FileNotFoundError(errno.ENOENT, "No such file or directory")),
+        FileNotFoundError(errno.ENOENT, "No such file or directory"),
+    ],
+    ids=["libgit2", "cat-file says nothing", "git fails", "no directory for git", "a read"],
+)
 @pytest.mark.asyncio
 async def test_a_request_that_read_the_damaged_clone_reads_the_new_one_with_the_same_inode(
-    server: _Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    server: _Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: Exception
 ) -> None:
     """A filesystem can give a clone the number of the one that was removed for it.
 
-    Mutation: told apart by the inode alone, the request fails on the clone that is gone.
+    ``gone`` is what a build gets whose clone is swapped under it, by what it was reading with.
+
+    Mutations: told apart by the inode alone, the request fails on the clone that is gone; with
+    GitPython's errors left out, it fails on three of them.
     """
     heads = await server.starts()
     git_dir = server.clone / ".git"
@@ -395,8 +412,7 @@ async def test_a_request_that_read_the_damaged_clone_reads_the_new_one_with_the_
         if len(reads) == 1:
             git_dir.rename(tmp_path / "old")
             (tmp_path / "new").rename(git_dir)
-            msg = "object not found"
-            raise pygit2.GitError(msg)
+            raise gone
         return make_bundle(fetcher, *args, **kwargs)
 
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", _replaced_meanwhile)
@@ -407,6 +423,37 @@ async def test_a_request_that_read_the_damaged_clone_reads_the_new_one_with_the_
     assert bundle.hash == heads["master"]
     assert server.clone.stat().st_ino == inode
     assert len(reads) == 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        BranchHeadNotFoundError("master"),
+        PolicyFileNotUtf8Error("0" * 40, "a.rego", "its contents are not UTF-8"),
+        ValueError("not about the clone"),
+        GitCommandError(["git", "diff-tree"], 128),
+    ],
+    ids=["no such branch", "not UTF-8", "a ValueError", "git fails"],
+)
+@pytest.mark.asyncio
+async def test_an_error_on_a_clone_that_stayed_is_raised_and_builds_no_second_time(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Only a clone that was replaced is worth a second build."""
+    await server.starts()
+    builds: list[object] = []
+
+    def _fails(fetcher: GitPolicyFetcher, *_args: Any, **_kwargs: Any) -> PolicyBundle:
+        builds.append(fetcher)
+        raise error
+
+    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", _fails)
+
+    with pytest.raises(type(error)) as raised:
+        scopes_api._make_bundle(server.fetcher("master"), None)
+
+    assert raised.value is error
+    assert len(builds) == 1
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root removes a directory it cannot read")
