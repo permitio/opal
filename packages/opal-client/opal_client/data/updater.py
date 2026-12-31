@@ -906,7 +906,9 @@ class DataUpdater:
              entries hold fetched data at once. The slot is taken after the fetch lock, so
              entries waiting for a busy path hold no slot.
           5. Fetch the data from the source (if applicable), unless newer data that was saved
-             replaces all the entry writes. A fetch that is slow gives up the fetch lock,
+             replaces all the entry writes. If later updates of the same document wait too,
+             the newest of them has its turn now, and replaces this entry and the others
+             (see _give_turn_to_newest). A fetch that is slow gives up the fetch lock,
              unless many are under way, and goes on beside the later ones of its path. Of those
              that were fetched at once the newest is saved first: the others wait for it, less
              than a second for one that is still being fetched.
@@ -1029,10 +1031,14 @@ class DataUpdater:
             async with AsyncExitStack() as fetch_lock:
                 await fetch_lock.enter_async_context(self._fetch_lock.lock(self._lock_path(entry)))
                 async with self._update_slot:
+                    if isinstance(turn, PendingEntry):
+                        await self._give_turn_to_newest(turn)
                     if self._is_replaced(config_load):
                         return None
                     if isinstance(turn, str):
                         return self._refuse(entry, turn, store_transaction)
+                    if turn.early_report is not None:
+                        return turn.early_report
                     with suppress(_OlderEntryFirstError):
                         report = await self._fetch_and_save_data(
                             turn, store_transaction, fetch_lock
@@ -1040,6 +1046,41 @@ class DataUpdater:
                         self._pending.end_turns(turn)
                         return report
             await self._wait_for_older_entry(turn, store_transaction)
+
+    async def _give_turn_to_newest(self, item: PendingEntry) -> None:
+        """Fetches and saves the newest entry of the same document that waits, before ``item``.
+
+        Once it is saved, ``item`` and all others that it replaces need no fetch. It has its
+        whole turn, with its own url and config, and its update reports what came of it. If it
+        is not saved, ``item`` goes on with its turn, and the newest is late or was given up.
+
+        It keeps the fetch lock that ``item`` holds, also when its fetch is slow: nobody else can
+        begin its turn meanwhile. An entry that would be fetched conditionally goes on itself:
+        its source may answer without the data.
+        """
+        newest = self._pending.newest_to_fetch_for(item)
+        if newest is None or self._kept_fetch(item) is not None:
+            return
+        logger.info(
+            "Data entry for {entry} of update {newest} is fetched in the turn of update {older}: "
+            "it is the newest of those that wait for this path",
+            entry=self._name(newest.entry),
+            newest=newest.update.id,
+            older=item.update.id,
+        )
+        try:
+            # its own: that of ``item`` must not count as failed if only this one fails
+            async with self._policy_store.transaction_context(
+                newest.update.id, transaction_type=TransactionType.data
+            ) as store_transaction:
+                newest.early_report = await self._fetch_and_save_data(
+                    newest, store_transaction, AsyncExitStack()
+                )
+        finally:
+            if newest.early_report is None:
+                # it has its own turn yet, and nobody waits for this fetch until then
+                self._pending.forget_fetch(newest)
+        self._pending.end_turns(newest)
 
     async def _wait_for_older_entry(
         self, item: PendingEntry, store_transaction: PolicyStoreTransactionContextManager
@@ -1585,12 +1626,21 @@ class DataUpdater:
 
     def _after_save(self, item: PendingEntry) -> None:
         """Ends the retries of an entry that was saved, and of the older ones it replaces."""
-        for replaced in self._pending.saved(item):
-            logger.info(
+        replaced = self._pending.saved(item)
+        for older in replaced:
+            # a burst leaves thousands, and as many lines would hold up the event loop
+            logger.log(
+                "INFO" if len(replaced) == 1 else "DEBUG",
                 "Data entry for {entry} was not saved, and newer data replaces it",
-                entry=self._name(replaced.entry),
+                entry=self._name(older.entry),
             )
-            self._config_entry_saved(replaced.entry)
+            self._config_entry_saved(older.entry)
+        if len(replaced) > 1:
+            logger.info(
+                "{count} data entries were not saved, and the newer data for {entry} replaces them",
+                count=len(replaced),
+                entry=self._name(item.entry),
+            )
         self._config_entry_saved(item.entry)
         self._make_room()
 

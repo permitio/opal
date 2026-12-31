@@ -53,6 +53,14 @@ BOB = "https://data.example/bob"
 PATIENCE = 60
 
 
+def _request_key(url: str, config: object) -> tuple[str, str]:
+    """What a source knows a request by that ignores whether it is asked for a new answer."""
+    settings = config if isinstance(config, dict) else {}
+    headers = {**settings.get("headers", {})}
+    headers.pop("Cache-Control", None)
+    return url, repr({**settings, "headers": headers})
+
+
 class _Fetch:
     """A fetch that waits for the test to answer it."""
 
@@ -60,7 +68,7 @@ class _Fetch:
         self, url: str, config: object = None, validators: CacheValidators | None = None
     ) -> None:
         self.url = url
-        self.request = url, repr(config)
+        self.request = _request_key(url, config)
         self.validators = validators
         self.answered = asyncio.get_running_loop().create_future()
 

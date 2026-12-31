@@ -20,6 +20,11 @@ older value after a newer one. So:
   patch also waits until the turn of an older patch of the same data is over, as it would for one
   that is late. So it does for an older document whose fetch is slow, if the store lacks what it
   changes; if not, it goes ahead.
+- Of the entries that wait with one document to fetch for one path, the newest is fetched and
+  saved in the turn of the oldest, and replaces the others: see
+  ``PendingEntries.newest_to_fetch_for``. A burst of updates of one object is one fetch then.
+  A patch between them, or data that came with its update, keeps its turn, and so does what came
+  after it.
 - Two entries of the same data may be fetched at once, when the first fetch is slow. Which of them
   has the newer data is not known then, so the newer entry is written first, and its data is put
   into the older one: see ``PendingEntries.newer_fetches``. If its fetch takes too long to wait
@@ -51,7 +56,12 @@ from opal_common.synchronization._path_index import PathIndex, path_prefixes
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Sequence
 
-    from opal_common.schemas.data import DataSourceEntry, DataUpdate, JsonableValue
+    from opal_common.schemas.data import (
+        DataEntryReport,
+        DataSourceEntry,
+        DataUpdate,
+        JsonableValue,
+    )
 
 #: How many entries may be late at once, besides those of the data sources configuration, which
 #: are as many as it has. Each may hold its data, and a long outage can bring any number.
@@ -367,6 +377,8 @@ class PendingEntry:
     gone: asyncio.Event = field(default_factory=asyncio.Event)
     # set once it no longer waits for its turn: it was saved, is late, or was forgotten
     turn_over: asyncio.Event = field(default_factory=asyncio.Event)
+    # what came of its turn, if it had that early, in the turn of an older entry
+    early_report: DataEntryReport | None = None
 
     @property
     def is_fetched(self) -> bool:
@@ -549,6 +561,42 @@ class PendingEntries:
     def queued_before(self, item: PendingEntry) -> list[PendingEntry]:
         """Those of the older entries of the same data that wait for their turn, in order."""
         return [older for older in self.older_than(item) if older in self._queued]
+
+    def newest_to_fetch_for(self, item: PendingEntry) -> PendingEntry | None:
+        """The entry to fetch and save in the turn of ``item``, as it then replaces that one.
+
+        It is the newest that waits for its turn with the same document, from a url. It does not
+        go before a patch of the same data, or before data that came with its update, whether
+        those are late or wait for their turn: they are written in the order they came.
+
+        Returns:
+            None when there is none, or when ``item`` does not wait for its turn any more.
+        """
+        if item.entry.data is not None or item not in self._queued:
+            return None
+
+        def may_go_first(newer: PendingEntry) -> bool:
+            return (
+                newer.write.order > item.write.order
+                and newer.write.is_same_document_as(item.write)
+                and newer.entry.data is None
+                and newer in self._queued
+                # its own turn has begun, and its fetch is slow
+                and not self.is_fetched_to_save(newer)
+                # not so for a document whose root keys are saved one by one
+                and newer.write.replaces(item.write)
+            )
+
+        newest = self._documents.newest(item.write, matches=may_go_first)
+        if newest is None:
+            return None
+        for between in self.older_than(newest):
+            is_newer = between.write.order > item.write.order
+            if is_newer and (between.write.is_patch or between.entry.data is not None):
+                return self._documents.newest(
+                    item.write, before=between.write.order, matches=may_go_first
+                )
+        return newest
 
     def newer_than(self, item: PendingEntry) -> list[Write]:
         """The saved data that ``item`` would undo, in order."""
