@@ -647,8 +647,8 @@ class DataUpdater:
     async def on_connect(self, client: PubSubClient, channel: RpcChannel) -> None:
         """Invoked when the Pub/Sub client establishes a connection to the server.
 
-        By default, this re-fetches base policy data, after a random
-        wait when it is a reconnect (see wait_before_reconnect_reload).
+        By default, this re-fetches base policy data. On a reconnect it
+        may wait a random time first (see wait_before_reconnect_reload).
         Also publishes a statistic event if statistics are enabled.
         """
         logger.info("Connected to server")

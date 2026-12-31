@@ -104,11 +104,11 @@ def with_extra_callbacks(
 
 
 async def wait_before_reconnect_reload(stopping: asyncio.Event) -> bool:
-    """Waits a random time before the full reload that follows a reconnect.
+    """Waits before the full reload that follows a reconnect, when a setting asks for it.
 
-    The wait is uniform between 0 and OPAL_RECONNECT_RELOAD_JITTER_SECONDS
-    (no wait when it is 0), so that clients the server dropped together, as
-    in a server restart, spread their reloads over that time.
+    The wait is uniform between 0 and OPAL_RECONNECT_RELOAD_JITTER_SECONDS,
+    so that clients the server dropped together, as in a server restart,
+    spread their reloads over that time. With 0, the default, there is none.
 
     A connection that closes meanwhile ends the wait too: the pub/sub library
     cancels its connect callbacks, which run this wait, and connects again.

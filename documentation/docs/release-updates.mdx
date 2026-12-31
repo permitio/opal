@@ -43,6 +43,11 @@ too, before you upgrade.
   is now `0`; it was `10`. A client with no policy gets the one the server has, at once, and a
   newer commit about as soon as the server has fetched it. Set it to `10` if a new client must not
   start on an older policy, not even for that moment.
+- **opal-client no longer waits before it reloads after a reconnect.** The default of
+  [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds)
+  is now `0`; it was `5`. After a server restart, each client loads its whole policy and data as
+  soon as it is connected again, as opal-client 0.9 does. Set it to `5` on the clients if that is
+  too much at once for the server or a data source.
 - **A Redis user limited by an ACL.** In scopes mode the server uses new keys: the hashes
   `permit.io/ScopeFilterChanges`, `permit.io/ScopeMoves` and `permit.io/ScopeTokenCutoffs`. The
   user needs them, and the commands `HGET`, `HSCAN`, `HSET`, `HDEL` and `EVAL`. Change the ACL
@@ -356,6 +361,9 @@ opal-client, tracing and statistics:
   1001 or 1012). Shorter connections, refusals, errors and lost connections still make the wait
   longer. The fix is in the client: it needs opal-client 0.10.2, or fastapi-websocket-pubsub 2.0.2
   beside an opal-client 0.10.1.
+- **opal-client reloads as soon as its connection to the server is back.** It waited up to 5
+  seconds first, and decided with old policy and data meanwhile. See
+  [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds).
 - **opal-client asks for its policy again after a 404.** The server answers 404 for a scope that it
   does not store, with `OPAL_SCOPES_MISSING_SCOPE=not_found`. In 0.10.0 and 0.10.1 the client then
   asked only at the next update or reconnect, so it could stay without a policy after the scope was
@@ -1509,7 +1517,7 @@ so the two need not change at the same time. Upgrade the servers first, then the
   [`OPAL_DATA_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_data_updater_conn_retry)),
   with the WARNING `Not following a redirect from <url> to <redirect url>: <reason>` on each
   attempt: update alerts on that line.
-- **After a reconnect, opal-client waits a random time of up to 5 seconds** before its full reload. See [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds).
+- **After a reconnect, opal-client waits a random time of up to 5 seconds** before its full reload. Since 0.10.2 it does not by default. See [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds).
 - **A `/ws` peer may subscribe to at most 1000 topics per call and 10000 in all, of at most 1024 characters each**; an unsubscribe and a publish are held to the same per-call limits, and their topics de-duplicated. A call past these is refused and closes the connection. See [`OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE`](/getting-started/configuration#opal_pubsub_client_max_topics_per_subscribe), [`OPAL_PUBSUB_CLIENT_MAX_TOPICS`](/getting-started/configuration#opal_pubsub_client_max_topics) and [`OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH`](/getting-started/configuration#opal_pubsub_client_max_topic_length).
 - **A `/ws` peer that leaves more than 64 MiB of messages unacknowledged is disconnected**; a peer with nothing pending always gets the next message. See [`OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES`](/getting-started/configuration#opal_pubsub_client_max_pending_bytes). How many messages a peer leaves unacknowledged is not limited unless [`OPAL_PUBSUB_CLIENT_MAX_PENDING`](/getting-started/configuration#opal_pubsub_client_max_pending) is set. 0.10.0-rc.7 closed a peer at 1000, and so closed opal-client 0.9 under a burst of data updates, as it acknowledges one message at a time.
 - **One WARNING and one close for a peer past its limit or its reply timeout.** A `/ws` peer past
@@ -2571,7 +2579,7 @@ names that are gone are under [Removed](#removed).
   data entries at a time and lets go of each when done.
 - **Clients do not all reload at once.** After a reconnect, each waits a random time up to
   [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds)
-  before its full reload.
+  before its full reload. Since 0.10.2 the default is `0`, no wait.
 - **Fewer Redis connections.** The Redis broadcaster keeps one pool of at most 10 connections per
   worker, and the gunicorn master closes its own before it starts the workers.
 - **Fewer INFO lines** for each data update and policy push.

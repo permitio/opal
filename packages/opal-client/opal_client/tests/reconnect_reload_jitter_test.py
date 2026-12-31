@@ -1,12 +1,12 @@
-"""The full reload after a reconnect waits a random time first.
+"""The full reload after a reconnect can wait a random time first.
 
-When an updater's connection to the server comes back (a server restart
-reconnects every client at about the same time), the updater waits a
-random time of up to OPAL_RECONNECT_RELOAD_JITTER_SECONDS (5 by default)
-before its full reload, so the clients' reloads do not all reach the
-server and the data sources at once. The first connection after the
-updater starts (or is reset, as when connectivity is enabled again)
-reloads at once, and 0 turns the wait off.
+When an updater's connection to the server comes back, it reloads at once.
+A server restart reconnects every client at about the same time: with
+OPAL_RECONNECT_RELOAD_JITTER_SECONDS above 0 the updater waits a random
+time of up to that before its full reload, so the clients' reloads do not
+all reach the server and the data sources at once. The first connection
+after the updater starts (or is reset, as when connectivity is enabled
+again) reloads at once with any value.
 
 A stop, or the new connection closing, ends the wait at once: no reload
 follows, and after a close the updater connects again. After a connect
@@ -43,6 +43,8 @@ from opal_common.schemas.data import DataSourceConfig
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 
 AN_HOUR = 3600
+#: The longest wait that the tests with a wait set.
+LONGEST_WAIT = 5
 #: How long a test waits for an event before it fails. Only a broken wait gets there.
 STUCK = 30
 #: How the RPC library names a line of this file, as the place an error was raised.
@@ -174,6 +176,7 @@ class Draws:
 
 @pytest_asyncio.fixture
 async def draws(monkeypatch: pytest.MonkeyPatch) -> Draws:
+    monkeypatch.setattr(opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", LONGEST_WAIT)
     stand_in = Draws()
     # this module's draws only: the retries of a connection attempt draw too
     monkeypatch.setattr(pubsub_connection, "random", stand_in)
@@ -209,7 +212,7 @@ async def test_a_reconnect_reloads_after_the_time_drawn(
     await _connect(on_connect)
 
     assert await requests() == 2
-    assert draws.ranges == [(0, opal_client_config.RECONNECT_RELOAD_JITTER_SECONDS)]
+    assert draws.ranges == [(0, LONGEST_WAIT)]
 
 
 @pytest.mark.asyncio
@@ -264,8 +267,8 @@ async def test_zero_turns_the_wait_off(
     assert draws.ranges == []
 
 
-def test_the_default_wait_is_at_most_five_seconds() -> None:
-    assert opal_client_config.RECONNECT_RELOAD_JITTER_SECONDS == 5
+def test_there_is_no_wait_by_default() -> None:
+    assert opal_client_config.RECONNECT_RELOAD_JITTER_SECONDS == 0
 
 
 @pytest.mark.asyncio

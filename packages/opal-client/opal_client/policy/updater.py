@@ -250,7 +250,7 @@ class PolicyUpdater:
 
         As long as the connection is alive we know we are in sync with
         the server, when the connection is lost we assume we need to
-        start from scratch. On a reconnect the refetch waits a random
+        start from scratch. On a reconnect the refetch may wait a random
         time first (see wait_before_reconnect_reload).
         """
         logger.info("Connected to server")
