@@ -19,8 +19,10 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from multidict import CIMultiDictProxy
+from opal_client.config import opal_client_config
 from opal_client.data import updater
 from opal_client.data.fetcher import DataFetcher
+from opal_client.policy.options import ConnRetryOptions
 from opal_client.tests.data_entry_keeps_retrying_test import (
     ALICE,
     STUCK,
@@ -193,11 +195,57 @@ async def test_each_fetch_of_an_entry_after_an_outdated_answer_asks_for_a_new_on
 
 
 @pytest.mark.asyncio
-async def test_a_fetch_that_follows_anything_else_is_as_the_first_one(
+async def test_an_entry_whose_answer_was_never_outdated_never_asks_for_a_new_one(
     client: _NotingClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One that follows a "not modified" that the store no longer has, and one after a failure."""
+    """Its first fetch times out, the second attempt of it fails, and so does the first late retry.
+
+    The source gets each request over HTTP, as the attempts of one fetch are made below the updater.
+    """
     _retry_after(monkeypatch, 0.002)
+    http_timeout = 3600.0
+    monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True)
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_TIMEOUT", http_timeout)
+    monkeypatch.setattr(opal_common_config, "FETCHING_CALLBACK_TIMEOUT", 10 * http_timeout)
+    two_attempts = ConnRetryOptions(attempts=2, wait_time=0)
+    monkeypatch.setattr(opal_client_config, "DATA_UPDATER_CONN_RETRY", two_attempts)
+    for name, one_attempt in (("_data_fetcher", False), ("_retry_fetcher", True)):
+        fetcher = DataFetcher(one_attempt=one_attempt)
+        await fetcher.start()
+        # the stop of the updater stops it
+        monkeypatch.setattr(client.updater, name, fetcher)
+    received: list[str | None] = []
+    first_came, test_is_over = asyncio.Event(), asyncio.Event()
+
+    async def answer(request: web.Request) -> web.Response:
+        received.append(request.headers.get("Cache-Control"))
+        if len(received) == 1:
+            first_came.set()
+            await test_is_over.wait()
+        if len(received) < 4:
+            return web.Response(status=500)
+        return web.json_response({"version": 1})
+
+    app = web.Application()
+    app.router.add_get("/", answer)
+    async with TestServer(app) as server:
+        update = await client.send(_entry(str(server.make_url("/")), PATH))
+        async with asyncio.timeout(STUCK):
+            await first_came.wait()
+        clock.advance(http_timeout + 1)
+        assert _saved(await client.first_report(update)) == [False]
+        await _until(client.has_no_retry_left)
+        test_is_over.set()
+
+    assert received == [None] * 4
+    assert _versions(client.store.history) == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_that_follows_a_not_modified_answer_does_not_ask_for_a_new_one(
+    client: _NotingClient, clock: LoopClock
+) -> None:
+    """The store may no longer have what was not modified: that says nothing of the answer."""
     client.store.get_instance_id = AsyncMock(return_value="opa-1")
     entry = _with_config(_entry(ALICE, PATH), CONDITIONAL)
     validators = CacheValidators(etag='"v1"')
@@ -213,10 +261,8 @@ async def test_a_fetch_that_follows_anything_else_is_as_the_first_one(
 
     not_modified.answer(NotModified(validators=validators))
     in_full = await client.sources.begun(ALICE)
-    in_full.fail()
-    retry = await client.sources.begun(ALICE)
 
-    assert [client.config(fetch) for fetch in (in_full, retry)] == [CONDITIONAL] * 2
+    assert client.config(in_full) == CONDITIONAL
 
 
 @pytest.mark.asyncio
