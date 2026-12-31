@@ -306,6 +306,11 @@ Fetches and git:
 - **A scope stored with the branch `HEAD` no longer costs its clone.** `PUT /scopes` refuses
   `HEAD`, but scopes stored with it earlier are still served. Each sync of such a scope deleted the
   clone, which other scopes share, and cloned the repository again.
+- **A full disk no longer fails the liveness probe.** The scopes leader could not write its
+  heartbeat, so `/healthz/live` answered 503 after 5 minutes, and the restart did not help: the
+  startup probe waited for the heartbeat too. Now the leader sets the time of the file that is
+  there, and the server goes on serving what it has. A server that has never written the file still
+  needs room for it. See [Health checks](/tutorials/monitoring_opal#opal-server).
 - **A repack stays inside its clone.** With `OPAL_BASE_DIR` inside another git repository, the
   repack of a clone that git could no longer read worked on that outer repository.
 - **The orphan sweep removes an unused clone at its second look**, as documented. It could take one

@@ -11,6 +11,7 @@ reconnecting also restarts itself.
 
 import asyncio
 import dataclasses
+import errno
 import json
 import os
 import socket
@@ -170,6 +171,7 @@ def _heartbeat(base: Path, at: float, **says: str) -> Path:
     path = base / HEARTBEAT_FILE_NAME
     beat = {"pid": 1, "at": at, "last_attempt_at": None, "last_attempt": None, **says}
     path.write_text(json.dumps(beat))
+    os.utime(path, (at, at))
     return path
 
 
@@ -268,6 +270,43 @@ def test_live_reads_the_heartbeat_in_base_dir_not_in_git_sources(
     clones = GitPolicyFetcher.base_dir(tmp_path)
     clones.mkdir()
     _heartbeat(clones, time.time())
+    assert _get(scopes, "/healthz/live").json()["failed"] == ["leader"]
+
+
+def _fill_the_disk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No file can be written any more, as on a disk that is full."""
+
+    def _no_space(path: Path, *_args: Any, **_kwargs: Any) -> Never:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(path))
+
+    monkeypatch.setattr(Path, "write_text", _no_space)
+
+
+def test_live_is_200_for_as_long_as_the_leader_beats_on_a_full_disk(
+    scopes: OpalServer, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restart frees no space, and a server that is up goes on serving.
+
+    Mutation: with the file's time left as it is, the probe fails 300 seconds after the last
+    beat that was written.
+    """
+    leader = LeaderHeartbeat()
+    leader.beat(1)
+    _fill_the_disk(monkeypatch)
+    for _ in range(4):
+        clock.advance(200)
+        leader.beat(1)
+        assert _get(scopes, "/healthz/live").status_code == 200
+
+    clock.advance(301)
+    assert _get(scopes, "/healthz/live").json()["failed"] == ["leader"], "the leader stopped"
+
+
+def test_live_is_503_when_the_disk_was_full_before_the_first_heartbeat(
+    scopes: OpalServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fill_the_disk(monkeypatch)
+    LeaderHeartbeat().beat(1)
     assert _get(scopes, "/healthz/live").json()["failed"] == ["leader"]
 
 
@@ -581,6 +620,21 @@ def test_started_waits_for_the_worker_then_for_a_heartbeat_after_it(
     assert response.json() == {"status": "ok"}
 
 
+def test_started_is_200_after_a_restart_on_a_full_disk(
+    scopes: OpalServer, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The heartbeat of the process before is there, and the new leader sets its time."""
+    LeaderHeartbeat().beat(1)
+    clock.advance(60)
+    _started(scopes, clock.time())
+    _fill_the_disk(monkeypatch)
+    assert _get(scopes, "/healthz/started").json()["waiting_for"] == ["leader"]
+
+    clock.advance(1)
+    LeaderHeartbeat().beat(1)
+    assert _get(scopes, "/healthz/started").status_code == 200
+
+
 def test_started_waits_for_required_clones_then_stays_200(
     scopes: OpalServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -753,6 +807,23 @@ def test_readiness_stays_200_and_says_that_policy_updates_are_degraded(
     assert _answer() == {"status": "ok"}
     _heartbeat(tmp_path, clock.time())
     assert _answer() == {"status": "ok"}
+
+
+def test_readiness_does_not_go_by_what_the_heartbeat_said_before_the_disk_was_full(
+    scopes: OpalServer, tmp_path: Path, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The time of the file says that the leader is there, not that its word still holds."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [_REQUIRED])
+    scopes.health.backbone_subscribed = True
+    _landed(tmp_path, _REQUIRED)
+    _heartbeat(tmp_path, clock.time(), policy_updates="degraded")
+    _fill_the_disk(monkeypatch)
+    assert _get(scopes, "/healthcheck").json()["policy_updates"] == "degraded"
+
+    clock.advance(301)
+    LeaderHeartbeat().beat(1)
+    assert _get(scopes, "/healthz/live").status_code == 200
+    assert _get(scopes, "/healthcheck").json() == {"status": "ok"}
 
 
 def test_degraded_policy_updates_change_neither_liveness_nor_startup(
@@ -971,7 +1042,7 @@ def _wait_for_beat(base: Path, clock: _Clock) -> None:
     """Return once the leader wrote a heartbeat at the clock's time."""
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        if read_heartbeat_at(base) == clock.time():
+        if read_heartbeat_at(base) == pytest.approx(clock.time(), rel=0, abs=0.001):
             return
         time.sleep(0.01)
     msg = "the leader wrote no heartbeat at the clock's time"

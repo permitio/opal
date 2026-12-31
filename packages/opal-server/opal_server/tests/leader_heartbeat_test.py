@@ -187,15 +187,43 @@ def test_a_beat_that_cannot_write_warns_once_then_recovers(
     assert [m for level, m in logs if level == "warning"] == warnings
 
 
+def _no_space(_src: str | os.PathLike[str], _dst: str | os.PathLike[str]) -> Never:
+    raise OSError(28, "No space left on device")
+
+
 def test_a_failed_write_leaves_no_temporary_file(
     base: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def _fail(_src: str | os.PathLike[str], _dst: str | os.PathLike[str]) -> Never:
-        raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(health.os, "replace", _fail)
+    monkeypatch.setattr(health.os, "replace", _no_space)
     LeaderHeartbeat().beat(1)
     assert list(base.iterdir()) == []
+
+
+def test_a_beat_that_cannot_write_sets_the_time_of_the_heartbeat_that_is_there(
+    base: Path,
+    wall: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    logs: list[tuple[str, str]],
+) -> None:
+    """One WARNING says so, and another one when that fails as well."""
+    heartbeat = LeaderHeartbeat()
+    heartbeat.beat(1)
+    written = _read(base)
+    monkeypatch.setattr(health.os, "replace", _no_space)
+    for _ in range(2):
+        wall.now += 100
+        heartbeat.beat(1)
+
+    path = base / HEARTBEAT_FILE_NAME
+    assert _read(base) == written
+    assert path.stat().st_mtime == pytest.approx(wall.now, rel=0, abs=0.001)
+    assert [p.name for p in base.iterdir()] == [HEARTBEAT_FILE_NAME]
+    assert len([m for level, m in logs if level == "warning"]) == 1, logs
+
+    path.unlink()
+    for _ in range(2):
+        heartbeat.beat(1)
+    assert len([m for level, m in logs if level == "warning"]) == 2, logs
 
 
 def test_each_beat_sends_the_leader_gauge_and_every_third_the_fetch_metrics(

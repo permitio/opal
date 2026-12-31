@@ -104,7 +104,10 @@ def heartbeat_path(base_dir: Path) -> Path:
 
 
 def read_heartbeat_at(base_dir: Path) -> float | None:
-    """When the scopes leader last wrote its heartbeat (epoch seconds).
+    """When the scopes leader's last beat was (epoch seconds).
+
+    That is when it wrote its heartbeat, or, when it could not (a full disk), when it set the
+    time of the file.
 
     Args:
         base_dir: BASE_DIR.
@@ -113,7 +116,7 @@ def read_heartbeat_at(base_dir: Path) -> float | None:
         The time, or None when there is none, or none that can be read.
     """
     beat = _read_heartbeat(base_dir)
-    return None if beat is None else beat.at
+    return None if beat is None else max(beat.at, beat.time_set_at)
 
 
 @dataclass(frozen=True)
@@ -121,6 +124,7 @@ class _Heartbeat:
     """What the health routes read from the heartbeat file."""
 
     at: float  # when it was written (epoch seconds)
+    time_set_at: float  # the file's time: later than ``at`` while it cannot be written
     degraded: bool  # whether the leader says that policy updates are degraded
 
 
@@ -128,6 +132,7 @@ def _read_heartbeat(base_dir: Path) -> _Heartbeat | None:
     path = heartbeat_path(base_dir)
     try:
         beat = json.loads(path.read_text())
+        time_set_at = path.stat().st_mtime
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as e:
@@ -138,10 +143,10 @@ def _read_heartbeat(base_dir: Path) -> _Heartbeat | None:
         )
         return None
     at = beat.get("at") if isinstance(beat, dict) else None
-    if not isinstance(at, (int, float)):
+    if isinstance(at, bool) or not isinstance(at, (int, float)):
         logger.warning("The scopes leader heartbeat {path} holds no time", path=str(path))
         return None
-    return _Heartbeat(float(at), degraded=beat.get("policy_updates") == _DEGRADED)
+    return _Heartbeat(float(at), time_set_at, degraded=beat.get("policy_updates") == _DEGRADED)
 
 
 class LeaderHeartbeat:
@@ -164,7 +169,8 @@ class LeaderHeartbeat:
         self._last_attempt_at: float | None = None
         self._last_attempt: str | None = None
         self._held = False
-        self._write_failed = False
+        # What /healthz/live does as the last write failed, as logged; None when it worked.
+        self._unwritten: str | None = None
         self._failing: Callable[[], Mapping[str, dt.datetime]] | None = None
         # Since when a required repository cannot be fetched; None while each can.
         self._degraded_since: dt.datetime | None = None
@@ -277,9 +283,10 @@ class LeaderHeartbeat:
     def _write(self, base_dir: Path) -> None:
         path = heartbeat_path(base_dir)
         temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        now = time.time()
         beat = {
             "pid": os.getpid(),
-            "at": time.time(),
+            "at": now,
             "last_attempt_at": self._last_attempt_at,
             "last_attempt": self._last_attempt,
         }
@@ -288,25 +295,48 @@ class LeaderHeartbeat:
         try:
             base_dir.mkdir(parents=True, exist_ok=True)
             temporary.write_text(json.dumps(beat))
+            # By this clock, not the file system's: the file's time counts as a beat.
+            os.utime(temporary, (now, now))
             temporary.replace(path)
         except OSError as e:
             try:
                 temporary.unlink(missing_ok=True)
             except OSError as cleanup:
                 logger.debug("Could not remove {path}: {err!r}", path=str(temporary), err=cleanup)
-            log = logger.debug if self._write_failed else logger.warning
-            self._write_failed = True
+            unwritten = (
+                "goes by the time of the file, which is set instead"
+                if _set_time(path, now)
+                else f"answers 503 once the heartbeat is {_LEADER_HEARTBEAT_MAX_AGE:.0f}s old"
+            )
+            log = logger.debug if unwritten == self._unwritten else logger.warning
+            self._unwritten = unwritten
             log(
                 "Could not write the scopes leader heartbeat {path}: {err!r}; "
-                "/healthz/live answers 503 once the heartbeat is {age:.0f}s old",
+                "/healthz/live {unwritten}",
                 path=str(path),
                 err=e,
-                age=_LEADER_HEARTBEAT_MAX_AGE,
+                unwritten=unwritten,
             )
             return
-        if self._write_failed:
-            self._write_failed = False
+        if self._unwritten is not None:
+            self._unwritten = None
             logger.info("Wrote the scopes leader heartbeat {path} again", path=str(path))
+
+
+def _set_time(path: Path, now: float) -> bool:
+    """Set the time of the heartbeat that is there, which needs no space on the disk.
+
+    A restart does not empty a full disk: it would only stop a server that goes on serving.
+
+    Returns:
+        Whether it worked: not when no heartbeat was ever written.
+    """
+    try:
+        os.utime(path, (now, now))
+    except OSError as e:
+        logger.debug("Could not set the time of {path}: {err!r}", path=str(path), err=e)
+        return False
+    return True
 
 
 # This process's heartbeat; only the scopes leader runs it.
