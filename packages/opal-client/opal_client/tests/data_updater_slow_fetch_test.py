@@ -1705,9 +1705,13 @@ class _World:
         return users.get(url.rpartition("/")[2], users)
 
     async def settle(self) -> None:
-        """Answers all that is asked, until every update is saved."""
+        """Answers all that is asked, until every update is saved.
+
+        That nothing is asked does not say so: an update may be merging its data, in a thread.
+        """
+        updates = self._client.updater._tasks._tasks
         async with asyncio.timeout(None) as stuck:
-            while self._client.sources.under_way() or not self._client.has_no_retry_left():
+            while updates or not self._client.has_no_retry_left():
                 for fetch in self._client.sources.under_way():
                     self.end(fetch)
                 self._clock.advance(PATIENCE)
