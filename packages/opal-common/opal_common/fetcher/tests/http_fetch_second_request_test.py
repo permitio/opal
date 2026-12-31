@@ -740,6 +740,28 @@ async def test_a_cancelled_fetch_ends_both(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("http_client")
+async def test_a_cancelled_fetch_closes_the_connections_of_half_read_answers(
+    source: Source,
+) -> None:
+    clock = LoopClock()
+    async with _opened(source.url()) as provider:
+        fetch = asyncio.create_task(_fetch(provider))
+        requests = await _two_requests(source, clock)
+        for request in requests:
+            request.begin(body=BODY)
+            request.send(BODY[:1])
+        await _until(lambda: provider._received_bytes() == 1)
+        fetch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await _result(fetch)
+
+        assert _requests_under_way() == []
+        for request in requests:
+            await request.end()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("http_client")
 async def test_the_second_request_has_a_connection_of_its_own(source: Source) -> None:
     """Also when the silent one went out on a connection that was open before."""
     clock = LoopClock()
