@@ -419,6 +419,9 @@ opal-client, tracing and statistics:
   one again. For a source that refuses this header, set a `Cache-Control` of your own in the entry's
   `config`: it is sent instead. See
   [`OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES`](/getting-started/configuration#opal_data_updater_max_concurrent_updates).
+- **A commit that changes no data file no longer writes the data files to OPA again.** Each commit that
+  changed only policy files sent every `data.json` of the repository to OPA, which takes long for
+  large ones.
 - **In offline mode, a stop no longer logs `failed to backup policy store`.** The regular backup could
   come due after the inline policy engine was stopped. It now ends first, and the backup that the
   stop makes no longer waits for one that is being written.
