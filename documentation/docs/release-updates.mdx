@@ -259,6 +259,11 @@ Fetches and git:
 - **`DELETE /scopes/<scope_id>` and `POST /scopes/<scope_id>/refresh` answer 503 with
   `Retry-After: 5` while Redis doesn't answer.** It was a 500. Send the request again: a delete that
   was done already is a 204.
+- **`DELETE /scopes/<scope_id>` deletes a stored record that the server can't read**, such as one
+  that is damaged, or encrypted with a key that is lost. It was a 500 each time, and the record had to
+  be deleted in Redis by hand. The server logs a WARNING. The scope's clone stays until the orphan
+  sweep removes it, which is on by default; with `OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL=0` it stays for
+  good. See [A record that does not open](/overview/scopes#a-record-that-does-not-open).
 - **Refreshes with a `hinted_hash` share one fetch after a failed one**, as other refreshes do. While
   the git host was down, each of them fetched for itself, one after the other, and each failure made
   the source's failure backoff longer.

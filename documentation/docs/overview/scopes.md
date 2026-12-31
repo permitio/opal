@@ -487,7 +487,7 @@ writer that checks what is stored against what it wrote:
 - `unreadable` holds the ids of the scopes whose stored record this server
   cannot read, such as one encrypted with a key it does not have. The server
   logs an ERROR with the reason. A `PUT /scopes` of the scope replaces the
-  record.
+  record, and since 0.10.2 a `DELETE /scopes/<scope_id>` removes it.
 - `next` is the last id the page looked at, or `null` on the last page.
 
 An answer holds up to 1,000 scopes, or fewer with `limit`. Ask for the next page
@@ -883,9 +883,13 @@ form the settings ask for.
   the key id, never what the record holds. `GET /scopes/<scope_id>` and the
   scope's policy and data routes answer 500: the scope is not missing, so
   the `default` scope is not served in its place. A `PUT /scopes` of the
-  scope overwrites the record. The orphan sweep removes no clone while a
-  record does not open, and a scope's delete keeps the scope's clone, with a
-  WARNING that names the record: it may be of another scope on that clone.
+  scope overwrites the record, and since 0.10.2 a `DELETE /scopes/<scope_id>`
+  removes it, with a WARNING. The scope's clone stays then, as only the record
+  says which one it is, until the
+  [orphan sweep](/getting-started/configuration#opal_scopes_orphan_sweep_interval)
+  removes it. The sweep removes no clone while a record does not open, and the
+  delete of another scope keeps that scope's clone, with a WARNING that names
+  the record: it may be of a scope on that clone.
 
 ### SSH host keys
 

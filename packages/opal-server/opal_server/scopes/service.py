@@ -2126,6 +2126,9 @@ class ScopesService:
     async def delete_scope(self, scope_id: str) -> None:
         """Delete the scope, and purge its clone unless another scope shares it.
 
+        A record that cannot be read is deleted too, and its clone left to the orphan sweep: which
+        one it is, only the record says.
+
         Args:
             scope_id: The scope to delete.
 
@@ -2134,7 +2137,20 @@ class ScopesService:
         """
         with tracer.trace("scopes_service.delete_scope", resource=scope_id):
             logger.info("Delete scope: {}", scope_id)
-            scope = await self._scopes.get(scope_id)
+            try:
+                scope = await self._scopes.get(scope_id)
+            except (ScopeRecordError, ValidationError) as e:
+                logger.warning(
+                    "Deleting the stored record of scope {scope_id}, which cannot be read: "
+                    "{error}. Its clone stays until the orphan sweep removes it",
+                    scope_id=scope_id,
+                    error=describe_error(e),
+                )
+                if self._source_changes is not None:
+                    # For the reason given below: its clients may hold a policy of before.
+                    await self._source_changes.note_filter_change(scope_id)
+                await self._scopes.delete(scope_id)
+                return
 
             if not isinstance(scope.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types
                 # Mirrors sync_scope: only git sources have a clone dir and
