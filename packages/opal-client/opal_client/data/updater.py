@@ -29,7 +29,7 @@ from opal_client.callbacks.reporter import CallbacksReporter
 from opal_client.config import opal_client_config
 from opal_client.data.conditional_fetches import ConditionalFetches, KeptFetch
 from opal_client.data.dst_path import normalize_data_path
-from opal_client.data.fetch_providers import refused_fetch_provider
+from opal_client.data.fetch_providers import DEFAULT_FETCH_PROVIDER, refused_fetch_provider
 from opal_client.data.fetcher import DataFetcher
 from opal_client.data.pending_entries import PendingEntries, PendingEntry, Write
 from opal_client.data.rpc import TenantAwareRpcEventClientMethods
@@ -162,6 +162,23 @@ def _source(entry: DataSourceEntry) -> tuple[str, str]:
     scheme, _, rest = entry.url.partition("://")
     authority = re.sub(r"[/?#].*", "", rest)
     return scheme.lower(), authority.rpartition("@")[2].lower()
+
+
+def _asking_anew(config: dict[Any, Any] | None) -> dict[Any, Any] | None:
+    """An entry's config, with the header that asks its source not to repeat an answer.
+
+    A Cache-Control header of the entry's own stays the only one: whoever wrote the entry knows
+    its source, and one that refuses the header can be given another. The config of another
+    fetch provider than HttpFetchProvider stays as it is.
+    """
+    asked = config or {}
+    headers = asked.get("headers") or {}
+    provider = asked.get("fetcher") or DEFAULT_FETCH_PROVIDER
+    if provider != DEFAULT_FETCH_PROVIDER or any(
+        str(name).lower() == "cache-control" for name in headers
+    ):
+        return config
+    return {**asked, "headers": {**headers, "Cache-Control": "no-cache"}}
 
 
 class DataUpdater:
@@ -1262,12 +1279,18 @@ class DataUpdater:
             return None
         data_hash, size = self._hash_and_size(fetched.data)
         if item.is_outdated(data_hash):
-            self._log_outdated(item)
+            self._ask_anew(item)
             return None
         self._warn_if_large(entry, size)
         return await self._save_validated(item, fetched, data_hash, store_transaction)
 
-    def _log_outdated(self, item: PendingEntry) -> None:
+    def _ask_anew(self, item: PendingEntry) -> None:
+        """Has each further fetch of an entry ask for a new answer: its last one is outdated.
+
+        A source that keeps its answers would repeat that one, and it would be written over the
+        newer data this time.
+        """
+        item.asks_anew = True
         logger.info(
             "Data for {entry} may be older than what was saved while it was fetched: fetching it "
             "again",
@@ -1307,7 +1330,9 @@ class DataUpdater:
         self._pending.begin_fetch(item)
         validators = None if kept is None else kept.validators
         # a task of its own: only the task that took the lock can give it up
-        fetch = asyncio.create_task(self._fetch(entry, self._data_fetcher, validators))
+        fetch = asyncio.create_task(
+            self._fetch(entry, self._data_fetcher, validators, asks_anew=item.asks_anew)
+        )
         self._note_fetch(fetch)
         try:
             await asyncio.wait({fetch}, timeout=_SLOW_FETCH_SECONDS)
@@ -1832,7 +1857,7 @@ class DataUpdater:
             return item.data
         self._pending.begin_fetch(item)
         try:
-            data = await self._fetch_data(item.entry, self._retry_fetcher)
+            data = await self._fetch_data(item.entry, self._retry_fetcher, asks_anew=item.asks_anew)
         except Exception as error:  # noqa: BLE001  # any failure is looked into
             self._log_failed_retry(item, error)
             self._after_failed_fetch(item, error)
@@ -1864,7 +1889,7 @@ class DataUpdater:
         # in the order in which every entry takes them (see _update_policy_data)
         async with self._fetch_lock.lock(path), self._update_slot, self._dst_lock.lock(path):
             if is_just_fetched and item.is_outdated(data_hash):
-                self._log_outdated(item)
+                self._ask_anew(item)
                 item.write.forget_data()
                 item.is_due = True
                 return None
@@ -1932,12 +1957,15 @@ class DataUpdater:
             )
         return None
 
-    async def _fetch_data(self, entry: DataSourceEntry, fetcher: DataFetcher) -> JsonableValue:
+    async def _fetch_data(
+        self, entry: DataSourceEntry, fetcher: DataFetcher, *, asks_anew: bool = False
+    ) -> JsonableValue:
         """Fetches data from a data source, in full.
 
         Args:
             entry (DataSourceEntry): The configuration specifying how and where to fetch data.
             fetcher (DataFetcher): What to fetch it with.
+            asks_anew (bool): Whether to ask the source for a new answer (see _ask_anew).
 
         Raises:
             Exception: for a fetch error, an HTTP error or an empty response. Its message
@@ -1946,12 +1974,17 @@ class DataUpdater:
         Returns:
             JsonableValue: The fetched data, as a JSON-serializable object.
         """
-        fetched = await self._fetch(entry, fetcher, None)
+        fetched = await self._fetch(entry, fetcher, None, asks_anew=asks_anew)
         # a fetch without validators brings data (see _fetch)
         return cast("ValidatedData", fetched).data
 
     async def _fetch(
-        self, entry: DataSourceEntry, fetcher: DataFetcher, validators: CacheValidators | None
+        self,
+        entry: DataSourceEntry,
+        fetcher: DataFetcher,
+        validators: CacheValidators | None,
+        *,
+        asks_anew: bool = False,
     ) -> ValidatedData | NotModified:
         """Fetches data from a data source, conditionally with ``validators``.
 
@@ -1960,6 +1993,7 @@ class DataUpdater:
             fetcher (DataFetcher): What to fetch it with. One whose handle_url takes no
                 validators is not asked for a conditional fetch (see _takes_validators).
             validators (CacheValidators, optional): Those of the data last fetched for the entry.
+            asks_anew (bool): Whether to ask the source for a new answer (see _ask_anew).
 
         Raises:
             Exception: for a fetch error, an HTTP error, an empty response, or a "not modified"
@@ -1969,7 +2003,8 @@ class DataUpdater:
             The fetched data, with the validators that came with it: none but from a fetch whose
             config asks for conditional requests. NotModified only for a fetch with validators.
         """
-        config = entry.config
+        # the entry stays as it is: what is kept of its last fetch is found by its config
+        config = _asking_anew(entry.config) if asks_anew else entry.config
         conditional = validators is not None or bool((config or {}).get("conditional_requests"))
         if conditional and not self._takes_validators(fetcher):
             validators = None
