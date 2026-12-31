@@ -3,8 +3,9 @@
 get_base_policy_data (the data trigger route, a reconnect, a policy store
 rehydration) fetches the data-sources config first, and replaces the
 periodic polling tasks only once that fetch succeeded: a failed fetch
-leaves the pollers it found running. Reloads run one at a time, so
-concurrent triggers leave exactly one poller per periodic entry.
+leaves the pollers it found running. Reloads replace them one at a time, so
+concurrent triggers leave exactly one poller per periodic entry. A config
+fetch that gets no answer holds back no later reload.
 """
 
 import asyncio
@@ -16,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
+from opal_client.data import updater as updater_module
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.schemas.data import DataSourceConfig
@@ -41,6 +43,7 @@ PERIODIC_CONFIG = DataSourceConfig(
 def _updater() -> DataUpdater:
     fetcher = MagicMock()
     fetcher.handle_url = AsyncMock(return_value={"value": 1})
+    fetcher.stop = AsyncMock()
     return DataUpdater(
         token="client-token",
         pubsub_url="ws://127.0.0.1:1/ws",
@@ -117,6 +120,164 @@ async def test_concurrent_reloads_leave_one_poller_per_entry() -> None:
     }
     assert pollers == set(updater._polling_update_tasks)
     await updater._stop_polling_update_tasks()
+
+
+class _Lists:
+    """The requests for the data sources configuration, which the test answers."""
+
+    def __init__(self) -> None:
+        self.asked: list[asyncio.Future[DataSourceConfig]] = []
+
+    async def __call__(self, *_args: object, **_kwargs: object) -> DataSourceConfig:
+        answer = asyncio.Future[DataSourceConfig]()
+        self.asked.append(answer)
+        return await answer
+
+
+def _config(name: str) -> DataSourceConfig:
+    entry = {"url": f"https://data.example/{name}", "topics": ["policy_data"], "dst_path": name}
+    return DataSourceConfig(entries=[entry])
+
+
+def _fetched(updater: DataUpdater) -> list[str]:
+    handle_url = updater._data_fetcher.handle_url
+    assert isinstance(handle_url, AsyncMock)
+    return [call.kwargs["url"] for call in handle_url.await_args_list]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["answers", "fails"])
+async def test_a_list_request_without_an_answer_does_not_hold_back_a_reconnect(ends: str) -> None:
+    """The engine restarts while the server goes away, and the client finds another server."""
+    updater = _updater()
+    lists = updater.get_policy_data_config = _Lists()
+    updater.forget_loaded_data()
+    after_restart = asyncio.create_task(updater.get_base_policy_data())
+    await loop_turns()
+
+    reconnect = asyncio.create_task(updater.on_connect(MagicMock(), MagicMock()))
+    await loop_turns()
+    assert len(lists.asked) == 2
+    lists.asked[1].set_result(_config("newer"))
+    await loop_turns()
+
+    assert reconnect.done()
+    assert updater.data_sources_loaded
+    assert not after_restart.done()
+
+    # the first request ends at last, which changes nothing
+    if ends == "answers":
+        lists.asked[0].set_result(_config("older"))
+    else:
+        lists.asked[0].set_exception(OSError("no answer"))
+    await loop_turns()
+    await after_restart
+    assert _fetched(updater) == ["https://data.example/newer"]
+    assert updater.data_sources_loaded
+    await updater.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_reload_without_an_answer_does_not_hold_back_a_reconnect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(updater_module, "retry_wait", lambda _retries: 0)
+    updater = _updater()
+    lists = updater.get_policy_data_config = _Lists()
+    updater.schedule_reload("The data was not loaded")
+    await loop_turns()
+    assert len(lists.asked) == 1
+
+    reconnect = asyncio.create_task(updater.on_connect(MagicMock(), MagicMock()))
+    await loop_turns()
+    assert len(lists.asked) == 2
+    lists.asked[1].set_result(_config("newer"))
+    await loop_turns()
+    assert reconnect.done()
+    assert updater.data_sources_loaded
+
+    lists.asked[0].set_exception(OSError("no answer"))
+    await loop_turns()
+    # nor does it ask again: another load came
+    assert len(lists.asked) == 2
+    assert updater._reload_task is not None
+    assert updater._reload_task.done()
+    await updater.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["answers", "fails"])
+async def test_a_reload_without_an_answer_goes_on_after_another_restart(
+    monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    """The engine loses the reconnect's data too: the old request's end is not the reload's."""
+    monkeypatch.setattr(updater_module, "retry_wait", lambda _retries: 0)
+    updater = _updater()
+    lists = updater.get_policy_data_config = _Lists()
+    updater.schedule_reload("The data was not loaded")
+    await loop_turns()
+    reconnect = asyncio.create_task(updater.on_connect(MagicMock(), MagicMock()))
+    await loop_turns()
+    lists.asked[1].set_result(_config("newer"))
+    await reconnect
+
+    updater.forget_loaded_data()
+    updater.schedule_reload("The data was not loaded after the policy engine restarted")
+    if ends == "answers":
+        lists.asked[0].set_result(_config("older"))
+    else:
+        lists.asked[0].set_exception(OSError("no answer"))
+    await loop_turns()
+    assert len(lists.asked) == 3
+    assert not updater.data_sources_loaded
+    lists.asked[2].set_result(_config("newest"))
+    await loop_turns()
+
+    assert updater.data_sources_loaded
+    assert _fetched(updater) == ["https://data.example/newer", "https://data.example/newest"]
+    await updater.stop()
+
+
+@pytest.mark.asyncio
+async def test_of_two_lists_the_one_asked_for_last_counts() -> None:
+    """Both answers come, the older one first: its load begins, and the newer one replaces it."""
+    updater = _updater()
+    lists = updater.get_policy_data_config = _Lists()
+    older = asyncio.create_task(updater.get_base_policy_data())
+    await loop_turns()
+    newer = asyncio.create_task(updater.get_base_policy_data())
+    await loop_turns()
+
+    lists.asked[0].set_result(_config("older"))
+    await loop_turns()
+    assert older.done()
+    assert _fetched(updater) == ["https://data.example/older"]
+    lists.asked[1].set_result(_config("newer"))
+    await loop_turns()
+
+    assert newer.done()
+    assert _fetched(updater) == ["https://data.example/older", "https://data.example/newer"]
+    await updater.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_list_request_is_told_when_only_an_older_one_was_loaded() -> None:
+    updater = _updater()
+    lists = updater.get_policy_data_config = _Lists()
+    older = asyncio.create_task(updater.get_base_policy_data())
+    await loop_turns()
+    newer = asyncio.create_task(updater.get_base_policy_data())
+    await loop_turns()
+
+    lists.asked[0].set_result(_config("older"))
+    await loop_turns()
+    lists.asked[1].set_exception(OSError("server down"))
+    await loop_turns()
+
+    assert older.done()
+    with pytest.raises(OSError, match="server down"):
+        await newer
+    await updater.stop()
 
 
 def _certificate_refused() -> aiohttp.ClientConnectorCertificateError:

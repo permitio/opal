@@ -331,8 +331,12 @@ class DataUpdater:
 
         # References to repeated polling tasks (periodic data fetch)
         self._polling_update_tasks: list[asyncio.Task[None]] = []
-        # Full reloads (get_base_policy_data) run one at a time
+        # Full loads (get_base_policy_data) replace the pollers and the entries one at a time
         self._base_data_lock = asyncio.Lock()
+        # How many of them asked for the data sources configuration, and which of these requests
+        # brought the one that was loaded last
+        self._config_requests = 0
+        self._loaded_config_request = 0
         # The entries of the loaded data sources configuration not saved yet (None
         # before one is loaded), and whether they all were: see data_sources_loaded
         self._unsaved_config_entries: list[DataSourceEntry] | None = None
@@ -482,7 +486,9 @@ class DataUpdater:
         This method also sets up any periodic data polling tasks for entries
         that specify a 'periodic_update_interval'. The polling tasks already
         running are replaced only once the configuration was fetched: when
-        the fetch fails, they keep running. Calls run one at a time.
+        the fetch fails, they keep running. Calls may overlap: a request for
+        the configuration that gets no answer holds back no later call, and
+        its answer is ignored once a later one was loaded.
 
         Args:
             config_url (str, optional): A specific config URL to fetch from. If not given,
@@ -490,22 +496,21 @@ class DataUpdater:
             data_fetch_reason (str, optional): Reason for logging this fetch. Defaults to
                                                "Initial load".
         """
-        async with self._base_data_lock:
-            try:
-                await self._load_base_policy_data(config_url, data_fetch_reason)
-            except FetchedResponseTooLargeError:
-                # logged as a WARNING
-                raise
-            except Exception as error:
-                if lost_server(error):
-                    logger.warning(
-                        "Failed to load data sources config: the connection to the server "
-                        "failed ({error})",
-                        error=describe_error(error),
-                    )
-                else:
-                    logger.exception("Failed to load data sources config")
-                raise
+        try:
+            await self._load_base_policy_data(config_url, data_fetch_reason)
+        except FetchedResponseTooLargeError:
+            # logged as a WARNING
+            raise
+        except Exception as error:
+            if lost_server(error):
+                logger.warning(
+                    "Failed to load data sources config: the connection to the server "
+                    "failed ({error})",
+                    error=describe_error(error),
+                )
+            else:
+                logger.exception("Failed to load data sources config")
+            raise
 
     def schedule_reload(self, reason: str) -> None:
         """Loads all data sources again in a while, and again until the server answers.
@@ -527,33 +532,70 @@ class DataUpdater:
         """Loads all data sources again, if nothing else did, until the server answers."""
         for retries in count():
             await asyncio.sleep(retry_wait(retries))
-            async with self._base_data_lock:
-                if self._pending.config_load != self._load_before_reload:
-                    return
-                try:
-                    await self._load_base_policy_data(None, "Loading all data sources again")
-                except Exception as error:  # noqa: BLE001  # whatever failed, the next may not
-                    if not retry_may_help(error):
-                        logger.warning(
-                            "No longer loading all data sources again: {error}",
-                            error=describe_error(error),
-                        )
-                        return
-                    logger.info(
-                        "Retry {retries} of loading all data sources failed: {error}",
-                        retries=retries + 1,
+            if self._loaded_since_reload_was_due():
+                return
+            try:
+                await self._load_base_policy_data(
+                    None, "Loading all data sources again", is_reload=True
+                )
+            except Exception as error:  # noqa: BLE001  # whatever failed, the next may not
+                if not retry_may_help(error):
+                    logger.warning(
+                        "No longer loading all data sources again: {error}",
                         error=describe_error(error),
                     )
-                else:
                     return
+                logger.info(
+                    "Retry {retries} of loading all data sources failed: {error}",
+                    retries=retries + 1,
+                    error=describe_error(error),
+                )
+            if self._loaded_since_reload_was_due():
+                return
 
-    async def _load_base_policy_data(self, config_url: str | None, data_fetch_reason: str) -> None:
+    def _loaded_since_reload_was_due(self) -> bool:
+        """Whether a full load, this reload's or another, began after the last schedule_reload."""
+        return self._pending.config_load != self._load_before_reload
+
+    async def _load_base_policy_data(
+        self, config_url: str | None, data_fetch_reason: str, *, is_reload: bool = False
+    ) -> None:
+        """Loads all data sources, unless a later request's configuration was loaded meanwhile.
+
+        A reload (``is_reload``) loads them only if no other load did since it was scheduled.
+        """
         logger.info("Performing data configuration, reason: {reason}", reason=data_fetch_reason)
         # every entry is fetched in full: the store may have lost its data
         self._conditional_fetches.clear()
 
-        # Fetch the base config with all data entries
-        sources_config = await self.get_policy_data_config(url=config_url)
+        # Fetch the base config with all data entries. Not under the lock: a server that goes away
+        # may never answer, and the load after the reconnect must not wait for that.
+        self._config_requests += 1
+        request = self._config_requests
+        try:
+            sources_config = await self.get_policy_data_config(url=config_url)
+        except Exception as error:
+            if request > self._loaded_config_request:
+                raise
+            logger.info(
+                "The data sources config of a later request was loaded, so this one's failure "
+                "does not matter: {error}",
+                error=describe_error(error),
+            )
+            return
+        async with self._base_data_lock:
+            if request < self._loaded_config_request or (
+                is_reload and self._loaded_since_reload_was_due()
+            ):
+                logger.info("All data sources were loaded by another request meanwhile")
+                return
+            self._loaded_config_request = request
+            await self._load_config_entries(sources_config, data_fetch_reason)
+
+    async def _load_config_entries(
+        self, sources_config: DataSourceConfig, data_fetch_reason: str
+    ) -> None:
+        """Fetches and polls the entries of a data sources configuration, not any older one's."""
         # This load fetches every source anew, and again until its data is saved
         config_load = self._pending.start_config_load(
             sources_config.entries, last_lost_load=self._last_lost_load

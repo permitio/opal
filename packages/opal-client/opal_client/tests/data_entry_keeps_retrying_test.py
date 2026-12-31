@@ -1993,7 +1993,7 @@ async def test_a_reload_the_server_refuses_is_not_made_again(client: _Client) ->
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_retry_comes_due")
 async def test_a_reload_is_not_made_after_another_one(client: _Client) -> None:
-    """It comes due while a reconnect loads all data sources, and waits for its turn."""
+    """It comes due while a reconnect asks for the data sources, which are loaded once."""
     clock = LoopClock()
     answer = asyncio.Event()
 
@@ -2012,7 +2012,7 @@ async def test_a_reload_is_not_made_after_another_one(client: _Client) -> None:
     await loading
     await _until(client.has_no_retry_left)
 
-    client.configuration_server.assert_awaited_once()
+    assert client.updater._pending.config_load == 1
 
 
 @pytest.mark.asyncio
