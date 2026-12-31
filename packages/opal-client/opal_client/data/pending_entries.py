@@ -356,7 +356,8 @@ class PendingEntry:
     # set when that data may be older than what the store has: the hash of the document that the
     # store has at its path, or "" when it has something else there
     outdated_by: str | None = None
-    # whether that was so for an answer to it: its source is asked for a new one from then on
+    # whether that was so for an answer to it, or may be so for one that its source kept as its
+    # early turn failed: its source is asked for a new one from then on
     asks_anew: bool = False
     # whether it is late and need not wait before it is fetched again: its source answers
     is_due: bool = False

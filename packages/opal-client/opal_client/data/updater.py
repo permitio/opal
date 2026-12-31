@@ -1031,8 +1031,9 @@ class DataUpdater:
             async with AsyncExitStack() as fetch_lock:
                 await fetch_lock.enter_async_context(self._fetch_lock.lock(self._lock_path(entry)))
                 async with self._update_slot:
+                    newest = None
                     if isinstance(turn, PendingEntry):
-                        await self._give_turn_to_newest(turn)
+                        newest = await self._give_turn_to_newest(turn)
                     if self._is_replaced(config_load):
                         return None
                     if isinstance(turn, str):
@@ -1044,10 +1045,14 @@ class DataUpdater:
                             turn, store_transaction, fetch_lock
                         )
                         self._pending.end_turns(turn)
+                        is_saved = report.fetched is True and report.saved is True
+                        if is_saved and newest is not None and newest in self._pending:
+                            # its source may have kept an answer from before what was just saved
+                            newest.asks_anew = True
                         return report
             await self._wait_for_older_entry(turn, store_transaction)
 
-    async def _give_turn_to_newest(self, item: PendingEntry) -> None:
+    async def _give_turn_to_newest(self, item: PendingEntry) -> PendingEntry | None:
         """Fetches and saves the newest entry of the same document that waits, before ``item``.
 
         Once it is saved, ``item`` and all others that it replaces need no fetch. It has its
@@ -1057,10 +1062,13 @@ class DataUpdater:
         It keeps the fetch lock that ``item`` holds, also when its fetch is slow: nobody else can
         begin its turn meanwhile. An entry that would be fetched conditionally goes on itself:
         its source may answer without the data.
+
+        Returns:
+            The newest, if there is one. It is pending still if it is to be tried again.
         """
         newest = self._pending.newest_to_fetch_for(item)
         if newest is None or self._kept_fetch(item) is not None:
-            return
+            return None
         logger.info(
             "Data entry for {entry} of update {newest} is fetched in the turn of update {older}: "
             "it is the newest of those that wait for this path",
@@ -1081,6 +1089,7 @@ class DataUpdater:
                 # it has its own turn yet, and nobody waits for this fetch until then
                 self._pending.forget_fetch(newest)
         self._pending.end_turns(newest)
+        return newest
 
     async def _wait_for_older_entry(
         self, item: PendingEntry, store_transaction: PolicyStoreTransactionContextManager

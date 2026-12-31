@@ -31,8 +31,10 @@ from opal_client.tests.data_entry_keeps_retrying_test import (
     _put,
     _retry_after,
     _saved,
+    _unreachable,
     _until,
 )
+from opal_client.tests.data_updater_fresh_answer_test import ASKS_ANEW, _NotingClient
 from opal_client.tests.data_updater_slow_fetch_test import (
     BOB,
     PATIENCE,
@@ -55,8 +57,8 @@ DAVE = "https://data.example/dave"
 
 
 @pytest_asyncio.fixture
-async def client() -> AsyncIterator[_HeldClient]:
-    stand_in = _HeldClient()
+async def client() -> AsyncIterator[_NotingClient]:
+    stand_in = _NotingClient()
     try:
         yield stand_in
     finally:
@@ -266,6 +268,103 @@ async def test_a_newest_that_failed_counts_as_saved_once_newer_data_replaces_it(
     assert _requests(client) == [_request(entries[number]) for number in (2, 0, 3)]
     assert client.has_no_retry_left()
     assert _versions(client.store.history) == [0, 1, 4]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails_at", ["its source", "the store"])
+async def test_a_newest_that_failed_asks_for_a_new_answer_once_an_older_update_is_saved(
+    client: _NotingClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch, fails_at: str
+) -> None:
+    """Its source may have kept its answer, and the older update has newer data by then.
+
+    It asks so until it is saved, and the next update of the very entry is fetched as usual.
+    """
+    _retry_after(monkeypatch, 3600)
+    kept, has_now = {"version": 1}, {"version": 2}
+    older, newest = _of_update(1), _of_update(2)
+    first, _ = await _send_all_while_busy(client, "/users/alice", older, newest)
+    first.answer({"version": 0})
+
+    fetches = [await client.sources.begun(ALICE)]
+    if fails_at == "the store":
+        client.store.error = _unreachable()
+        fetches[-1].answer(kept)
+    else:
+        fetches[-1].fail()
+    fetches.append(await client.sources.begun(ALICE))
+    client.store.error = None
+    fetches[-1].answer(has_now)
+    await _until(lambda: len(client.store.history) == 2)
+    for is_answered in (False, True):
+        await loop_turns()
+        clock.advance(2 * 3600)
+        fetches.append(await client.sources.begun(ALICE))
+        if is_answered:
+            asks_anew = "Cache-Control" in client.headers(fetches[-1])
+            fetches[-1].answer(has_now if asks_anew else kept)
+        else:
+            fetches[-1].fail()
+    await _until(client.has_no_retry_left)
+    await client.send(newest)
+    fetches.append(await client.sources.begun(ALICE))
+
+    again = {"update": "2", **ASKS_ANEW}
+    assert [client.headers(fetch) for fetch in fetches] == [
+        {"update": "2"},
+        {"update": "1"},
+        again,
+        again,
+        {"update": "2"},
+    ]
+    assert _versions(client.store.history) == [0, 2, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails_at", ["its source", "the store"])
+async def test_a_newest_that_failed_does_not_ask_for_a_new_answer_if_the_older_failed_too(
+    client: _NotingClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch, fails_at: str
+) -> None:
+    """The store has nothing newer then, and the source may be in trouble."""
+    _retry_after(monkeypatch, 3600)
+    entries = [_of_update(1), _of_update(2)]
+    first, updates = await _send_all_while_busy(client, "/users/alice", *entries)
+    first.answer({"version": 0})
+    (await client.sources.begun(ALICE)).fail()
+    fetch = await client.sources.begun(ALICE)
+    if fails_at == "the store":
+        client.store.error = _unreachable()
+        fetch.answer({"version": 1})
+    else:
+        fetch.fail()
+    for update in updates:
+        assert _saved(await client.first_report(update)) == [False]
+    client.store.error = None
+
+    await loop_turns()
+    clock.advance(2 * 3600)
+    retries = [await client.sources.begun(ALICE) for _ in entries]
+
+    assert sorted(client.headers(retry)["update"] for retry in retries) == ["1", "2"]
+    assert not any("Cache-Control" in client.headers(retry) for retry in retries)
+
+
+@pytest.mark.asyncio
+async def test_a_newest_that_failed_keeps_a_cache_control_of_its_own(
+    client: _NotingClient, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _retry_after(monkeypatch, 3600)
+    headers = {"update": "2", "cache-control": "max-age=0"}
+    newest = _entry(ALICE, "/users/alice").model_copy(update={"config": {"headers": headers}})
+    first, [older, _] = await _send_all_while_busy(client, "/users/alice", _of_update(1), newest)
+    first.answer({"version": 0})
+    (await client.sources.begun(ALICE)).fail()
+    (await client.sources.begun(ALICE)).answer({"version": 1})
+    assert _saved(await client.first_report(older)) == [True]
+
+    await loop_turns()
+    clock.advance(2 * 3600)
+
+    assert client.headers(await client.sources.begun(ALICE)) == headers
 
 
 @pytest.mark.asyncio

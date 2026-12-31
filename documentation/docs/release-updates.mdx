@@ -351,7 +351,9 @@ opal-client, tracing and statistics:
   turn of the oldest. The others are reported as saved without a fetch (`fetched: false`,
   `saved: true`). A `PATCH`, and data that came inside an update, keep their turn. The log has one
   INFO line with the number of the entries that were replaced, and a line for each only at DEBUG.
-  See
+  When one data sources configuration has two sources for one path, `/ready` now answers 200 once the
+  last of them is saved, and no longer once the first is. If the last one fails, the first is fetched
+  after it, and `/ready` answers 200 at most one fetch timeout later than before. See
   [`OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES`](/getting-started/configuration#opal_data_updater_max_concurrent_updates).
 - **A `PATCH` from a url that is tried again is fetched once more when an older update of the same data
   was saved meanwhile.** It could bring back an older value until the next update came.
